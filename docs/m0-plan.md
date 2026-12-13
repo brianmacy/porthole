@@ -184,6 +184,9 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Pass:** still a direct path; no TCP `LISTEN` and only the two expected UDP sockets; scan finds nothing of ours;
   reachable after idle and before login.
 - **If only DERP works:** usable but slower. Your call whether that is good enough.
+- **Check first:** on 2026-12-13 the mini's Screen Sharing port (5900) answered over Tailscale with Apple's greeting,
+  and port 22 was refused. Either "Block all incoming" is off there, or it does not apply to traffic arriving through
+  the Tailscale app. Settle which before relying on constraint 1.
 
 ### S3. ScreenCaptureKit on a headless Mac
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
