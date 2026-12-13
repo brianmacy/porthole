@@ -10,6 +10,7 @@ Set up the fork once with `../../patches/setup.sh`. It is upstream v0.7.1 plus o
 
 1. Look up which user a peer acts as (upstream issue #478).
 2. Configurable UDP buffers (upstream issue #489).
+3. Reconnect to Tailscale's servers after a network loss (upstream issue #439).
 
 With `forward` set, the host also passes a tailnet port on to a server on its own machine, such as SSH. Only allowed
 users get through, and the server still does its own login. This keeps SSH working when the firewall blocks everything.
