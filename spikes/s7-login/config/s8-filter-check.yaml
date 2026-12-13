@@ -1,0 +1,12 @@
+# Quick S8 check in any account: can the lock screen capture start while unlocked, and does it hide the marker?
+# Never locks and needs no password.
+output_dir: /Library/S7Login/out
+rounds: 1
+lock: false
+fps: 60
+capture_width: 640
+unlocked_wait_ms: 2000
+lock_timeout_ms: 0
+watch_ms: 1000
+unlock_timeout_ms: 0
+marker_size: 0.5

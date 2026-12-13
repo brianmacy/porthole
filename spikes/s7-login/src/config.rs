@@ -1,6 +1,11 @@
 //! YAML config and the key codes the probe can type.
 
-use std::{error::Error, fs, path::Path, path::PathBuf};
+use std::{
+    error::Error,
+    fs::{self, File},
+    io::{self, BufRead, BufReader},
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
@@ -17,6 +22,10 @@ pub struct Config {
     pub stats_every_seconds: u64,
     /// Wait after each step before comparing frames.
     pub settle_ms: u64,
+    /// If set, run login page steps only once this file exists.
+    pub login_after_file: Option<PathBuf>,
+    /// If set, run login page steps only while this file does not exist, then create it.
+    pub login_once_file: Option<PathBuf>,
     /// Run once each time the login page appears.
     pub on_login_page: Vec<Step>,
     /// Run once each time the lock screen appears.
@@ -72,6 +81,22 @@ impl Config {
     }
 }
 
+/// The first line of a file, for a throwaway password.
+pub fn first_line(path: &Path) -> io::Result<String> {
+    let mut line = String::new();
+    BufReader::new(File::open(path)?).read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Creates `path`; false if it already exists. Lets a step run once across restarts.
+pub fn claim(path: &Path) -> io::Result<bool> {
+    match File::create_new(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Virtual key codes on a US (ANSI) keyboard, in the order of `TYPEABLE`.
 const TYPEABLE: &str = "abcdefghijklmnopqrstuvwxyz0123456789 ";
 const CODES: [u16; 37] = [
@@ -115,6 +140,8 @@ mod tests {
     fn shipped_config_parses() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/s7.yaml");
         let config = Config::load(&path).unwrap();
-        assert!(!config.on_login_page.is_empty() && !config.on_lock_screen.is_empty());
+        // The shipped steps type a password, so they must wait for the lock test and run only once.
+        assert!(!config.on_login_page.is_empty());
+        assert!(config.login_after_file.is_some() && config.login_once_file.is_some());
     }
 }

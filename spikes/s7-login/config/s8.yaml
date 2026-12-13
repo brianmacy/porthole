@@ -1,15 +1,16 @@
-# S8: how fast does the screen lock, and does any unlocked frame arrive after macOS confirms the lock?
-# One round per entry. After each, someone must unlock the Mac before the next round starts.
+# S8: lock the screen many times and count desktop frames that get through.
+# Needs the throwaway account: the test unlocks the Mac itself, and stops at the first failed unlock.
 output_dir: /Library/S7Login/out
-# lock: shortcut (Control-Command-Q) or private_call (undocumented macOS function)
-# capture: display (throughout) or login_window (only the lock screen's windows, started after the lock)
-rounds:
-  - { lock: shortcut, capture: login_window }
-  - { lock: private_call, capture: display }
-  - { lock: shortcut, capture: display }
+rounds: 100
+lock: true                # false only checks the capture filter on the unlocked desktop
+# Readable only by the throwaway account, so in any other session the test stops before doing anything.
+password_file: /Library/S7Login/test-password
+once_file: /Library/S7Login/out/lock-test-started   # skip the test if this exists
+finished_file: /Library/S7Login/out/lock-test-finished   # created if every round worked; allows the S7 login test
 fps: 60
 capture_width: 640
-unlocked_wait_ms: 3000    # marker on screen this long before locking
+unlocked_wait_ms: 2000    # marker on screen this long before locking
 lock_timeout_ms: 5000
-watch_ms: 3000            # keep checking frames this long after the lock is confirmed
+watch_ms: 1500            # keep checking frames this long after the lock is reported
+unlock_timeout_ms: 10000
 marker_size: 0.5          # marker width and height as a share of the screen

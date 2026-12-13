@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>io.github.brianmacy.s7-login.lock-test</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/S7Login/S7Login.app/Contents/MacOS/s7-login</string>
+        <string>lock-test</string>
+        <string>/Library/S7Login/s8.yaml</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <array>
+        <string>Aqua</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>

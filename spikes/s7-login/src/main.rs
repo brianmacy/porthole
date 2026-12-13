@@ -12,7 +12,7 @@ use std::{
     env,
     error::Error,
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Write},
+    io::Write,
     path::Path,
     process, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -183,6 +183,18 @@ impl Probe {
     }
 
     fn run_steps(&mut self, screen: Screen) -> Result<(), Box<dyn Error>> {
+        if screen == Screen::LoginPage
+            && let Some(file) = &self.config.login_after_file
+            && !file.try_exists()?
+        {
+            return self.note("login page steps are not due yet; skipping");
+        }
+        if screen == Screen::LoginPage
+            && let Some(file) = &self.config.login_once_file
+            && !config::claim(file)?
+        {
+            return self.note("login page steps already ran once; skipping");
+        }
         let steps = std::mem::take(match screen {
             Screen::LoginPage => &mut self.config.on_login_page,
             _ => &mut self.config.on_lock_screen,
@@ -218,12 +230,10 @@ impl Probe {
             }
             Step::Move(spot) => mac::move_pointer(*spot)?,
             Step::Click(spot) => mac::click(*spot)?,
-            Step::Keys(text) => type_text(text)?,
+            Step::Keys(text) => mac::type_keys(&config::key_codes(text)?)?,
             Step::Press(key) => mac::press_key(key.code())?,
             Step::TypeFile(path) => {
-                let mut line = String::new();
-                BufReader::new(File::open(path)?).read_line(&mut line)?;
-                type_text(line.trim_end_matches(['\r', '\n']))?;
+                mac::type_keys(&config::key_codes(&config::first_line(path)?)?)?;
             }
             Step::WaitMs(ms) => thread::sleep(Duration::from_millis(*ms)),
         }
@@ -236,12 +246,4 @@ impl Probe {
         }
         Ok("sent".into())
     }
-}
-
-fn type_text(text: &str) -> Result<(), String> {
-    for code in config::key_codes(text)? {
-        mac::press_key(code)?;
-        thread::sleep(Duration::from_millis(30));
-    }
-    Ok(())
 }

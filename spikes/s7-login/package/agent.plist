@@ -12,7 +12,6 @@
     <key>LimitLoadToSessionType</key>
     <array>
         <string>LoginWindow</string>
-        <string>Aqua</string>
     </array>
     <key>RunAtLoad</key><true/>
     <key>ProcessType</key><string>Interactive</string>

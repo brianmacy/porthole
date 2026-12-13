@@ -1,6 +1,7 @@
 //! S8 spike (throwaway): how fast does the screen lock, and do unlocked frames leak afterwards?
 //!
-//! A magenta window stands in for private desktop content. Pictures are saved only of the lock screen.
+//! A magenta window stands in for private desktop content. Two captures run side by side: the whole
+//! display, and only the lock screen's own windows. No picture is saved.
 
 use std::{
     error::Error,
@@ -13,7 +14,10 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::mac::{self, Capture, Marker, Scope, Screen};
+use crate::{
+    config::{self, Key},
+    mac::{self, Capture, Marker, Scope, Screen},
+};
 
 const POLL: Duration = Duration::from_millis(1);
 /// Frames with at least this share of marker pixels still show the desktop.
@@ -23,35 +27,50 @@ const VISIBLE: f64 = 0.001;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     output_dir: PathBuf,
-    rounds: Vec<Round>,
+    rounds: usize,
+    lock: bool,
+    password_file: Option<PathBuf>,
+    once_file: Option<PathBuf>,
+    finished_file: Option<PathBuf>,
     fps: i32,
     capture_width: usize,
     unlocked_wait_ms: u64,
     lock_timeout_ms: u64,
     watch_ms: u64,
+    unlock_timeout_ms: u64,
     marker_size: f64,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Round {
-    lock: Method,
-    /// `display` captures throughout; `login_window` starts once macOS confirms the lock.
-    capture: Scope,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Method {
-    Shortcut,
-    PrivateCall,
 }
 
 /// When a frame arrived and how much of it showed the marker.
 pub type Sighting = (Instant, f64);
 
+#[derive(Debug, PartialEq)]
+struct Round {
+    /// From the request until macOS reports the lock.
+    lock_ms: u128,
+    /// Frames showing the marker after that report, and when the last one arrived.
+    display_leaks: usize,
+    last_leak_ms: u128,
+    /// Lock screen capture: frames showing the marker at any time, frames in total, and frames
+    /// after the lock report.
+    filtered_leaks: usize,
+    filtered_frames: usize,
+    filtered_after: usize,
+}
+
 pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
     let config: Config = serde_saphyr::from_str(&fs::read_to_string(path)?)?;
+    let password = config
+        .password_file
+        .as_deref()
+        .map(config::first_line)
+        .transpose()
+        .map_err(|e| format!("password file: {e}"))?;
+    if let Some(file) = &config.once_file
+        && !config::claim(file)?
+    {
+        return Ok(());
+    }
     let log_path = config
         .output_dir
         .join(format!("lock-{}.txt", process::id()));
@@ -59,87 +78,135 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
         .create(true)
         .append(true)
         .open(log_path)?;
-    for (index, plan) in config.rounds.iter().enumerate() {
+
+    let mut rounds = Vec::new();
+    for number in 1..=config.rounds {
         while mac::screen_state() != Screen::Unlocked {
             thread::sleep(Duration::from_millis(100));
         }
-        let outcome = round(&config, *plan, index + 1).unwrap_or_else(|e| format!("FAILED: {e}"));
-        writeln!(log, "round {} {plan:?}: {outcome}", index + 1)?;
+        let outcome = round(&config).and_then(|round| {
+            // The last round leaves the Mac locked.
+            if config.lock
+                && number < config.rounds
+                && let Some(password) = &password
+            {
+                unlock(password, Duration::from_millis(config.unlock_timeout_ms))?;
+            }
+            Ok(round)
+        });
+        match outcome {
+            Ok(round) => {
+                writeln!(log, "round {number}: {round:?}")?;
+                rounds.push(round);
+            }
+            Err(error) => {
+                writeln!(log, "round {number} FAILED, stopping: {error}")?;
+                break;
+            }
+        }
     }
-    writeln!(log, "finished")?;
+    writeln!(log, "{}\nfinished", totals(&rounds))?;
+    if rounds.len() == config.rounds
+        && let Some(file) = &config.finished_file
+    {
+        config::claim(file)?;
+    }
     Ok(())
 }
 
-fn round(config: &Config, plan: Round, number: usize) -> Result<String, Box<dyn Error>> {
-    let start = |scope| Capture::start(config.capture_width, config.fps, scope);
+fn round(config: &Config) -> Result<Round, Box<dyn Error>> {
     let marker = Marker::show(config.marker_size)?;
-    // Always check that the marker is visible before the lock, whatever the round captures later.
-    let desktop = start(Scope::Display)?;
+    let display = Capture::start(config.capture_width, config.fps, Scope::Display)?;
+    let filtered = Capture::start(config.capture_width, config.fps, Scope::LoginWindow)?;
     marker.keep_visible(Duration::from_millis(config.unlocked_wait_ms));
-    let before = desktop.delivered().sightings.last().map_or(0.0, |s| s.1);
-    if before < VISIBLE {
-        return Err("the marker never appeared in the capture".into());
-    }
-    let mut capture = Some(desktop);
-    if plan.capture == Scope::LoginWindow {
-        capture.take().map(Capture::stop).transpose()?;
+    if display
+        .delivered()
+        .sightings
+        .last()
+        .is_none_or(|s| s.1 < VISIBLE)
+    {
+        return Err("the marker never appeared in the display capture".into());
     }
 
     let requested = Instant::now();
-    match plan.lock {
-        Method::Shortcut => mac::press_lock_shortcut()?,
-        Method::PrivateCall => mac::private_lock()?,
+    if config.lock {
+        mac::press_lock_shortcut()?;
+        wait_for(
+            Screen::Locked,
+            Duration::from_millis(config.lock_timeout_ms),
+        )?;
     }
-    let timeout = Duration::from_millis(config.lock_timeout_ms);
-    while mac::screen_state() != Screen::Locked {
-        if requested.elapsed() > timeout {
-            return Err(format!("not locked after {timeout:?}").into());
+    let reported = Instant::now();
+    thread::sleep(Duration::from_millis(config.watch_ms));
+    for (name, capture) in [("display", &display), ("lock screen", &filtered)] {
+        if let Some(reason) = &capture.delivered().stopped {
+            return Err(format!("{name} capture stopped: {reason}").into());
         }
-        thread::sleep(POLL);
     }
-    let confirmed = Instant::now();
-    let capture = match capture {
-        Some(capture) => capture,
-        None => start(plan.capture)?,
-    };
-    let watch = Duration::from_millis(config.watch_ms);
-    let mut covered = None;
-    while confirmed.elapsed() < watch {
-        if covered.is_none() && mac::lock_window_covers_display() {
-            covered = Some(confirmed.elapsed().as_millis());
-        }
-        thread::sleep(POLL);
-    }
-    let (stopped, summary, last) = {
-        let seen = capture.delivered();
-        let summary = summarise(&seen.sightings, requested, confirmed);
-        (seen.stopped.clone(), summary, seen.latest.clone())
-    };
-    capture.stop()?;
-    // Only after a full watch on a locked screen, and only if the marker is gone.
-    if let Some(frame) = last.filter(|f| f.magenta_ratio() < VISIBLE)
-        && mac::screen_state() == Screen::Locked
-    {
-        let file = format!("lock-{}-round{number}.png", process::id());
-        frame.write_png(&config.output_dir.join(file))?;
-    }
-    Ok(format!(
-        "marker before={before:.3}; {summary}; lock window covers display at {covered:?} ms; \
-         capture stopped={stopped:?}"
-    ))
+    let round = measure(
+        &display.delivered().sightings,
+        &filtered.delivered().sightings,
+        requested,
+        reported,
+    );
+    display.stop()?;
+    filtered.stop()?;
+    Ok(round)
 }
 
-fn summarise(sightings: &[Sighting], requested: Instant, confirmed: Instant) -> String {
-    let after: Vec<_> = sightings.iter().filter(|s| s.0 > confirmed).collect();
-    let leaked: Vec<_> = after.iter().filter(|s| s.1 >= VISIBLE).collect();
-    let since = |from: Instant, at: Instant| at.duration_since(from).as_secs_f64() * 1000.0;
+/// Types the password once. Never retries, so a wrong one cannot lock the account.
+fn unlock(password: &str, timeout: Duration) -> Result<(), Box<dyn Error>> {
+    mac::type_keys(&config::key_codes(password)?)?;
+    mac::press_key(Key::Return.code())?;
+    Ok(wait_for(Screen::Unlocked, timeout)?)
+}
+
+fn wait_for(wanted: Screen, timeout: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    while mac::screen_state() != wanted {
+        if started.elapsed() > timeout {
+            return Err(format!("not {wanted:?} after {timeout:?}"));
+        }
+        thread::sleep(POLL);
+    }
+    Ok(())
+}
+
+fn measure(
+    display: &[Sighting],
+    filtered: &[Sighting],
+    requested: Instant,
+    reported: Instant,
+) -> Round {
+    let shows_marker = |s: &&Sighting| s.1 >= VISIBLE;
+    let after = |s: &&Sighting| s.0 > reported;
+    let leaks: Vec<_> = display.iter().filter(after).filter(shows_marker).collect();
+    Round {
+        lock_ms: reported.duration_since(requested).as_millis(),
+        display_leaks: leaks.len(),
+        last_leak_ms: leaks
+            .last()
+            .map_or(0, |s| s.0.duration_since(reported).as_millis()),
+        filtered_leaks: filtered.iter().filter(shows_marker).count(),
+        filtered_frames: filtered.len(),
+        filtered_after: filtered.iter().filter(after).count(),
+    }
+}
+
+fn totals(rounds: &[Round]) -> String {
+    let mut lock_ms: Vec<_> = rounds.iter().map(|r| r.lock_ms).collect();
+    lock_ms.sort_unstable();
     format!(
-        "locked after {:.0} ms; frames after lock={} showing marker={} last at +{:.0} ms most={:.3}",
-        since(requested, confirmed),
-        after.len(),
-        leaked.len(),
-        leaked.last().map_or(0.0, |s| since(confirmed, s.0)),
-        leaked.iter().map(|s| s.1).fold(0.0, f64::max),
+        "total: rounds={} lock ms median={:?} worst={:?}; display leaks={} last at {:?} ms; \
+         lock screen capture leaks={} of {} frames, rounds without a frame after the lock={}",
+        rounds.len(),
+        lock_ms.get(lock_ms.len() / 2),
+        lock_ms.last(),
+        rounds.iter().map(|r| r.display_leaks).sum::<usize>(),
+        rounds.iter().map(|r| r.last_leak_ms).max(),
+        rounds.iter().map(|r| r.filtered_leaks).sum::<usize>(),
+        rounds.iter().map(|r| r.filtered_frames).sum::<usize>(),
+        rounds.iter().filter(|r| r.filtered_after == 0).count(),
     )
 }
 
@@ -148,25 +215,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_only_marker_frames_after_the_lock() {
+    fn filtered_capture_counts_marker_frames_from_before_the_lock_too() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let seen = [
-            (at(50), 0.25),
-            (at(120), 0.2),
-            (at(140), 0.0),
-            (at(150), 0.0),
-        ];
-        assert_eq!(
-            summarise(&seen, start, at(100)),
-            "locked after 100 ms; frames after lock=3 showing marker=1 last at +20 ms most=0.200"
-        );
+        let display = [(at(50), 0.25), (at(120), 0.2), (at(140), 0.0)];
+        let filtered = [(at(50), 0.25), (at(60), 0.0), (at(130), 0.0)];
+        let round = measure(&display, &filtered, start, at(100));
+        let expected = Round {
+            lock_ms: 100,
+            display_leaks: 1,
+            last_leak_ms: 20,
+            filtered_leaks: 1,
+            filtered_frames: 3,
+            filtered_after: 1,
+        };
+        assert_eq!(round, expected);
     }
 
     #[test]
     fn shipped_config_loads() {
         let text = include_str!("../config/s8.yaml");
         let config: Config = serde_saphyr::from_str(text).unwrap();
-        assert!(!config.rounds.is_empty());
+        assert!(config.lock && config.password_file.is_some());
+
+        let text = include_str!("../config/s8-filter-check.yaml");
+        let config: Config = serde_saphyr::from_str(text).unwrap();
+        assert!(!config.lock && config.password_file.is_none());
     }
 }

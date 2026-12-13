@@ -1,10 +1,11 @@
 //! Every macOS call the spike makes. The only module with `unsafe`.
 
 use std::{
-    ffi::{CStr, c_void},
+    ffi::c_void,
     ptr::NonNull,
     slice,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -31,8 +32,6 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
     SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
-
-use serde::Deserialize;
 
 use crate::{config::Spot, image::Frame, lock_test::Sighting};
 
@@ -135,6 +134,14 @@ pub fn press_key(code: u16) -> Result<(), String> {
     Ok(())
 }
 
+pub fn type_keys(codes: &[u16]) -> Result<(), String> {
+    for code in codes {
+        press_key(*code)?;
+        thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
 pub fn move_pointer(spot: Spot) -> Result<(), String> {
     post_mouse(cg::CGEventType::MouseMoved, to_point(spot))
 }
@@ -182,60 +189,6 @@ pub fn press_lock_shortcut() -> Result<(), String> {
         cg::CGEvent::post(cg::CGEventTapLocation::HIDEventTap, Some(&event));
     }
     Ok(())
-}
-
-/// Locks through an undocumented function, to compare with the shortcut.
-pub fn private_lock() -> Result<(), String> {
-    const LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/login.framework/login";
-    // SAFETY: both strings are NUL-terminated; the library stays loaded for the process lifetime.
-    let function = unsafe {
-        let library = libc::dlopen(LIBRARY.as_ptr(), libc::RTLD_LAZY);
-        if library.is_null() {
-            return Err("login.framework did not load".into());
-        }
-        libc::dlsym(library, c"SACLockScreenImmediate".as_ptr())
-    };
-    if function.is_null() {
-        return Err("SACLockScreenImmediate not found".into());
-    }
-    // SAFETY: undocumented, so this signature is an assumption: no arguments, returns a status.
-    let status = unsafe {
-        let call: extern "C" fn() -> i32 = std::mem::transmute(function);
-        call()
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(format!("SACLockScreenImmediate returned {status}"))
-    }
-}
-
-/// Whether an opaque loginwindow window covers the whole main display.
-pub fn lock_window_covers_display() -> bool {
-    let options = cg::CGWindowListOption::OptionOnScreenOnly;
-    let Some(list) = cg::CGWindowListCopyWindowInfo(options, cg::kCGNullWindowID) else {
-        return false;
-    };
-    // SAFETY: CFArray and NSArray are toll-free bridged, and Apple documents this array as holding
-    // one string-keyed dictionary per window.
-    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
-        unsafe { &*std::ptr::from_ref(&*list).cast() };
-    let display = cg::CGDisplayBounds(cg::CGMainDisplayID());
-    list.iter().any(|window| {
-        let get = |key: &str| window.objectForKey(&NSString::from_str(key));
-        let owner = get("kCGWindowOwnerName").and_then(|v| v.downcast::<NSString>().ok());
-        let alpha =
-            get("kCGWindowAlpha").and_then(|v| Some(v.downcast_ref::<NSNumber>()?.as_f64()));
-        let bounds = get("kCGWindowBounds").and_then(|v| v.downcast::<NSDictionary>().ok());
-        let side = |key: &str| {
-            let value = bounds.as_ref()?.objectForKey(&NSString::from_str(key))?;
-            Some(value.downcast_ref::<NSNumber>()?.as_f64())
-        };
-        owner.is_some_and(|o| o.to_string() == "loginwindow")
-            && alpha == Some(1.0)
-            && side("Width") >= Some(display.size.width)
-            && side("Height") >= Some(display.size.height)
-    })
 }
 
 /// A magenta window in the middle of the screen.
@@ -410,8 +363,7 @@ fn copy_frame(sample: &CMSampleBuffer) -> Result<Frame, String> {
     frame
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy)]
 pub enum Scope {
     /// Everything on the main display.
     Display,
