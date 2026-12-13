@@ -47,6 +47,8 @@ impl Transport {
         let mut config = TransportConfig::default();
         config
             .initial_mtu(self.mtu)
+            // Or heavy loss makes quinn use smaller packets, which our datagrams do not fit.
+            .min_mtu(self.mtu)
             .mtu_discovery_config(None)
             .max_idle_timeout(Some(quinn::VarInt::from_u32(self.idle_timeout_ms).into()))
             .keep_alive_interval(Some(Duration::from_secs(1)))

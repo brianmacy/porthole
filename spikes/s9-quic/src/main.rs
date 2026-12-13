@@ -18,6 +18,10 @@ use s1_transport::{Failure, load, start_logging};
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
     start_logging();
+    // For tailscale-rs, which cannot choose when two are built in.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| "a cryptography provider is already installed")?;
     let args: Vec<String> = env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["keygen", algorithm, folder] => session::generate_keys(algorithm, Path::new(folder)),

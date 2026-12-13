@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use quinn::{Connection, Endpoint, crypto::rustls::HandshakeData};
+use quinn::{Connection, ConnectionError, Endpoint, crypto::rustls::HandshakeData};
 use rustls::crypto::SupportedKxGroup;
 use s1_transport::{
     Failure,
@@ -139,6 +139,9 @@ async fn refused(config: &Config) -> Result<(), Failure> {
     ] {
         match result {
             Ok(_) => return Err(format!("{what} was accepted").into()),
+            Err(e) if matches!(e.downcast_ref(), Some(ConnectionError::TimedOut)) => {
+                return Err("no answer, so this shows nothing".into());
+            }
             Err(e) => println!("{what}: refused, {e}"),
         }
     }

@@ -125,8 +125,7 @@ the Tailscale tunnel:
   classical fallback: a viewer that cannot do it is refused.
 - Traffic uses 256-bit ciphers (AES-256-GCM or ChaCha20-Poly1305).
 - Traffic recorded today therefore stays private against a future quantum computer, whatever tailscale-rs supports.
-- Host and viewer prove their identity with pinned keys. The target is ML-DSA signatures, but the Rust support I
-  found is marked experimental. S9 decides whether it is ready; if not, we start with classical signatures.
+- Host and viewer prove their identity with pinned ML-DSA-65 keys, also post-quantum. S9 found the support ready.
 - Candidate libraries are `quinn` and `rustls` with `aws-lc-rs`, all permissively licensed. QUIC also supplies
   streams, datagrams and congestion control, so `mux` gets smaller.
 
@@ -233,6 +232,7 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **If it fails:** fall back to our own macOS password check before the session starts.
 
 ### S9. Post-quantum QUIC over the tailnet (added)
+- **Status:** passed 2026-12-13, with ML-DSA-65 signatures. See [ADR 0004](adr/0004-post-quantum-quic.md).
 - **Measure:** QUIC through the tailscale-rs UDP socket: handshake time and size (it no longer fits one packet),
   added latency and CPU, loss at 50 Mbit/s, the effect of the 4 KiB receive buffer, and how mature ML-DSA is.
 - **Pass:** X25519MLKEM768 negotiated every time; a classical-only client refused; under 2 ms added at p95; under 1 s
@@ -265,7 +265,7 @@ source, because I have not checked its license (kickoff section 9).
 | Reworded listener rule (1.1) | Accept | S2 |
 | tailscale-rs fork: public or private copy | Public: the fixes are meant for upstream, and nothing in them is specific to this project | S1 |
 | License exceptions (1.1) | Accept both | S1 |
-| Classical signatures until ML-DSA support matures (2) | Accept if S9 finds it not ready | M1 |
+| Classical signatures until ML-DSA support matures (2) | Not needed: S9 found ML-DSA ready | closed |
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
 | Headless display | Start with a dummy plug; a virtual display uses private API. S3 decides. | S3 |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |

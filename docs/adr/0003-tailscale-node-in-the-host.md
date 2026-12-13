@@ -55,9 +55,10 @@ The host opened two UDP sockets on the Mac and no listening TCP port.
 
 ## Problems to fix before the real service
 
-- **Slow after being idle.** After 200 s without traffic the host took 16 to 19 s to answer; after 150 s it was fine. The
-  viewer kept using an encrypted session that the host had already dropped. Why the two disagree is not known yet.
-  Restarting the host has a similar effect for 4 to 5 s.
+- **Slow after being idle: fixed.** After 200 s without traffic the host took 15 to 19 s to answer. The cause was the
+  repeated-handshake bug (#441): the old version went silent for 15.3 s in both runs of a direct comparison, and the
+  fixed one answered at once after 200 s (twice) and after 10 minutes (once).
+- **After a restart** the host still takes 2 to 6 s to answer.
 - **Device approval.** This tailnet requires new devices to be approved. tailscale-rs reports that as "auth key
   rejected". The service should say it is waiting for approval, and keep trying.
 - **CPU** is high for the rate. Sending one datagram at a time may be the reason; not investigated.
@@ -77,7 +78,7 @@ the core protocol.
 
 | Gap in tailscale-rs | Effect on us | What we do |
 |---|---|---|
-| Repeated handshakes were accepted (#441) | Could interrupt a connection being set up; does not expose data | Fixed in the fork |
+| Repeated handshakes were accepted (#441) | Interrupted connections being set up; does not expose data | Fixed in the fork |
 | Trusted eMudhra's certificates, whose keys leaked (TS-2026-013) | Someone in the network path could pose as Tailscale's servers | Fixed in the fork |
 | Tailnet Lock is not enforced | None unless it is turned on; then this host would ignore it | Keep in mind; not needed now |
 | A device's expired key is not checked locally (TS-2023-002) | We rely on Tailscale's servers to drop expired devices | Check it in our service |
