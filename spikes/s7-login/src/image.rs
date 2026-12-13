@@ -33,6 +33,14 @@ impl Frame {
         })
     }
 
+    /// Share of pixels that are clearly magenta, the lock test's marker colour.
+    pub fn magenta_ratio(&self) -> f64 {
+        ratio(self.pixels().map(|&[b, g, r, _]| {
+            let low = b.min(r);
+            low > 60 && u16::from(g) * 2 < u16::from(low)
+        }))
+    }
+
     pub fn write_png(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let mut encoder = png::Encoder::new(
             BufWriter::new(File::create(path)?),

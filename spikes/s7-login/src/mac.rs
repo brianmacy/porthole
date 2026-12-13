@@ -1,33 +1,40 @@
 //! Every macOS call the spike makes. The only module with `unsafe`.
 
 use std::{
-    ffi::c_void,
+    ffi::{CStr, c_void},
     ptr::NonNull,
     slice,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::{
-    AllocAnyThread, DefinedClass, define_class, msg_send,
+    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
+};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor,
+    NSFloatingWindowLevel, NSScreen, NSWindow, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFDictionary, CGPoint};
 use objc2_core_graphics as cg;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video as cv;
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
+    NSArray, NSDate, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSRunLoop, NSSize, NSString,
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
     SCStreamDelegate, SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType,
 };
 
-use crate::{config::Spot, image::Frame};
+use serde::Deserialize;
+
+use crate::{config::Spot, image::Frame, lock_test::Sighting};
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -161,6 +168,122 @@ fn post_mouse(kind: cg::CGEventType, point: CGPoint) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- lock
+
+const KEY_Q: u16 = 12;
+
+/// Control-Command-Q, the standard Lock Screen shortcut.
+pub fn press_lock_shortcut() -> Result<(), String> {
+    for down in [true, false] {
+        let event = cg::CGEvent::new_keyboard_event(None, KEY_Q, down)
+            .ok_or("could not create a keyboard event")?;
+        let flags = cg::CGEventFlags::MaskControl | cg::CGEventFlags::MaskCommand;
+        cg::CGEvent::set_flags(Some(&event), flags);
+        cg::CGEvent::post(cg::CGEventTapLocation::HIDEventTap, Some(&event));
+    }
+    Ok(())
+}
+
+/// Locks through an undocumented function, to compare with the shortcut.
+pub fn private_lock() -> Result<(), String> {
+    const LIBRARY: &CStr = c"/System/Library/PrivateFrameworks/login.framework/login";
+    // SAFETY: both strings are NUL-terminated; the library stays loaded for the process lifetime.
+    let function = unsafe {
+        let library = libc::dlopen(LIBRARY.as_ptr(), libc::RTLD_LAZY);
+        if library.is_null() {
+            return Err("login.framework did not load".into());
+        }
+        libc::dlsym(library, c"SACLockScreenImmediate".as_ptr())
+    };
+    if function.is_null() {
+        return Err("SACLockScreenImmediate not found".into());
+    }
+    // SAFETY: undocumented, so this signature is an assumption: no arguments, returns a status.
+    let status = unsafe {
+        let call: extern "C" fn() -> i32 = std::mem::transmute(function);
+        call()
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!("SACLockScreenImmediate returned {status}"))
+    }
+}
+
+/// Whether an opaque loginwindow window covers the whole main display.
+pub fn lock_window_covers_display() -> bool {
+    let options = cg::CGWindowListOption::OptionOnScreenOnly;
+    let Some(list) = cg::CGWindowListCopyWindowInfo(options, cg::kCGNullWindowID) else {
+        return false;
+    };
+    // SAFETY: CFArray and NSArray are toll-free bridged, and Apple documents this array as holding
+    // one string-keyed dictionary per window.
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*std::ptr::from_ref(&*list).cast() };
+    let display = cg::CGDisplayBounds(cg::CGMainDisplayID());
+    list.iter().any(|window| {
+        let get = |key: &str| window.objectForKey(&NSString::from_str(key));
+        let owner = get("kCGWindowOwnerName").and_then(|v| v.downcast::<NSString>().ok());
+        let alpha =
+            get("kCGWindowAlpha").and_then(|v| Some(v.downcast_ref::<NSNumber>()?.as_f64()));
+        let bounds = get("kCGWindowBounds").and_then(|v| v.downcast::<NSDictionary>().ok());
+        let side = |key: &str| {
+            let value = bounds.as_ref()?.objectForKey(&NSString::from_str(key))?;
+            Some(value.downcast_ref::<NSNumber>()?.as_f64())
+        };
+        owner.is_some_and(|o| o.to_string() == "loginwindow")
+            && alpha == Some(1.0)
+            && side("Width") >= Some(display.size.width)
+            && side("Height") >= Some(display.size.height)
+    })
+}
+
+/// A magenta window in the middle of the screen.
+pub struct Marker(Retained<NSWindow>);
+
+impl Marker {
+    /// `size` is the window's width and height as a share of the screen.
+    pub fn show(size: f64) -> Result<Self, String> {
+        let main = MainThreadMarker::new().ok_or("the marker needs the main thread")?;
+        let app = NSApplication::sharedApplication(main);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let screen = NSScreen::mainScreen(main).ok_or("no screen")?.frame();
+        let (width, height) = (screen.size.width * size, screen.size.height * size);
+        let origin = NSPoint::new(
+            screen.origin.x + (screen.size.width - width) / 2.0,
+            screen.origin.y + (screen.size.height - height) / 2.0,
+        );
+        // SAFETY: standard initializer on a fresh allocation, on the main thread.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                NSRect::new(origin, NSSize::new(width, height)),
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: we own the window through `Retained`, so AppKit must not release it on close.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setBackgroundColor(Some(&NSColor::magentaColor()));
+        window.setLevel(NSFloatingWindowLevel);
+        window.orderFrontRegardless();
+        Ok(Self(window))
+    }
+
+    /// Lets AppKit draw while waiting.
+    pub fn keep_visible(&self, time: Duration) {
+        let until = NSDate::dateWithTimeIntervalSinceNow(time.as_secs_f64());
+        NSRunLoop::currentRunLoop().runUntilDate(&until);
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 // ---------------------------------------------------------------- capture
 
 /// What the stream has delivered so far.
@@ -170,6 +293,8 @@ pub struct Delivered {
     pub complete: u64,
     pub idle: u64,
     pub other: u64,
+    /// Every complete frame's arrival time and marker share, for the lock test.
+    pub sightings: Vec<Sighting>,
     /// Set once the stream ends by itself.
     pub stopped: Option<String>,
     /// Set if a frame could not be read.
@@ -198,7 +323,12 @@ define_class!(
         fn output(&self, _stream: &SCStream, sample: &CMSampleBuffer, _kind: SCStreamOutputType) {
             let status = frame_status(sample);
             let frame = (status == Some(SCFrameStatus::Complete)).then(|| copy_frame(sample));
+            let sighting = match &frame {
+                Some(Ok(frame)) => Some((Instant::now(), frame.magenta_ratio())),
+                _ => None,
+            };
             let mut delivered = lock(self.ivars());
+            delivered.sightings.extend(sighting);
             match frame {
                 Some(Ok(frame)) => {
                     delivered.complete += 1;
@@ -280,6 +410,17 @@ fn copy_frame(sample: &CMSampleBuffer) -> Result<Frame, String> {
     frame
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Everything on the main display.
+    Display,
+    /// Only windows that belong to the login page and lock screen.
+    LoginWindow,
+}
+
+const LOGIN_WINDOW_ID: &str = "com.apple.loginwindow";
+
 pub struct Capture {
     stream: Retained<SCStream>,
     shared: Shared,
@@ -291,7 +432,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(capture_width: usize, fps: i32) -> Result<Self, String> {
+    pub fn start(capture_width: usize, fps: i32, scope: Scope) -> Result<Self, String> {
         let content = shareable_content()?;
         // SAFETY: plain getters on a live object.
         let displays = unsafe { content.displays() };
@@ -313,11 +454,26 @@ impl Capture {
         // SAFETY: all arguments are live objects of the declared types. `receiver` and `queue` are
         // kept in `Self`, so they outlive the stream.
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::new(),
-            );
+            let filter = match scope {
+                Scope::Display => SCContentFilter::initWithDisplay_excludingWindows(
+                    SCContentFilter::alloc(),
+                    &display,
+                    &NSArray::new(),
+                ),
+                Scope::LoginWindow => {
+                    let app = content
+                        .applications()
+                        .iter()
+                        .find(|app| app.bundleIdentifier().to_string() == LOGIN_WINDOW_ID)
+                        .ok_or("ScreenCaptureKit does not list loginwindow")?;
+                    SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
+                        SCContentFilter::alloc(),
+                        &display,
+                        &NSArray::from_retained_slice(&[app]),
+                        &NSArray::new(),
+                    )
+                }
+            };
             let config = SCStreamConfiguration::new();
             config.setWidth(width);
             config.setHeight(height);

@@ -43,3 +43,15 @@ Once the basics work, put a throwaway account's password (a-z, 0-9) in a file an
   - type_file: /Library/S7Login/test-password
   - press: return
 ```
+
+## S8 lock test
+
+The same app also times the screen lock, because it already has the permissions. No `sudo` needed:
+
+1. Copy the build to the test Mac as above.
+2. There, unlocked: `open -n ~/S7Login/S7Login.app --args lock-test ~/S7Login/s8.yaml`
+3. Each round shows a magenta square for 3 seconds, then locks. Unlock to start the next round.
+4. Read `/Library/S7Login/out/lock-*.txt`. "showing marker" counts frames that still showed the desktop after macOS
+   reported the lock; it must be 0.
+
+Pictures are saved only of the lock screen. The rounds are set in [config/s8.yaml](config/s8.yaml).

@@ -14,7 +14,7 @@ cp "../target/release/$BINARY" "$OUT/$APP_NAME.app/Contents/MacOS/"
 otool -l "$OUT/$APP_NAME.app/Contents/MacOS/$BINARY" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
 cp package/Info.plist "$OUT/$APP_NAME.app/Contents/"
-cp package/{common,install,uninstall}.sh package/agent.plist config/s7.yaml "$OUT/"
+cp package/{common,install,uninstall}.sh package/agent.plist config/{s7,s8}.yaml "$OUT/"
 plutil -lint -s "$OUT/agent.plist" "$OUT/$APP_NAME.app/Contents/Info.plist"
 codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$OUT/$APP_NAME.app"
 codesign --verify --strict --verbose=1 "$OUT/$APP_NAME.app"

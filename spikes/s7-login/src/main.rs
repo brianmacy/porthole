@@ -1,9 +1,11 @@
 //! S7 spike (throwaway): can a LaunchAgent see and operate the login page and lock screen?
 //!
-//! Usage: `s7-login run <config.yaml>` or `s7-login request-permissions`.
+//! Usage: `s7-login run <config.yaml>`, `s7-login lock-test <config.yaml>` (spike S8) or
+//! `s7-login request-permissions`.
 
 mod config;
 mod image;
+mod lock_test;
 mod mac;
 
 use std::{
@@ -18,7 +20,7 @@ use std::{
 
 use config::{Config, Step};
 use image::Frame;
-use mac::{Capture, Screen};
+use mac::{Capture, Scope, Screen};
 
 const POLL: Duration = Duration::from_millis(250);
 const RETRY: Duration = Duration::from_secs(3);
@@ -31,12 +33,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["run", path] => Probe::new(Config::load(Path::new(path))?)?.run(),
+        ["lock-test", path] => lock_test::run(Path::new(path)),
         ["request-permissions"] => {
             let granted = mac::request_permissions();
             println!("screen={} input={}", granted.screen, granted.input);
             Ok(())
         }
-        _ => Err("usage: s7-login run <config.yaml> | request-permissions".into()),
+        _ => Err(
+            "usage: s7-login run <config.yaml> | lock-test <config.yaml> | request-permissions"
+                .into(),
+        ),
     }
 }
 
@@ -120,7 +126,7 @@ impl Probe {
                 self.capture = None;
             }
             if self.capture.is_none() && Instant::now() >= next_try {
-                match Capture::start(self.config.capture_width, self.config.fps) {
+                match Capture::start(self.config.capture_width, self.config.fps, Scope::Display) {
                     Ok(capture) => {
                         self.note(&format!("capturing {}x{}", capture.width, capture.height))?;
                         self.capture = Some(capture);
