@@ -12,8 +12,9 @@
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
    users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
-4. The fork carries three patches, in [patches/tailscale-rs](../../patches/tailscale-rs): peer users (#478), UDP buffer
-   sizes (#489), and reconnecting after a network loss (#439).
+4. The fork carries five patches, in [patches/tailscale-rs](../../patches/tailscale-rs): peer users (#478), UDP buffer
+   sizes (#489), reconnecting after a network loss (#439), ignoring repeated handshakes (#441), and not trusting a
+   certificate authority whose keys leaked (TS-2026-013).
 
 ## Results
 
@@ -60,6 +61,32 @@ The host opened two UDP sockets on the Mac and no listening TCP port.
 - **Device approval.** This tailnet requires new devices to be approved. tailscale-rs reports that as "auth key
   rejected". The service should say it is waiting for approval, and keep trying.
 - **CPU** is high for the rate. Sending one datagram at a time may be the reason; not investigated.
+
+## Security compared with Tailscale's Go client
+
+Checked 2026-12-13: tailscale-rs v0.7.1, and Tailscale's security bulletins for 2025 and 2026 plus the earlier ones about
+the core protocol.
+
+- **Maintenance:** written by Tailscale staff; 122 commits in the last three months; ten releases from May to November.
+  It calls itself a work in progress. We found no mention of an outside security audit, and it has published no security
+  advisories of its own.
+- **Bulletins:** most are about parts tailscale-rs does not have or we do not use: Tailscale SSH, Serve, the web
+  interface, the Kubernetes operator, subnet routers and the desktop apps. Others were fixed on Tailscale's servers.
+- **Source addresses** are checked against the sending device before the packet filter runs, which is what our user
+  lookup depends on. The packet filter is enforced.
+
+| Gap in tailscale-rs | Effect on us | What we do |
+|---|---|---|
+| Repeated handshakes were accepted (#441) | Could interrupt a connection being set up; does not expose data | Fixed in the fork |
+| Trusted eMudhra's certificates, whose keys leaked (TS-2026-013) | Someone in the network path could pose as Tailscale's servers | Fixed in the fork |
+| Tailnet Lock is not enforced | None unless it is turned on; then this host would ignore it | Keep in mind; not needed now |
+| A device's expired key is not checked locally (TS-2023-002) | We rely on Tailscale's servers to drop expired devices | Check it in our service |
+| No outside audit found | An undiscovered flaw in the tunnel could expose the host | Our own encryption and pinned keys (S9), and the macOS login, do not depend on it |
+
+A device that signs in again gets a new key. From reading the code, the host may keep using the old key for part of the
+handshake until it restarts. This has not been tested.
+
+Before each release: rebase on upstream, run `cargo deny check`, and read new security bulletins.
 
 ## Not tested or not explained
 

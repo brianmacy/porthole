@@ -28,17 +28,17 @@ pub struct Config {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Echoes {
-    packets_per_second: u32,
-    seconds: u32,
+pub struct Echoes {
+    pub packets_per_second: u32,
+    pub seconds: u32,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Loss {
-    mbits: Vec<u32>,
-    seconds: u32,
-    datagram_bytes: u32,
+pub struct Loss {
+    pub mbits: Vec<u32>,
+    pub seconds: u32,
+    pub datagram_bytes: u32,
 }
 
 pub fn run(config: &Config, test: &str) -> Result<(), Failure> {
@@ -159,12 +159,12 @@ fn rtt(socket: &UdpSocket, plan: &Echoes, timeout: Duration) -> Result<(), Failu
 }
 
 /// Nearest-rank percentile of sorted values.
-fn percentile(sorted: &[Duration], percent: usize) -> Option<Duration> {
+pub fn percentile(sorted: &[Duration], percent: usize) -> Option<Duration> {
     let rank = (sorted.len() * percent).div_ceil(100);
     sorted.get(rank.saturating_sub(1)).copied()
 }
 
-fn millis(time: Option<Duration>) -> f64 {
+pub fn millis(time: Option<Duration>) -> f64 {
     time.map_or(f64::NAN, |t| t.as_secs_f64() * 1000.0)
 }
 

@@ -46,12 +46,23 @@ pub struct Config {
 /// Passes a tailnet port on to a server on this machine, such as SSH, which still does its own login.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Forward {
+pub struct Forward {
     port: u16,
     to: SocketAddr,
 }
 
+/// Our node on the tailnet, with the list of users it answers.
+pub struct Node {
+    pub address: SocketAddr,
+    pub gate: Arc<Gate>,
+}
+
 pub async fn run(config: Config) -> Result<(), Failure> {
+    let (node, forward) = join(config).await?;
+    serve(&node, forward).await
+}
+
+pub async fn join(config: Config) -> Result<(Node, Option<Forward>), Failure> {
     let started = Instant::now();
     let auth_key = match fs::read_to_string(&config.auth_key_file) {
         Ok(key) => Some(key.trim().to_owned()),
@@ -73,15 +84,20 @@ pub async fn run(config: Config) -> Result<(), Failure> {
         return Err("not authorized: the auth key is missing, used up or expired".into());
     }
     let address = SocketAddr::from((device.ipv4_addr().await?, config.port));
-    let udp = Arc::new(device.udp_bind(address).await?);
-    let tcp = device.tcp_listen(address).await?;
     let took = started.elapsed().as_millis();
-    log(format!("listening on {address} after {took} ms"));
-
+    log(format!("joined as {address} after {took} ms"));
     let gate = Arc::new(Gate {
         device,
         allowed: config.allowed_users,
     });
+    Ok((Node { address, gate }, config.forward))
+}
+
+pub async fn serve(node: &Node, forward: Option<Forward>) -> Result<(), Failure> {
+    let Node { address, gate } = node;
+    let udp = Arc::new(gate.device.udp_bind(*address).await?);
+    let tcp = gate.device.tcp_listen(*address).await?;
+    log(format!("listening on {address}"));
     let tcp_gate = gate.clone();
     let streams = async move {
         loop {
@@ -95,20 +111,20 @@ pub async fn run(config: Config) -> Result<(), Failure> {
         }
     };
     tokio::select! {
-        result = datagrams(&gate, udp) => result,
+        result = datagrams(gate, udp) => result,
         result = streams => result,
-        result = forwards(&gate, address.ip(), config.forward) => result,
+        result = forwards(gate, address.ip(), forward) => result,
     }
 }
 
-struct Gate {
-    device: Arc<Device>,
+pub struct Gate {
+    pub device: Arc<Device>,
     allowed: Vec<String>,
 }
 
 impl Gate {
     /// Who is at `ip`, or why they are refused. Anything unknown is refused.
-    async fn admit(&self, ip: IpAddr) -> Result<String, String> {
+    pub async fn admit(&self, ip: IpAddr) -> Result<String, String> {
         let user = self.device.user_by_tailnet_ip(ip).await;
         let node = self.device.peer_by_tailnet_ip(ip).await;
         let node = match &node {
@@ -154,9 +170,9 @@ async fn datagrams(gate: &Gate, socket: Arc<UdpSocket>) -> Result<(), Failure> {
             Some(Message::Echo { .. }) => socket.send_to(from, &datagram).await?,
             Some(Message::WhoAmI) => socket.send_to(from, identity.as_bytes()).await?,
             Some(Message::Blast(blast)) => {
-                let socket = socket.clone();
+                let link = (socket.clone(), from);
                 tokio::spawn(async move {
-                    if let Err(e) = send_blast(&socket, from, blast).await {
+                    if let Err(e) = send_blast(&link, blast).await {
                         log(format!("blast ended: {e}"));
                     }
                 });
@@ -166,7 +182,18 @@ async fn datagrams(gate: &Gate, socket: Arc<UdpSocket>) -> Result<(), Failure> {
     }
 }
 
-async fn send_blast(socket: &UdpSocket, to: SocketAddr, blast: Blast) -> Result<(), Failure> {
+/// Somewhere to send a datagram.
+pub trait Link: Sync {
+    fn send(&self, datagram: Vec<u8>) -> impl Future<Output = Result<(), Failure>> + Send;
+}
+
+impl Link for (Arc<UdpSocket>, SocketAddr) {
+    async fn send(&self, datagram: Vec<u8>) -> Result<(), Failure> {
+        Ok(self.0.send_to(self.1, &datagram).await?)
+    }
+}
+
+pub async fn send_blast(link: &impl Link, blast: Blast) -> Result<(), Failure> {
     let size = usize::try_from(blast.datagram_bytes)?;
     let length = Duration::from_millis(blast.millis.into());
     let started = Instant::now();
@@ -177,7 +204,7 @@ async fn send_blast(socket: &UdpSocket, to: SocketAddr, blast: Blast) -> Result<
         while sent < blast.due(u64::try_from(started.elapsed().as_millis())?) {
             let mut datagram = Message::Data { sequence: sent }.encode();
             datagram.resize(size, 0);
-            socket.send_to(to, &datagram).await?;
+            link.send(datagram).await?;
             sent += 1;
         }
     }
@@ -188,7 +215,7 @@ async fn send_blast(socket: &UdpSocket, to: SocketAddr, blast: Blast) -> Result<
     ));
     for _ in 0..DONE_REPEATS {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        socket.send_to(to, &Message::Done { sent }.encode()).await?;
+        link.send(Message::Done { sent }.encode()).await?;
     }
     Ok(())
 }
