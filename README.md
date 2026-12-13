@@ -34,12 +34,12 @@ The reasons behind the design are in [docs/adr](docs/adr).
 4. Host: run `sudo ./install.sh`, also for every update. The service then starts with the Mac, shows the login page and follows
    the screen when another user logs in. Allow `RemoteDesktopAgent` under Screen & System Audio Recording, and under
    Accessibility.
+5. Viewer: adapt [config/viewer.yaml](config/viewer.yaml), then run `rd-viewer run viewer.yaml`.
 
 With FileVault on, nothing runs after a restart until somebody unlocks the disk. `sudo fdesetup authrestart` skips that once.
 
 This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
 write files as that admin can therefore also run programs as root.
-5. Viewer: adapt [config/viewer.yaml](config/viewer.yaml), then run `rd-viewer run viewer.yaml`.
 
 `sudo ./uninstall.sh` removes everything, including the keys.
 

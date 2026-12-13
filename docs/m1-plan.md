@@ -1,6 +1,19 @@
 # M1 plan: a first version you can use
 
-**Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini; their measurements with real apps are still to come.
+**Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
+starts at boot are installed; a restart has not been tested, and locking on connect and at the end is not built yet.
+Measurements with named apps are still to come.
+
+First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the
+password in the viewer's window. The viewer followed to the user's session by itself within 2 s. Resizing the window took about
+0.35 s on the host.
+
+| Screen | Data per update, median / 95% | From capture until the viewer confirmed it, median / 95% |
+|---|---|---|
+| Login page | 23 to 26 KB / 118 to 185 KB | 16 ms / 38 to 64 ms |
+| Desktop, first 13 s | 9 KB / 110 KB | 9 ms / 31 ms |
+
+The first pictures of the login page took 2 to 3.4 s each, while the connection was new and its round trip still about 1 s.
 
 First real screen, the lock screen of `s7test` at 2560x1600 over Wi-Fi: the viewer showed exactly the host's picture. macOS's moving
 wallpaper took about 7 MB per picture and allowed only 3 pictures per second. Leaving it out of the capture
