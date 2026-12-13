@@ -184,9 +184,9 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Pass:** still a direct path; no TCP `LISTEN` and only the two expected UDP sockets; scan finds nothing of ours;
   reachable after idle and before login.
 - **If only DERP works:** usable but slower. Your call whether that is good enough.
-- **Check first:** on 2026-12-13 the mini's Screen Sharing port (5900) answered over Tailscale with Apple's greeting,
-  and port 22 was refused. Either "Block all incoming" is off there, or it does not apply to traffic arriving through
-  the Tailscale app. Settle which before relying on constraint 1.
+- **Starting state, 2026-12-13:** "Block all incoming" is **off** on the mini (the firewall itself is on), and Apple
+  Screen Sharing answers over Tailscale. Turn the setting on for this spike, then also check whether it blocks traffic
+  arriving through the Tailscale app.
 
 ### S3. ScreenCaptureKit on a headless Mac
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
@@ -237,11 +237,16 @@ Each spike ends with an ADR in `docs/adr/` holding the numbers, the decision and
 
 ### Test equipment: JetKVM
 
-You have a JetKVM on the tailnet. Assuming it is wired to the mini's HDMI and USB, it gives us:
+The mini is an M1 (Macmini9,1) with 16 GB. It has FileVault on and no Rust or Xcode tools, so we build elsewhere and
+copy the signed app over.
+
+A JetKVM on the tailnet is wired to its HDMI and USB, which gives us:
 - **An independent view.** In S7 and S8 we compare its picture of the login page with what our capture returns.
 - **A remote console.** Permission prompts, the login page and the FileVault unlock screen can be handled from
   anywhere, also when our own code is broken.
 - **A display.** The mini sees a monitor, so S3 may not need a dummy plug. S3 checks which resolutions it offers.
+
+Typing into it from browser automation loses the Shift key, so it is not safe for entering commands.
 
 It is a testing and recovery tool; the product does not depend on it. We use it as it ships and do not read its
 source, because I have not checked its license (kickoff section 9).
@@ -265,8 +270,8 @@ source, because I have not checked its license (kickoff section 9).
 
 1. For S1: in the Tailscale admin console, create `tag:remote-desktop`, allow only the users you want to reach it,
    and generate a tagged auth key. Save it to a file on the mini. Do not paste it into chat.
-2. For everything: a way to run code on the mini. It accepts no incoming connections, so the simplest is a Claude Code session
-   opened there on the same repo.
+2. For everything: Remote Login on the mini during M0, so builds can be copied over and logs read. Tailscale SSH is not
+   an option, because on macOS its server needs the open-source `tailscaled`.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
 4. For S3: an HDMI dummy plug only if the JetKVM's display modes turn out too limited.

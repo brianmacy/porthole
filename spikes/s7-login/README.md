@@ -8,10 +8,10 @@ It saves screenshots only of the login page and lock screen, never of an unlocke
 
 ## Run it on the test Mac
 
-You need to be at the Mac for steps 2 and 3.
+Steps 2 and 3 need someone at the test Mac's screen; a hardware KVM is fine.
 
-1. Build: `./package/build.sh` signs with a Developer ID. Without one, `./package/build.sh -` signs for this Mac only.
-2. Install: `cd out/S7Login && sudo ./install.sh`, then allow **S7Login** under Screen & System Audio Recording and
+1. On the development Mac, build and copy: `./package/build.sh && scp -r out/S7Login minimac:`
+2. On the test Mac, install: `cd ~/S7Login && sudo ./install.sh`, then allow **S7Login** under Screen & System Audio Recording and
    under Accessibility.
 3. Produce the three cases, waiting about 20 seconds at each screen before logging in:
    - log out, then log in
@@ -19,8 +19,8 @@ You need to be at the Mac for steps 2 and 3.
    - restart, then log in (with FileVault on, you unlock the disk first, which skips the login page)
 4. Collect and remove: `sudo ./uninstall.sh` moves the results to your Desktop.
 
-Build on the test Mac rather than copying the app there. The app is not notarized, so macOS may block a downloaded
-copy.
+Copy with `scp`, not through a browser or AirDrop. The app is not notarized, so macOS may block a copy it treats as a
+download.
 
 ## Read the results
 
