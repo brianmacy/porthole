@@ -1,0 +1,43 @@
+# S7: login page and lock screen (throwaway spike)
+
+Question: can our own LaunchAgent see and operate the macOS login page and lock screen on macOS 26 and newer?
+Plan and pass criteria: [docs/m0-plan.md](../../docs/m0-plan.md), section S7.
+
+It saves screenshots only of the login page and lock screen, never of an unlocked desktop. The default steps type
+`s7` into the password field and delete it. They never press Return.
+
+## Run it on the test Mac
+
+You need to be at the Mac for steps 2 and 3.
+
+1. Build: `./package/build.sh` signs with a Developer ID. Without one, `./package/build.sh -` signs for this Mac only.
+2. Install: `cd out/S7Login && sudo ./install.sh`, then allow **S7Login** under Screen & System Audio Recording and
+   under Accessibility.
+3. Produce the three cases, waiting about 20 seconds at each screen before logging in:
+   - log out, then log in
+   - lock the screen (Control-Command-Q), then unlock
+   - restart, then log in (with FileVault on, you unlock the disk first, which skips the login page)
+4. Collect and remove: `sudo ./uninstall.sh` moves the results to your Desktop.
+
+Build on the test Mac rather than copying the app there. The app is not notarized, so macOS may block a downloaded
+copy.
+
+## Read the results
+
+| Look at | Means |
+|---|---|
+| `start euid=… permissions: …` | who the agent runs as, and whether macOS granted access in that session |
+| `capture failed: …` | the exact refusal from ScreenCaptureKit |
+| `…-before.png` | shows the login page, so capture works; black or missing means it does not |
+| `…-typed.png` | dots in the password field, so keyboard input works |
+| `pointer off by …` | near 0 means pointer input works |
+
+## Full login test
+
+Once the basics work, put a throwaway account's password (a-z, 0-9) in a file and add these steps to
+`/Library/S7Login/s7.yaml`. Never use a real password.
+
+```yaml
+  - type_file: /Library/S7Login/test-password
+  - press: return
+```

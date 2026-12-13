@@ -1,0 +1,19 @@
+# S7: can we see and operate the macOS login page and lock screen?
+output_dir: /Library/S7Login/out
+run_seconds: 0
+fps: 10
+capture_width: 1280
+stats_every_seconds: 10
+settle_ms: 800
+
+# Types "s7" and deletes it again. It never presses Return, so it cannot cause a failed login.
+on_login_page: &probe
+  - snapshot: before
+  - move: { x: 0.25, y: 0.25 }
+  - keys: s7
+  - snapshot: typed
+  - press: delete
+  - press: delete
+  - snapshot: cleared
+
+on_lock_screen: *probe
