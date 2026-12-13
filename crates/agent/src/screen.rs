@@ -54,9 +54,7 @@ impl Screen {
                 none.insert(Virtual::create(&self.config.name, max)?)
             }
         };
-        if display::pixels(display.id) != Some((size.width(), size.height())) {
-            display.resize(size.width(), size.height(), self.config.hertz)?;
-        }
+        display.resize(size.width(), size.height(), self.config.hertz)?;
         // Attached displays show exactly what the viewer does.
         let attached = others(display.id)?;
         if !attached.is_empty() {

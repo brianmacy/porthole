@@ -144,11 +144,13 @@ impl Virtual {
         }
     }
 
-    /// Switches to a size in pixels and waits until macOS uses it. Everything is drawn at twice the size, as on a
+    /// Switches to a size in pixels, if necessary, and waits until macOS uses it. Everything is drawn at twice the size, as on a
     /// Retina display.
     pub fn resize(&self, width: usize, height: usize, hertz: f64) -> Result<()> {
-        let points = (u32::try_from(width / 2)?, u32::try_from(height / 2)?);
-        run_on_main(|main| self.offer(main, points, hertz))?;
+        if pixels(self.id) != Some((width, height)) {
+            let points = (u32::try_from(width / 2)?, u32::try_from(height / 2)?);
+            run_on_main(|main| self.offer(main, points, hertz))?;
+        }
         until("list the virtual display", || {
             Ok(active()?.contains(&self.id))
         })?;

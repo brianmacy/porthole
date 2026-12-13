@@ -5,6 +5,7 @@ pub mod capture;
 pub mod display;
 pub mod input;
 mod keyboard;
+pub mod power;
 pub mod session;
 pub mod window;
 

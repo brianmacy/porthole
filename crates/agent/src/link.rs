@@ -7,7 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use mac_sys::capture::{Capture, Captured, Event};
+use mac_sys::{
+    capture::{Capture, Captured, Event},
+    power::Awake,
+};
 use proto::{FromAgent, Size, ToAgent, Update};
 use serde::Deserialize;
 use tokio::{
@@ -169,6 +172,8 @@ async fn show(
             }
         }
     };
+    // A sleeping display cannot be captured, and the lock screen lets it sleep after 30 s.
+    let _awake = Awake::new("remote desktop viewer")?;
     let (display, guard) = spawn_blocking({
         let (screen, handler) = (screen.clone(), handler.clone());
         move || -> Result<_> {
