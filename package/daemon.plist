@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>io.github.brianmacy.rdd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/RemoteDesktop/rdd</string>
+        <string>run</string>
+        <string>/Library/RemoteDesktop/daemon.yaml</string>
+    </array>
+    <!-- The installer puts the installing admin here. The daemon never needs root. -->
+    <key>UserName</key><string>nobody</string>
+    <key>WorkingDirectory</key><string>/Library/RemoteDesktop</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardErrorPath</key><string>/Library/RemoteDesktop/log/rdd.log</string>
+</dict>
+</plist>

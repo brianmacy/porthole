@@ -16,4 +16,4 @@ transport:
   idle_timeout_ms: 10000
 agent:
   socket: run/agent.sock
-  uid: 501                          # the user whose screen is shown (`id -u`)
+  console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen

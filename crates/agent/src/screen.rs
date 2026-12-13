@@ -76,6 +76,11 @@ impl Screen {
         Ok((display.id, capture))
     }
 
+    /// Removes the virtual display.
+    pub fn close(&self) {
+        *self.display.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     /// Gives attached displays back to whoever sits there.
     pub fn end(&self) {
         let mut current = self.display.lock().unwrap_or_else(PoisonError::into_inner);

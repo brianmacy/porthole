@@ -1,4 +1,4 @@
-//! `rd-agent`, the part of the host that runs in the user's login session.
+//! `rd-agent`, the part of the host that runs at the login page and in each user's login session.
 //!
 //! It creates and captures the screen, and sends the changes to the daemon over a Unix socket.
 
@@ -7,6 +7,7 @@ mod link;
 mod pipeline;
 mod report;
 mod screen;
+mod seat;
 
 use std::{path::PathBuf, process, thread};
 
@@ -20,6 +21,8 @@ struct Config {
     /// How much to log.
     log: String,
     daemon: link::Config,
+    /// Belongs to whoever is on the screen.
+    console: PathBuf,
     screen: screen::Config,
     /// How often to log speed and delay. 0 is never.
     report_seconds: u64,

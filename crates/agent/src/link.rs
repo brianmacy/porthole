@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use mac_sys::capture::{Capture, Captured, Event};
 use proto::{FromAgent, Size, ToAgent, Update};
 use serde::Deserialize;
@@ -21,7 +21,7 @@ use tokio::{
 };
 use tracing::{debug, info};
 
-use crate::{input::Player, pipeline::Pipeline, report::Report, screen::Screen};
+use crate::{input::Player, pipeline::Pipeline, report::Report, screen::Screen, seat::Seat};
 
 /// How soon to try again after a problem, or while the daemon does not run.
 const RETRY: Duration = Duration::from_secs(1);
@@ -34,9 +34,10 @@ pub struct Config {
     uid: u32,
 }
 
-/// Returns only when this program has been updated.
+/// Serves viewers while our session is on the screen. Returns only when this program has been updated.
 pub async fn run(config: crate::Config) -> Result<()> {
     let screen = Screen::new(config.screen);
+    let seat = Seat::new(config.console);
     let program = std::env::current_exe()?;
     let version = || {
         std::fs::metadata(&program)
@@ -45,9 +46,18 @@ pub async fn run(config: crate::Config) -> Result<()> {
     };
     let running = version();
     while version() == running {
+        if !seat.is_ours()? {
+            // Whoever is on the screen now brings their own display.
+            let screen = screen.clone();
+            spawn_blocking(move || screen.close()).await?;
+            // An update can wait until then, because nobody uses this agent.
+            seat.wait(true).await?;
+            info!("on the screen");
+            continue;
+        }
         let started = Instant::now();
         match connect(&config.daemon).await {
-            Ok(stream) => match session(stream, &screen, config.report_seconds).await {
+            Ok(stream) => match session(stream, &screen, &seat, config.report_seconds).await {
                 Ok(()) => info!("the session ended"),
                 Err(e) => info!("the session ended: {e:#}"),
             },
@@ -69,9 +79,17 @@ async fn connect(config: &Config) -> Result<UnixStream> {
     Ok(stream)
 }
 
-async fn session(stream: UnixStream, screen: &Screen, report_seconds: u64) -> Result<()> {
+async fn session(
+    stream: UnixStream,
+    screen: &Screen,
+    seat: &Seat,
+    report_seconds: u64,
+) -> Result<()> {
     let (mut from_daemon, mut to_daemon) = stream.into_split();
-    let first = mux::read(&mut from_daemon).await;
+    let first = tokio::select! {
+        first = mux::read(&mut from_daemon) => first,
+        left = seat.wait(false) => return left,
+    };
     let ToAgent::Start { size } = first.context("the daemon closed the connection")? else {
         bail!("the daemon confirmed a picture before the session");
     };
@@ -89,14 +107,18 @@ async fn session(stream: UnixStream, screen: &Screen, report_seconds: u64) -> Re
     let result = match capture {
         Ok((display, capture)) => {
             let mut player = Player::new(display, size);
-            let result = pictures(
+            let pictures = pictures(
                 size,
                 &pipeline,
                 &mut player,
                 &mut from_daemon,
                 &mut to_daemon,
-            )
-            .await;
+            );
+            let result = tokio::select! {
+                result = pictures => result,
+                left = seat.wait(false) => left.and(Err(anyhow!("the screen went to another user"))),
+            };
+            pipeline.end(Ok(()));
             let result = result.and(player.release());
             // It may already have stopped by itself, which `result` says.
             let stopped = spawn_blocking(move || Capture::stop(capture)).await?;

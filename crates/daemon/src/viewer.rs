@@ -85,7 +85,7 @@ async fn pictures(
     from_viewer: &mut RecvStream,
 ) -> Result<()> {
     let Ok(mut agent) = timeout(AGENT_PATIENCE, agents.next()).await else {
-        bail!("nobody is logged in on the host, or the agent is not running");
+        bail!("the agent is not running on the host");
     };
     let (mut from_agent, mut to_agent) = agent.split();
     mux::write(&mut to_agent, &ToAgent::Start { size }).await?;
@@ -131,7 +131,7 @@ async fn pictures(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, net::SocketAddr, os::unix::fs::MetadataExt, path::PathBuf};
+    use std::{fs, net::SocketAddr, path::PathBuf};
 
     use engine::{Frame, Picture, Receiver, Sender};
     use mux::{HOST_NAME, Keys, Side, Transport};
@@ -149,8 +149,8 @@ mod tests {
     }
 
     impl Daemon {
-        /// `uid` is the agent's user, by default ours.
-        fn start(test: &str, uid: Option<u32>) -> Self {
+        /// `console` belongs to whoever is on the screen, by default us.
+        fn start(test: &str, console: Option<&str>) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
             mux::generate(&folder, Side::Host).unwrap();
             mux::generate(&folder, Side::Viewer).unwrap();
@@ -158,9 +158,9 @@ mod tests {
             let transport = mux::load::<crate::Config>(example.as_ref())
                 .unwrap()
                 .transport;
-            let uid = uid.unwrap_or_else(|| fs::metadata(&folder).unwrap().uid());
+            let console = console.map_or_else(|| folder.clone(), PathBuf::from);
             let socket = folder.join("agent.sock");
-            let agents = agent::listen(&agent::Config { socket, uid }).unwrap();
+            let agents = agent::listen(&agent::Config { socket, console }).unwrap();
             let keys = Keys::load(&folder, Side::Host).unwrap();
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
@@ -293,12 +293,12 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        // Another user's agent does not count.
-        let daemon = Daemon::start("refuse", Some(u32::MAX));
+        // The root folder is not ours, so somebody else is on the screen.
+        let daemon = Daemon::start("refuse", Some("/"));
         let mut agent = daemon.agent().await;
         assert!(mux::read::<ToAgent>(&mut agent).await.is_err());
         let reason = goodbye(&daemon, VERSION).await;
-        assert!(reason.contains("nobody is logged in"), "{reason}");
+        assert!(reason.contains("agent is not running"), "{reason}");
         let reason = goodbye(&daemon, VERSION + 1).await;
         assert!(reason.contains("version"), "{reason}");
     }

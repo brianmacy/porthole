@@ -1,8 +1,8 @@
-//! Waits for the agent in the user's login session.
+//! Waits for the agent of whoever is on the Mac's screen: a user, or root at the login page.
 
 use std::{
     fs::{self, Permissions},
-    os::unix::fs::{FileTypeExt, PermissionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -23,15 +23,16 @@ const RETRY: Duration = Duration::from_secs(1);
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub socket: PathBuf,
-    /// The only user whose agent is accepted.
-    pub uid: u32,
+    /// Belongs to whoever is on the screen. Only their agent is accepted, so that nobody else can show the viewer a
+    /// false login page.
+    pub console: PathBuf,
 }
 
 /// The newest agent that no viewer uses yet. Each serves one session and then connects again.
-#[derive(Default)]
 pub struct Agents {
     ready: Mutex<Option<UnixStream>>,
     arrived: Notify,
+    console: PathBuf,
 }
 
 impl Agents {
@@ -40,12 +41,23 @@ impl Agents {
         self.ready.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_on_screen(&self, agent: &UnixStream) -> Result<bool> {
+        let console = fs::metadata(&self.console);
+        let owner = console.with_context(|| self.console.display().to_string())?;
+        Ok(agent.peer_cred()?.uid() == owner.uid())
+    }
+
     /// Waits for an agent if none is ready.
     pub async fn next(&self) -> UnixStream {
         loop {
             let stream = self.lock().take();
             match stream {
-                Some(stream) => return stream,
+                // The screen may have gone to somebody else since it connected.
+                Some(stream) => match self.is_on_screen(&stream) {
+                    Ok(true) => return stream,
+                    Ok(false) => info!("the agent is no longer on the screen"),
+                    Err(e) => error!("dropped an agent: {e:#}"),
+                },
                 None => self.arrived.notified().await,
             }
         }
@@ -61,14 +73,18 @@ pub fn listen(config: &Config) -> Result<Arc<Agents>> {
         fs::remove_file(path).with_context(name)?;
     }
     let listener = UnixListener::bind(path).with_context(name)?;
-    // Anyone may connect, but only the configured user gets any further.
+    // Anyone may connect, but only the user on the screen gets any further.
     fs::set_permissions(path, Permissions::from_mode(0o666)).with_context(name)?;
-    let agents = Arc::new(Agents::default());
-    tokio::spawn(accept(listener, config.uid, agents.clone()));
+    let agents = Arc::new(Agents {
+        ready: Mutex::default(),
+        arrived: Notify::new(),
+        console: config.console.clone(),
+    });
+    tokio::spawn(accept(listener, agents.clone()));
     Ok(agents)
 }
 
-async fn accept(listener: UnixListener, uid: u32, agents: Arc<Agents>) {
+async fn accept(listener: UnixListener, agents: Arc<Agents>) {
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -78,14 +94,14 @@ async fn accept(listener: UnixListener, uid: u32, agents: Arc<Agents>) {
                 continue;
             }
         };
-        match stream.peer_cred() {
-            Ok(peer) if peer.uid() == uid => {
+        match agents.is_on_screen(&stream) {
+            Ok(true) => {
                 info!("an agent is ready");
                 *agents.lock() = Some(stream);
                 agents.arrived.notify_one();
             }
-            Ok(peer) => warn!(uid = peer.uid(), "refused another user's agent"),
-            Err(e) => warn!("refused an agent: {e}"),
+            Ok(false) => warn!("refused the agent of somebody who is not on the screen"),
+            Err(e) => error!("refused an agent: {e:#}"),
         }
     }
 }

@@ -30,12 +30,18 @@ The reasons behind the design are in [docs/adr](docs/adr).
 2. Make a key on each side and exchange the `.pem` files. The `.key` files never leave their Mac.
    - Host: `rdd keys keys`
    - Viewer: `rd-viewer keys keys`
-3. Host: run `sudo ./install.sh` while the user whose screen you want is logged in. Then allow `RemoteDesktopAgent` under
-   Screen & System Audio Recording, and under Accessibility.
-4. Host: adapt [config/daemon.yaml](config/daemon.yaml), then run `rdd run daemon.yaml`. It becomes a real service in step 3.
+3. Host: adapt [config/daemon.yaml](config/daemon.yaml) and put it and the keys next to `install.sh`.
+4. Host: run `sudo ./install.sh`, also for every update. The service then starts with the Mac, shows the login page and follows
+   the screen when another user logs in. Allow `RemoteDesktopAgent` under Screen & System Audio Recording, and under
+   Accessibility.
+
+With FileVault on, nothing runs after a restart until somebody unlocks the disk. `sudo fdesetup authrestart` skips that once.
+
+This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
+write files as that admin can therefore also run programs as root.
 5. Viewer: adapt [config/viewer.yaml](config/viewer.yaml), then run `rd-viewer run viewer.yaml`.
 
-`sudo ./uninstall.sh` removes the agent.
+`sudo ./uninstall.sh` removes everything, including the keys.
 
 While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Only those that
 macOS keeps for itself, such as Command-Tab, stay on your Mac. Close the window to quit.

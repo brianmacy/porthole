@@ -21,6 +21,7 @@ dependencies = [
  "mac-sys",
  "mux",
  "proto",
+ "rustix",
  "serde",
  "tokio",
  "tracing",
