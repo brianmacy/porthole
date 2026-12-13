@@ -1,0 +1,10 @@
+# S9 viewer: ordinary sockets through this Mac's Tailscale app.
+raw: 100.64.0.1:4500                # the S1 host's plain UDP, to compare with
+quic: 100.64.0.1:4511
+keys: keys/ecdsa-p256
+transport: { mtu: 1252, idle_timeout_ms: 10000, datagram_buffer_bytes: 4194304 }
+connects: 50
+reply_timeout_ms: 2000
+rtt: { packets_per_second: 100, seconds: 120 }
+loss: { mbits: [20, 50, 100], seconds: 20, datagram_bytes: 1200 }
+stream_megabytes: 100

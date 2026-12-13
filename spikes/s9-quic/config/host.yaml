@@ -1,0 +1,6 @@
+# S9 host: QUIC listeners on the node that the S1 host config describes.
+listeners:                          # made with `s9-quic keygen`; one kind of key each
+  - { port: 4511, keys: keys/ecdsa-p256 }
+  - { port: 4512, keys: keys/ml-dsa-65 }
+socket_queue: 64                    # datagrams waiting between QUIC and the tailnet
+transport: { mtu: 1252, idle_timeout_ms: 10000, datagram_buffer_bytes: 4194304 }
