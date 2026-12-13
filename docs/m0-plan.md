@@ -223,9 +223,8 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
   older capture APIs are obsolete on macOS 26, so they are not a fallback.
 
 ### S8. Lock on connect (added)
-- **Status 2026-12-13:** locking takes under 150 ms, but desktop frames leak for up to 420 ms after macOS reports the
-  lock. Capturing only the lock screen's windows looks like the cure. The 100-lock run is still to do. See
-  [ADR 0002](adr/0002-lock-on-connect.md).
+- **Status 2026-12-13:** 100 locks, no desktop frame in the lock-screen-only capture. One lock took 1.27 s, over the 1 s
+  target. Display asleep and nobody logged in are still to test. See [ADR 0002](adr/0002-lock-on-connect.md).
 - **Measure:** ways to lock the screen from the service; how to confirm it is locked; time from request to confirmed
   lock; whether any unlocked frame can escape; the same with nobody logged in and with the display asleep.
 - **Pass:** 100 of 100 connects show only the lock screen or login page, locked within 1 s.
