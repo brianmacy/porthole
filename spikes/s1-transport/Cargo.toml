@@ -9,5 +9,5 @@ license.workspace = true
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 tailscale = { version = "0.7.1", path = "../../forks/tailscale-rs" }
-tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

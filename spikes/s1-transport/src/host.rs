@@ -38,8 +38,17 @@ pub struct Config {
     hostname: String,
     tags: Vec<String>,
     port: u16,
+    forward: Option<Forward>,
     udp_buffer_size: usize,
     udp_message_count: usize,
+}
+
+/// Passes a tailnet port on to a server on this machine, such as SSH, which still does its own login.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Forward {
+    port: u16,
+    to: SocketAddr,
 }
 
 pub async fn run(config: Config) -> Result<(), Failure> {
@@ -88,6 +97,7 @@ pub async fn run(config: Config) -> Result<(), Failure> {
     tokio::select! {
         result = datagrams(&gate, udp) => result,
         result = streams => result,
+        result = forwards(&gate, address.ip(), config.forward) => result,
     }
 }
 
@@ -193,6 +203,33 @@ async fn flood(gate: &Gate, mut stream: TcpStream) -> Result<(), Failure> {
     loop {
         stream.write_all(&chunk).await?;
     }
+}
+
+async fn forwards(gate: &Arc<Gate>, ip: IpAddr, forward: Option<Forward>) -> Result<(), Failure> {
+    let Some(Forward { port, to }) = forward else {
+        return std::future::pending().await;
+    };
+    let listener = gate.device.tcp_listen((ip, port).into()).await?;
+    log(format!("forwarding port {port} to {to}"));
+    loop {
+        let stream = listener.accept().await?;
+        let gate = gate.clone();
+        tokio::spawn(async move {
+            if let Err(e) = forward_one(&gate, stream, to).await {
+                log(format!("forward ended: {e}"));
+            }
+        });
+    }
+}
+
+async fn forward_one(gate: &Gate, mut stream: TcpStream, to: SocketAddr) -> Result<(), Failure> {
+    let from = stream.remote_addr();
+    let verdict = gate.admit(from.ip()).await;
+    log(format!("forward from {}: {verdict:?}", from.ip()));
+    verdict?;
+    let mut server = tokio::net::TcpStream::connect(to).await?;
+    tokio::io::copy_bidirectional(&mut stream, &mut server).await?;
+    Ok(())
 }
 
 #[cfg(test)]

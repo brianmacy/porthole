@@ -6,5 +6,6 @@ allowed_users:                        # Tailscale login names; everyone else is 
 hostname: remote-desktop-s1
 tags: ["tag:remote-desktop"]
 port: 4500                            # UDP and TCP, inside the tailnet only
+forward: { port: 22, to: "127.0.0.1:22" } # optional; SSH through the tailnet, with its normal login
 udp_buffer_size: 1048576
 udp_message_count: 1024
