@@ -21,7 +21,7 @@ use tokio::{
 };
 use tracing::{debug, info};
 
-use crate::{pipeline::Pipeline, report::Report, screen::Screen};
+use crate::{input::Player, pipeline::Pipeline, report::Report, screen::Screen};
 
 /// How soon to try again after a problem, or while the daemon does not run.
 const RETRY: Duration = Duration::from_secs(1);
@@ -34,9 +34,17 @@ pub struct Config {
     uid: u32,
 }
 
+/// Returns only when this program has been updated.
 pub async fn run(config: crate::Config) -> Result<()> {
     let screen = Screen::new(config.screen);
-    loop {
+    let program = std::env::current_exe()?;
+    let version = || {
+        std::fs::metadata(&program)
+            .and_then(|file| file.modified())
+            .ok()
+    };
+    let running = version();
+    while version() == running {
         let started = Instant::now();
         match connect(&config.daemon).await {
             Ok(stream) => match session(stream, &screen, config.report_seconds).await {
@@ -50,6 +58,8 @@ pub async fn run(config: crate::Config) -> Result<()> {
             sleep(RETRY).await;
         }
     }
+    info!("updated, starting again");
+    Ok(())
 }
 
 async fn connect(config: &Config) -> Result<UnixStream> {
@@ -77,8 +87,17 @@ async fn session(stream: UnixStream, screen: &Screen, report_seconds: u64) -> Re
     })
     .await?;
     let result = match capture {
-        Ok(capture) => {
-            let result = pictures(size, &pipeline, &mut from_daemon, &mut to_daemon).await;
+        Ok((display, capture)) => {
+            let mut player = Player::new(display, size);
+            let result = pictures(
+                size,
+                &pipeline,
+                &mut player,
+                &mut from_daemon,
+                &mut to_daemon,
+            )
+            .await;
+            let result = result.and(player.release());
             // It may already have stopped by itself, which `result` says.
             let stopped = spawn_blocking(move || Capture::stop(capture)).await?;
             result.and(stopped)
@@ -100,6 +119,7 @@ async fn session(stream: UnixStream, screen: &Screen, report_seconds: u64) -> Re
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
+    player: &mut Player,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
 ) -> Result<()> {
@@ -120,6 +140,7 @@ async fn pictures(
         loop {
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence, window } => pipeline.shown(sequence, window),
+                ToAgent::Input(input) => player.play(input)?,
                 ToAgent::Start { .. } => bail!("the daemon started twice"),
             }
         }

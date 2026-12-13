@@ -3,14 +3,15 @@
 A remote desktop for a Mac without a screen, reachable only over your own tailnet. Pure Rust, for macOS 26 and newer on
 Apple silicon. `rdd` is a working name.
 
-**Status:** step 1 of the [M1 plan](docs/m1-plan.md), see the screen. There is no keyboard or mouse yet.
+**Status:** steps 1 and 2 of the [M1 plan](docs/m1-plan.md), see and use the screen, are being tested. It does not yet start by
+itself or work on the login page.
 
 ## Parts
 
 | Program | Runs | Does |
 |---|---|---|
 | `rdd` | on the host, as a service | is a Tailscale node of its own, hears only users on your list, encrypts with post-quantum QUIC |
-| `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed |
+| `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed, types and clicks for you |
 | `rd-viewer` | on your Mac | shows the host's screen in a window |
 
 | Crate | Holds |
@@ -30,11 +31,17 @@ The reasons behind the design are in [docs/adr](docs/adr).
    - Host: `rdd keys keys`
    - Viewer: `rd-viewer keys keys`
 3. Host: run `sudo ./install.sh` while the user whose screen you want is logged in. Then allow `RemoteDesktopAgent` under
-   Screen & System Audio Recording.
+   Screen & System Audio Recording, and under Accessibility.
 4. Host: adapt [config/daemon.yaml](config/daemon.yaml), then run `rdd run daemon.yaml`. It becomes a real service in step 3.
 5. Viewer: adapt [config/viewer.yaml](config/viewer.yaml), then run `rd-viewer run viewer.yaml`.
 
 `sudo ./uninstall.sh` removes the agent.
+
+While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Only those that
+macOS keeps for itself, such as Command-Tab, stay on your Mac. Close the window to quit.
+
+The viewer does not see the host's wallpaper, because a moving one costs more than everything else together. `hidden_apps` in
+[config/agent.yaml](config/agent.yaml) decides that.
 
 ## Checks
 

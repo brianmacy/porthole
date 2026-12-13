@@ -8,7 +8,10 @@ use anyhow::{Context, Result, bail};
 use mac_sys::window::{self, Event};
 use mux::Side;
 use serde::Deserialize;
-use tokio::{runtime::Runtime, sync::watch};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, watch},
+};
 use tracing::error;
 
 const USAGE: &str = "usage: rd-viewer run CONFIG.yaml | rd-viewer keys FOLDER";
@@ -20,6 +23,13 @@ struct Config {
     log: String,
     connection: session::Config,
     window: WindowSize,
+}
+
+/// What the user does with the window itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Resized,
+    Closed,
 }
 
 /// In points.
@@ -45,20 +55,36 @@ fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
     let runtime = Runtime::new()?;
     let size = (config.window.width, config.window.height);
-    let (send, events) = watch::channel(Event::Resized);
+    let (send, changes) = watch::channel(Change::Resized);
+    let (send_input, input) = mpsc::unbounded_channel();
     let handler = move |event| {
+        let change = match event {
+            Event::Resized => Change::Resized,
+            Event::Closed => Change::Closed,
+            input => {
+                // Nobody listens only while the program ends.
+                let _ = send_input.send(input);
+                return;
+            }
+        };
         // Closing is final.
         send.send_if_modified(|last| {
-            let open = *last != Event::Closed;
+            let open = *last != Change::Closed;
             if open {
-                *last = event;
+                *last = change;
             }
             open
         });
     };
     window::run("Remote Desktop", size, handler, move |window, painter| {
         thread::spawn(move || {
-            let result = runtime.block_on(session::run(config.connection, window, painter, events));
+            let result = runtime.block_on(session::run(
+                config.connection,
+                window,
+                painter,
+                changes,
+                input,
+            ));
             if let Err(e) = &result {
                 error!("{e:#}");
             }

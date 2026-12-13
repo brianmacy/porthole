@@ -95,6 +95,62 @@ pub struct Update {
     pub body: Vec<u8>,
 }
 
+/// What the user does. Coordinates are pixels of the picture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A key went up or down, or repeats.
+    Key {
+        /// Apple's virtual key code.
+        code: u16,
+        /// Pressed.
+        down: bool,
+        /// Still pressed.
+        repeated: bool,
+    },
+    /// The mouse moved.
+    Pointer {
+        /// From the left.
+        x: u16,
+        /// From the top.
+        y: u16,
+    },
+    /// A mouse button went up or down, where the mouse is.
+    Button {
+        /// 0 is left, 1 right. At most 31.
+        button: u8,
+        /// Pressed.
+        down: bool,
+        /// 2 for a double click.
+        clicks: u8,
+    },
+    /// Two fingers or a wheel moved by this many points.
+    Scroll {
+        /// Horizontally.
+        x: i16,
+        /// Vertically.
+        y: i16,
+        /// `NSEventPhase` of the fingers.
+        phase: u8,
+        /// `NSEventPhase` of the movement after the fingers left.
+        momentum: u8,
+    },
+    /// Nothing is pressed any more.
+    Release,
+}
+
+/// Shows only the kind, so that no log ever contains what somebody types.
+impl fmt::Debug for Input {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Key { .. } => "Key",
+            Self::Pointer { .. } => "Pointer",
+            Self::Button { .. } => "Button",
+            Self::Scroll { .. } => "Scroll",
+            Self::Release => "Release",
+        })
+    }
+}
+
 /// From the viewer to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromViewer {
@@ -110,6 +166,8 @@ pub enum FromViewer {
         /// From [`Update`].
         sequence: u64,
     },
+    /// For the agent.
+    Input(Input),
 }
 
 /// From the daemon to the viewer.
@@ -144,6 +202,8 @@ pub enum ToAgent {
         /// How many bytes the connection can have on the way.
         window: u32,
     },
+    /// From the viewer.
+    Input(Input),
 }
 
 /// From the agent to the daemon.
@@ -193,6 +253,13 @@ const UPDATE: u8 = 4;
 const GOODBYE: u8 = 5;
 const START: u8 = 6;
 const STARTED: u8 = 7;
+const KEY: u8 = 8;
+const POINTER: u8 = 9;
+const BUTTON: u8 = 10;
+const SCROLL: u8 = 11;
+const RELEASE: u8 = 12;
+
+const MAX_BUTTON: u8 = 31;
 
 /// A body is never much longer than the uncompressed picture.
 const MAX_UPDATE: usize = Size::MAX.width as usize * Size::MAX.height as usize * 4 * 17 / 16;
@@ -236,6 +303,14 @@ impl Reader<'_> {
         let (bytes, rest) = self.0.split_first_chunk().ok_or(Error::Malformed)?;
         self.0 = rest;
         Ok(*bytes)
+    }
+
+    fn bool(&mut self) -> Result<bool, Error> {
+        match self.take()? {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(Error::Malformed),
+        }
     }
 
     fn u16(&mut self) -> Result<u16, Error> {
@@ -284,12 +359,93 @@ impl Update {
     }
 }
 
+impl Input {
+    fn limit(kind: u8) -> Option<usize> {
+        Some(match kind {
+            KEY | POINTER => 4,
+            BUTTON => 3,
+            SCROLL => 6,
+            RELEASE => 0,
+            _ => return None,
+        })
+    }
+
+    fn decode(kind: u8, contents: &[u8]) -> Result<Self, Error> {
+        let mut reader = Reader(contents);
+        let input = match kind {
+            KEY => Self::Key {
+                code: reader.u16()?,
+                down: reader.bool()?,
+                repeated: reader.bool()?,
+            },
+            POINTER => Self::Pointer {
+                x: reader.u16()?,
+                y: reader.u16()?,
+            },
+            BUTTON => {
+                let [button] = reader.take()?;
+                if button > MAX_BUTTON {
+                    return Err(Error::Malformed);
+                }
+                Self::Button {
+                    button,
+                    down: reader.bool()?,
+                    clicks: u8::from_le_bytes(reader.take()?),
+                }
+            }
+            SCROLL => {
+                let (x, y) = (reader.take()?, reader.take()?);
+                let [phase, momentum] = reader.take()?;
+                Self::Scroll {
+                    x: i16::from_le_bytes(x),
+                    y: i16::from_le_bytes(y),
+                    phase,
+                    momentum,
+                }
+            }
+            RELEASE => Self::Release,
+            _ => return Err(Error::UnknownKind(kind)),
+        };
+        reader.finish(input)
+    }
+
+    fn write(self) -> Writer {
+        match self {
+            Self::Key {
+                code,
+                down,
+                repeated,
+            } => Writer::new(KEY)
+                .put(&code.to_le_bytes())
+                .put(&[down.into(), repeated.into()]),
+            Self::Pointer { x, y } => Writer::new(POINTER)
+                .put(&x.to_le_bytes())
+                .put(&y.to_le_bytes()),
+            Self::Button {
+                button,
+                down,
+                clicks,
+            } => Writer::new(BUTTON).put(&[button, down.into(), clicks]),
+            Self::Scroll {
+                x,
+                y,
+                phase,
+                momentum,
+            } => Writer::new(SCROLL)
+                .put(&x.to_le_bytes())
+                .put(&y.to_le_bytes())
+                .put(&[phase, momentum]),
+            Self::Release => Writer::new(RELEASE),
+        }
+    }
+}
+
 impl Message for FromViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
             HELLO => Some(6),
             SHOWN => Some(8),
-            _ => None,
+            _ => Input::limit(kind),
         }
     }
 
@@ -303,7 +459,7 @@ impl Message for FromViewer {
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
             },
-            _ => return Err(Error::UnknownKind(kind)),
+            _ => return Input::decode(kind, &contents).map(Self::Input),
         };
         reader.finish(message)
     }
@@ -314,6 +470,7 @@ impl Message for FromViewer {
                 Writer::new(HELLO).put(&version.to_le_bytes()).size(*size)
             }
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
+            Self::Input(input) => input.write(),
         }
         .finish()
     }
@@ -358,7 +515,7 @@ impl Message for ToAgent {
         match kind {
             START => Some(4),
             SHOWN => Some(12),
-            _ => None,
+            _ => Input::limit(kind),
         }
     }
 
@@ -372,7 +529,7 @@ impl Message for ToAgent {
                 sequence: reader.u64()?,
                 window: reader.u32()?,
             },
-            _ => return Err(Error::UnknownKind(kind)),
+            _ => return Input::decode(kind, &contents).map(Self::Input),
         };
         reader.finish(message)
     }
@@ -383,6 +540,7 @@ impl Message for ToAgent {
             Self::Shown { sequence, window } => Writer::new(SHOWN)
                 .put(&sequence.to_le_bytes())
                 .put(&window.to_le_bytes()),
+            Self::Input(input) => input.write(),
         }
         .finish()
     }
@@ -471,6 +629,30 @@ mod tests {
             size: size(),
         });
         survives(FromViewer::Shown { sequence: 9 });
+        let inputs = [
+            Input::Key {
+                code: 36,
+                down: true,
+                repeated: false,
+            },
+            Input::Pointer { x: 2559, y: 1 },
+            Input::Button {
+                button: 1,
+                down: false,
+                clicks: 2,
+            },
+            Input::Scroll {
+                x: -3,
+                y: i16::MIN,
+                phase: 4,
+                momentum: 0,
+            },
+            Input::Release,
+        ];
+        for input in inputs {
+            survives(FromViewer::Input(input));
+            survives(ToAgent::Input(input));
+        }
         survives(ToViewer::Welcome { size: size() });
         survives(ToViewer::Update(update()));
         survives(ToViewer::Goodbye {
@@ -511,6 +693,28 @@ mod tests {
         assert_eq!(
             header::<FromViewer>(claim(UPDATE, 8)),
             Err(Error::UnknownKind(UPDATE))
+        );
+    }
+
+    #[test]
+    fn logs_never_show_a_key() {
+        let key = Input::Key {
+            code: 36,
+            down: true,
+            repeated: false,
+        };
+        assert_eq!(format!("{:?}", FromViewer::Input(key)), "Input(Key)");
+    }
+
+    #[test]
+    fn refuses_impossible_input() {
+        assert_eq!(
+            FromViewer::decode(KEY, vec![36, 0, 2, 0]),
+            Err(Error::Malformed)
+        );
+        assert_eq!(
+            FromViewer::decode(BUTTON, vec![32, 1, 1]),
+            Err(Error::Malformed)
         );
     }
 

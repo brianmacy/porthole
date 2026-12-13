@@ -8,12 +8,12 @@ use std::{
 
 use anyhow::Result;
 use mac_sys::{
-    capture::{Capture, Event},
+    capture::{self, Capture, Event},
     display::{self, Virtual},
 };
 use proto::Size;
 use serde::Deserialize;
-use tracing::info;
+use tracing::{debug, enabled, info};
 
 /// Without hardware, macOS shows a placeholder that leaves shortly after our display appears.
 const PLACEHOLDER: Duration = Duration::from_secs(1);
@@ -24,6 +24,8 @@ pub struct Config {
     /// As shown in System Settings.
     name: String,
     hertz: f64,
+    /// Bundle identifiers of apps that the viewer does not see.
+    hidden_apps: Vec<String>,
 }
 
 /// Kept between sessions on a Mac without hardware displays, so windows stay where they are.
@@ -41,12 +43,12 @@ impl Screen {
         }
     }
 
-    /// Shows the virtual display in the given size and captures it. Takes a while.
+    /// Shows the virtual display in the given size and captures it. Returns its number too. Takes a while.
     pub fn start(
         &self,
         size: Size,
         handler: impl Fn(Event) + Send + Sync + 'static,
-    ) -> Result<Capture> {
+    ) -> Result<(u32, Capture)> {
         let mut current = self.display.lock().unwrap_or_else(PoisonError::into_inner);
         let started = Instant::now();
         let display = match &mut *current {
@@ -64,9 +66,14 @@ impl Screen {
         if !attached.is_empty() {
             display::mirror(display.id, &attached)?;
         }
-        let capture = Capture::start(display.id, handler)?;
+        if enabled!(tracing::Level::DEBUG) {
+            for (app, layer, width, height) in capture::windows()? {
+                debug!(app, layer, width, height, "a window");
+            }
+        }
+        let capture = Capture::start(display.id, &self.config.hidden_apps, handler)?;
         info!(took = ?started.elapsed(), attached = attached.len(), "the screen is ready");
-        Ok(capture)
+        Ok((display.id, capture))
     }
 
     /// Gives attached displays back to whoever sits there.

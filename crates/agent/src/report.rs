@@ -65,10 +65,11 @@ impl Report {
         if self.is_off() || self.since.elapsed() < self.every {
             return;
         }
+        let sent = self.bytes.len();
         info!(
             seconds = self.since.elapsed().as_secs_f32(),
             captured = self.captured,
-            sent = self.bytes.len(),
+            sent,
             window_kb = window / 1000,
             "p50/p95/worst: {} KB, capture {} ms, waiting {} ms, compare {} ms, until confirmed {} ms",
             summary(&mut self.bytes),

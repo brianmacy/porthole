@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use engine::Receiver;
 use mac_sys::window::{Event, Painter, Window};
 use mux::{HOST_NAME, Keys, Side, Transport};
-use proto::{FromViewer, Size, ToViewer, Update, VERSION};
+use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
 use quinn::{Connection, Endpoint, SendStream};
 use serde::Deserialize;
 use tokio::{
@@ -16,6 +16,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 use tracing::{debug, enabled, info, warn};
+
+use crate::Change;
 
 const RETRY: Duration = Duration::from_secs(1);
 /// The window counts as resized when its size has not changed for this long.
@@ -47,7 +49,8 @@ pub async fn run(
     config: Config,
     window: Window,
     painter: Painter,
-    mut events: watch::Receiver<Event>,
+    mut events: watch::Receiver<Change>,
+    mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let keys = Keys::load(&config.keys, Side::Viewer)?;
     let mut endpoint = Endpoint::client(SocketAddr::from(([0, 0, 0, 0], 0)))?;
@@ -59,7 +62,15 @@ pub async fn run(
         window.set_title(&format!("{}: connecting", config.host));
         let session = async {
             let connection = connect(&endpoint, &config.host).await?;
-            let result = show(&connection, size, &window, &painter, &config.host).await;
+            let result = show(
+                &connection,
+                size,
+                &window,
+                &painter,
+                &mut input,
+                &config.host,
+            )
+            .await;
             connection.close(0_u8.into(), b"");
             result
         };
@@ -74,7 +85,7 @@ pub async fn run(
             Err(e) => {
                 warn!("{e:#}");
                 window.set_title(&format!("{}: {e}", config.host));
-                if *events.borrow() == Event::Closed {
+                if *events.borrow() == Change::Closed {
                     break;
                 }
                 sleep(RETRY).await;
@@ -102,13 +113,13 @@ fn wanted(window: &Window) -> Result<Size> {
 }
 
 /// Waits until the user closes the window or gives it a lasting new size.
-async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Event>) -> End {
+async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change>) -> End {
     loop {
-        if *events.borrow_and_update() == Event::Closed || events.changed().await.is_err() {
+        if *events.borrow_and_update() == Change::Closed || events.changed().await.is_err() {
             return End::Closed;
         }
         while let Ok(Ok(())) = timeout(RESIZED, events.changed()).await {
-            if *events.borrow_and_update() == Event::Closed {
+            if *events.borrow_and_update() == Change::Closed {
                 return End::Closed;
             }
         }
@@ -133,6 +144,7 @@ async fn show(
     size: Size,
     window: &Window,
     painter: &Arc<Mutex<Painter>>,
+    input: &mut mpsc::UnboundedReceiver<Event>,
     host: &str,
 ) -> Result<()> {
     let (mut to_host, mut from_host) = connection.open_bi().await?;
@@ -149,6 +161,8 @@ async fn show(
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
     window.set_title(host);
 
+    // Nothing typed before there was a picture may reach the host.
+    while input.try_recv().is_ok() {}
     let (to_painter, updates) = mpsc::channel(WAITING);
     let (shown, confirmations) = mpsc::unbounded_channel();
     let painting = spawn_blocking({
@@ -171,16 +185,77 @@ async fn show(
     };
     let result: Result<()> = tokio::select! {
         result = incoming => result,
-        result = confirm(&mut to_host, confirmations) => result,
+        result = report(&mut to_host, confirmations, input, size) => result,
     };
     painting.await?.and(result)
 }
 
-async fn confirm(to_host: &mut SendStream, mut shown: mpsc::UnboundedReceiver<u64>) -> Result<()> {
-    while let Some(sequence) = shown.recv().await {
-        mux::write(to_host, &FromViewer::Shown { sequence }).await?;
+/// Sends what the user does and which updates are shown.
+async fn report(
+    to_host: &mut SendStream,
+    mut shown: mpsc::UnboundedReceiver<u64>,
+    input: &mut mpsc::UnboundedReceiver<Event>,
+    size: Size,
+) -> Result<()> {
+    loop {
+        let message = tokio::select! {
+            event = input.recv() => match event.and_then(|event| translate(event, size)) {
+                Some(input) => FromViewer::Input(input),
+                None => continue,
+            },
+            sequence = shown.recv() => match sequence {
+                Some(sequence) => FromViewer::Shown { sequence },
+                // The painter has stopped and says why.
+                None => return Ok(()),
+            },
+        };
+        mux::write(to_host, &message).await?;
     }
-    Ok(())
+}
+
+/// `None` for what does not concern the host.
+fn translate(event: Event, size: Size) -> Option<Input> {
+    Some(match event {
+        Event::Key {
+            code,
+            down,
+            repeated,
+        } => Input::Key {
+            code,
+            down,
+            repeated,
+        },
+        Event::Pointer(x, y) => {
+            // Casting cuts off at 0.
+            let pixel = |part: f64, all: usize| (part * all as f64).min(all as f64 - 1.0) as u16;
+            Input::Pointer {
+                x: pixel(x, size.width()),
+                y: pixel(y, size.height()),
+            }
+        }
+        Event::Button {
+            button,
+            down,
+            clicks,
+        } => Input::Button {
+            button,
+            down,
+            clicks,
+        },
+        Event::Scroll {
+            x,
+            y,
+            phase,
+            momentum,
+        } => Input::Scroll {
+            x: x.round() as i16,
+            y: y.round() as i16,
+            phase,
+            momentum,
+        },
+        Event::Left => Input::Release,
+        Event::Resized | Event::Closed => return None,
+    })
 }
 
 /// Applies updates until there are no more. Skips ahead when several are waiting.
@@ -220,4 +295,20 @@ fn paint(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_stays_on_the_screen() {
+        let size = Size::new(2560, 1600).unwrap();
+        let spot = |x, y| match translate(Event::Pointer(x, y), size) {
+            Some(Input::Pointer { x, y }) => (x, y),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(spot(0.5, 0.25), (1280, 400));
+        assert_eq!(spot(-0.5, 1.5), (0, 1599));
+    }
 }

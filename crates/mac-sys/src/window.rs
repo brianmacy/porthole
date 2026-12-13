@@ -1,19 +1,20 @@
 //! A window that shows pictures as soon as they arrive.
 
-use std::{ffi::c_void, ptr::NonNull};
+use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc};
 
 use anyhow::{Context, Result, ensure};
+use block2::RcBlock;
 use dispatch2::{MainThreadBound, run_on_main};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::ProtocolObject,
+    runtime::{AnyObject, ProtocolObject},
     sel,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSMenu, NSMenuItem, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSMenu,
+    NSMenuItem, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
@@ -31,15 +32,48 @@ use objc2_quartz_core::{
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
 /// What the user does with the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Event {
     /// It has another size. Repeated while the user drags an edge.
     Resized,
     /// The user wants to quit. The program has to end itself.
     Closed,
+    /// It no longer gets the keyboard, so nothing is pressed any more.
+    Left,
+    /// A key with this code went up or down, or repeats.
+    Key {
+        /// The same numbers on every Mac.
+        code: u16,
+        /// Pressed.
+        down: bool,
+        /// Still pressed.
+        repeated: bool,
+    },
+    /// The mouse is here: 0 to 1 from the left and from the top of the contents.
+    Pointer(f64, f64),
+    /// A mouse button went up or down.
+    Button {
+        /// 0 is left, 1 right.
+        button: u8,
+        /// Pressed.
+        down: bool,
+        /// 2 for a double click.
+        clicks: u8,
+    },
+    /// Two fingers or a wheel moved by this many points.
+    Scroll {
+        /// Horizontally.
+        x: f64,
+        /// Vertically.
+        y: f64,
+        /// `NSEventPhase` of the fingers.
+        phase: u8,
+        /// `NSEventPhase` of the movement after the fingers left.
+        momentum: u8,
+    },
 }
 
-type Handler = Box<dyn Fn(Event)>;
+type Handler = Rc<dyn Fn(Event)>;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
@@ -61,6 +95,11 @@ define_class!(
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn moved_to_another_screen(&self, _: &NSNotification) {
             self.ivars()(Event::Resized);
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn left(&self, _: &NSNotification) {
+            self.ivars()(Event::Left);
         }
 
         #[unsafe(method(windowWillClose:))]
@@ -112,7 +151,8 @@ pub fn run(
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     app.setMainMenu(Some(&menu(main)));
 
-    let delegate = Delegate::alloc(main).set_ivars(Box::new(handler) as Handler);
+    let handler: Handler = Rc::new(handler);
+    let delegate = Delegate::alloc(main).set_ivars(handler.clone());
     // SAFETY: plain NSObject init on a freshly allocated object.
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -148,6 +188,9 @@ pub fn run(
     view.layer()
         .context("the window has no layer")?
         .addSublayer(&painter.layer);
+    window.setAcceptsMouseMovedEvents(true);
+    window.setContentMinSize(CGSize::new(320.0, 200.0));
+    let _monitor = watch_input(main, &window, handler)?;
     window.center();
     window.makeKeyAndOrderFront(None);
     app.activate();
@@ -157,7 +200,136 @@ pub fn run(
     Ok(())
 }
 
-/// Only what every app must have.
+/// Passes on what the user types and clicks in the window, while it has the keyboard.
+fn watch_input(
+    main: MainThreadMarker,
+    window: &Retained<NSWindow>,
+    handler: Handler,
+) -> Result<Retained<AnyObject>> {
+    let window = window.clone();
+    // Buttons that went down in the contents. Others belong to the title bar, or only brought the window to the front.
+    let pressed = Cell::new(0_u32);
+    let watch = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        let pass_on = event.as_ptr();
+        // SAFETY: AppKit passes a valid event that lives for the call.
+        let event = unsafe { event.as_ref() };
+        if !window.isKeyWindow() {
+            return pass_on;
+        }
+        if let Some(key) = key_event(event) {
+            handler(key);
+            // Nothing on this Mac reacts to it.
+            return std::ptr::null_mut();
+        }
+        let ours = event.window(main).is_some_and(|w| w == window);
+        let Some(view) = window.contentView().filter(|_| ours) else {
+            return pass_on;
+        };
+        let (at, area) = (event.locationInWindow(), view.bounds().size);
+        let spot = (at.x / area.width, 1.0 - at.y / area.height);
+        let inside = [spot.0, spot.1].iter().all(|v| (0.0..1.0).contains(v));
+        let kind = event.r#type();
+        // Only clicks have a button.
+        let button = || u8::try_from(event.buttonNumber()).unwrap_or(0).min(31);
+        let click = |down| Event::Button {
+            button: button(),
+            down,
+            clicks: u8::try_from(event.clickCount()).unwrap_or(1),
+        };
+        match kind {
+            NSEventType::LeftMouseDown
+            | NSEventType::RightMouseDown
+            | NSEventType::OtherMouseDown
+                if inside =>
+            {
+                pressed.set(pressed.get() | 1 << button());
+                handler(Event::Pointer(spot.0, spot.1));
+                handler(click(true));
+            }
+            NSEventType::LeftMouseUp | NSEventType::RightMouseUp | NSEventType::OtherMouseUp
+                if pressed.get() & 1 << button() != 0 =>
+            {
+                pressed.set(pressed.get() & !(1 << button()));
+                handler(Event::Pointer(spot.0, spot.1));
+                handler(click(false));
+            }
+            NSEventType::ScrollWheel if inside => {
+                // A wheel counts lines.
+                let points = if event.hasPreciseScrollingDeltas() {
+                    1.0
+                } else {
+                    10.0
+                };
+                handler(Event::Scroll {
+                    x: event.scrollingDeltaX() * points,
+                    y: event.scrollingDeltaY() * points,
+                    phase: event.phase().0 as u8,
+                    momentum: event.momentumPhase().0 as u8,
+                });
+            }
+            NSEventType::MouseMoved if inside => handler(Event::Pointer(spot.0, spot.1)),
+            // A drag goes on outside.
+            _ if pressed.get() != 0 => handler(Event::Pointer(spot.0, spot.1)),
+            _ => {}
+        }
+        pass_on
+    });
+    let kinds = NSEventMask::KeyDown
+        | NSEventMask::KeyUp
+        | NSEventMask::FlagsChanged
+        | NSEventMask::MouseMoved
+        | NSEventMask::LeftMouseDown
+        | NSEventMask::LeftMouseUp
+        | NSEventMask::LeftMouseDragged
+        | NSEventMask::RightMouseDown
+        | NSEventMask::RightMouseUp
+        | NSEventMask::RightMouseDragged
+        | NSEventMask::OtherMouseDown
+        | NSEventMask::OtherMouseUp
+        | NSEventMask::OtherMouseDragged
+        | NSEventMask::ScrollWheel;
+    // SAFETY: the block returns the event it got or null, and is copied by the callee.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(kinds, &watch) }
+        .context("macOS does not report input")
+}
+
+fn key_event(event: &NSEvent) -> Option<Event> {
+    let kind = event.r#type();
+    let (down, repeated) = match kind {
+        NSEventType::KeyDown => (true, event.isARepeat()),
+        NSEventType::KeyUp => (false, false),
+        NSEventType::FlagsChanged => {
+            let flags = event.modifierFlags().0 as u64;
+            (flags & modifier(event.keyCode())? != 0, false)
+        }
+        _ => return None,
+    };
+    let code = event.keyCode();
+    Some(Event::Key {
+        code,
+        down,
+        repeated,
+    })
+}
+
+/// The bit of `NSEventModifierFlags` that says whether exactly this modifier key is down.
+fn modifier(code: u16) -> Option<u64> {
+    Some(match code {
+        54 => 0x10,    // right command
+        55 => 0x08,    // left command
+        56 => 0x02,    // left shift
+        57 => 1 << 16, // caps lock
+        58 => 0x20,    // left option
+        59 => 0x01,    // left control
+        60 => 0x04,    // right shift
+        61 => 0x40,    // right option
+        62 => 0x2000,  // right control
+        63 => 1 << 23, // fn
+        _ => return None,
+    })
+}
+
+/// Only what every app must have. No shortcuts, because those belong to the host.
 fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
     let bar = NSMenu::new(main);
     let item = NSMenuItem::new(main);
@@ -167,7 +339,7 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         app.addItemWithTitle_action_keyEquivalent(
             ns_string!("Quit"),
             Some(sel!(terminate:)),
-            ns_string!("q"),
+            ns_string!(""),
         );
     }
     item.setSubmenu(Some(&app));

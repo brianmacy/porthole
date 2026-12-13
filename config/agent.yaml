@@ -6,4 +6,6 @@ daemon:
 screen:
   name: Remote Desktop              # as shown in System Settings
   hertz: 120                        # up to this many pictures per second, and only when something changes
+  # What these apps draw is not sent. Wallpapers move and cost more than everything else together.
+  hidden_apps: [com.apple.wallpaper.agent]
 report_seconds: 10                  # log speed and delay this often; 0 is never

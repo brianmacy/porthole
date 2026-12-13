@@ -116,6 +116,9 @@ async fn pictures(
                     let window = u32::try_from(window).unwrap_or(u32::MAX);
                     mux::write(&mut to_agent, &ToAgent::Shown { sequence, window }).await?;
                 }
+                FromViewer::Input(input) => {
+                    mux::write(&mut to_agent, &ToAgent::Input(input)).await?;
+                }
                 FromViewer::Hello { .. } => bail!("the viewer said hello twice"),
             }
         }

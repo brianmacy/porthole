@@ -43,6 +43,12 @@ pub fn pixels(display: u32) -> Option<(usize, usize)> {
     ))
 }
 
+/// Top left corner of a display, in points on all displays together.
+pub fn origin(display: u32) -> (f64, f64) {
+    let origin = cg::CGDisplayBounds(display).origin;
+    (origin.x, origin.y)
+}
+
 /// Makes `copies` show what `original` shows, until this program ends or `original` is gone.
 pub fn mirror(original: u32, copies: &[u32]) -> Result<()> {
     let mut change: cg::CGDisplayConfigRef = std::ptr::null_mut();

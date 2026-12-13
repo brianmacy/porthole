@@ -2,6 +2,7 @@
 //!
 //! It creates and captures the screen, and sends the changes to the daemon over a Unix socket.
 
+mod input;
 mod link;
 mod pipeline;
 mod report;
@@ -32,6 +33,11 @@ fn main() -> Result<()> {
     mux::start_logging(&config.log)?;
     if !mac_sys::capture::allowed() {
         warn!("allow this program under Screen & System Audio Recording in System Settings");
+    }
+    if !mac_sys::input::allowed() {
+        warn!(
+            "allow this program under Accessibility in System Settings, or typing and clicking do nothing"
+        );
     }
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {

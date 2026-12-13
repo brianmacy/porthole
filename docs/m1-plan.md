@@ -1,6 +1,10 @@
 # M1 plan: a first version you can use
 
-**Status:** approved 2026-12-13. Step 1 is in progress.
+**Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini; their measurements with real apps are still to come.
+
+First real screen, the lock screen of `s7test` at 2560x1600 over Wi-Fi: the viewer showed exactly the host's picture. macOS's moving
+wallpaper took about 7 MB per picture and allowed only 3 pictures per second. Leaving it out of the capture
+(`hidden_apps`) reduced that to nothing. Other big moving pictures, such as videos, will still need step 4.
 
 You open a window on the MacBook, see the mini, log in with your macOS password, and work. Typing and scrolling text come
 first.

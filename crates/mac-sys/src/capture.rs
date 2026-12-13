@@ -20,7 +20,7 @@ use objc2_foundation::{
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
     SCStreamDelegate, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoStatus, SCStreamOutput,
-    SCStreamOutputType,
+    SCStreamOutputType, SCWindow,
 };
 
 use crate::{REPLY_TIMEOUT, display, failure, raw_failure, wait_for};
@@ -169,14 +169,28 @@ pub struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    /// Captures a whole display at its own size and rate, without the mouse pointer.
-    pub fn start(id: u32, handler: impl Fn(Event) + Send + Sync + 'static) -> Result<Self> {
+    /// Captures a whole display at its own size and rate, without the mouse pointer and without what the apps in
+    /// `hidden` draw. Those are bundle identifiers.
+    pub fn start(
+        id: u32,
+        hidden: &[String],
+        handler: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let content = shareable_content()?;
         // SAFETY: plain getters on live objects.
         let target = unsafe { content.displays() }
             .iter()
             .find(|d| unsafe { d.displayID() } == id)
             .context("ScreenCaptureKit does not list the display")?;
+        // SAFETY: as above.
+        let hidden: Vec<_> = unsafe { content.applications() }
+            .iter()
+            .filter(|app| {
+                // SAFETY: as above.
+                let name = unsafe { app.bundleIdentifier() }.to_string();
+                hidden.contains(&name)
+            })
+            .collect();
         let (width, height) = display::pixels(id).context("the display has no size")?;
         let receiver = Receiver::alloc().set_ivars(Box::new(handler) as Handler);
         // SAFETY: plain NSObject init on a freshly allocated object.
@@ -185,9 +199,10 @@ impl Capture {
         // SAFETY: all arguments are live objects of the declared types, and the color space name is an immutable
         // constant. `receiver` and `queue` are kept in `Self`, so they outlive the stream.
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
+            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
                 &target,
+                &NSArray::from_retained_slice(&hidden),
                 &NSArray::new(),
             );
             let config = SCStreamConfiguration::new();
@@ -233,6 +248,23 @@ impl Capture {
             unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) }
         })
     }
+}
+
+/// Who draws something on the screen: bundle identifier, layer and size of each window. Never its title, which may be
+/// private.
+pub fn windows() -> Result<Vec<(String, isize, f64, f64)>> {
+    let content = shareable_content()?;
+    // SAFETY: plain getters on live objects.
+    let windows = unsafe { content.windows() };
+    // SAFETY: as above.
+    let describe = |window: &SCWindow| unsafe {
+        let app = window.owningApplication()?;
+        let size = window.frame().size;
+        let visible = window.isOnScreen();
+        let name = app.bundleIdentifier().to_string();
+        visible.then(|| (name, window.windowLayer(), size.width, size.height))
+    };
+    Ok(windows.iter().filter_map(|w| describe(&w)).collect())
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>> {
