@@ -148,9 +148,7 @@ async fn pictures(
         loop {
             match mux::read(from_viewer).await? {
                 FromViewer::Shown { sequence } => {
-                    let window = connection.stats().path.cwnd;
-                    let window = u32::try_from(window).unwrap_or(u32::MAX);
-                    mux::write(&mut to_agent, &ToAgent::Shown { sequence, window }).await?;
+                    mux::write(&mut to_agent, &ToAgent::Shown { sequence }).await?;
                 }
                 FromViewer::Input(input) => {
                     mux::write(&mut to_agent, &ToAgent::Input(input)).await?;
@@ -265,10 +263,9 @@ mod tests {
             let sequence = number as u64;
             let update = FromAgent::Update(Update { sequence, body });
             mux::write(&mut stream, &update).await?;
-            let ToAgent::Shown { sequence, window } = mux::read(&mut stream).await? else {
+            let ToAgent::Shown { sequence } = mux::read(&mut stream).await? else {
                 bail!("started twice");
             };
-            ensure!(window > 0, "no window");
             confirmed.push(sequence);
         }
         let reason = "that was all".to_owned();

@@ -205,8 +205,6 @@ pub enum ToAgent {
     Shown {
         /// From [`Update`].
         sequence: u64,
-        /// How many bytes the connection can have on the way.
-        window: u32,
     },
     /// From the viewer.
     Input(Input),
@@ -325,10 +323,6 @@ impl Reader<'_> {
 
     fn u16(&mut self) -> Result<u16, Error> {
         self.take().map(u16::from_le_bytes)
-    }
-
-    fn u32(&mut self) -> Result<u32, Error> {
-        self.take().map(u32::from_le_bytes)
     }
 
     fn u64(&mut self) -> Result<u64, Error> {
@@ -525,7 +519,7 @@ impl Message for ToAgent {
         match kind {
             START => Some(7),
             LOCK => Some(0),
-            SHOWN => Some(12),
+            SHOWN => Some(8),
             _ => Input::limit(kind),
         }
     }
@@ -541,7 +535,6 @@ impl Message for ToAgent {
             LOCK => Self::Lock,
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
-                window: reader.u32()?,
             },
             _ => return Input::decode(kind, &contents).map(Self::Input),
         };
@@ -559,9 +552,7 @@ impl Message for ToAgent {
                 .put(&[(*guarded).into()])
                 .put(&lock_after.to_le_bytes()),
             Self::Lock => Writer::new(LOCK),
-            Self::Shown { sequence, window } => Writer::new(SHOWN)
-                .put(&sequence.to_le_bytes())
-                .put(&window.to_le_bytes()),
+            Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
         }
         .finish()
@@ -689,10 +680,7 @@ mod tests {
             lock_after: 30,
         });
         survives(ToAgent::Lock);
-        survives(ToAgent::Shown {
-            sequence: 9,
-            window: 100_000,
-        });
+        survives(ToAgent::Shown { sequence: 9 });
         survives(FromAgent::Started { size: size() });
         survives(FromAgent::Open);
         survives(FromAgent::Update(update()));

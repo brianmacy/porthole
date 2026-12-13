@@ -12,7 +12,7 @@ use tokio::{
     runtime::Runtime,
     sync::{mpsc, watch},
 };
-use tracing::error;
+use tracing::{error, warn};
 
 const USAGE: &str = "usage: rd-viewer run CONFIG.yaml | rd-viewer keys FOLDER";
 
@@ -53,6 +53,11 @@ fn main() -> Result<()> {
 
 fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
+    if !mac_sys::input::allowed() {
+        warn!(
+            "allow this app under Accessibility in System Settings, or shortcuts such as Command-Space stay on this Mac"
+        );
+    }
     let runtime = Runtime::new()?;
     let size = (config.window.width, config.window.height);
     let (send, changes) = watch::channel(Change::Resized);

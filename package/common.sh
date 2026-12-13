@@ -1,5 +1,6 @@
 # Shared names and steps for these scripts.
 APP_NAME=RemoteDesktopAgent
+VIEWER_NAME=Porthole
 AGENT_ID=io.github.brianmacy.remote-desktop-agent
 DAEMON_ID=io.github.brianmacy.rdd
 ROOT=/Library/RemoteDesktop

@@ -28,6 +28,8 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
+use crate::keyboard::Keyboard;
+
 /// Blue, green, red, unused: the order in which the host captures.
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
@@ -79,7 +81,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Handler]
+    #[ivars = (Handler, Keyboard)]
     struct Delegate;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -89,22 +91,28 @@ define_class!(
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowDidResize:))]
         fn resized(&self, _: &NSNotification) {
-            self.ivars()(Event::Resized);
+            self.ivars().0(Event::Resized);
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn moved_to_another_screen(&self, _: &NSNotification) {
-            self.ivars()(Event::Resized);
+            self.ivars().0(Event::Resized);
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn entered(&self, _: &NSNotification) {
+            self.ivars().1.take();
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn left(&self, _: &NSNotification) {
-            self.ivars()(Event::Left);
+            self.ivars().1.give_back();
+            self.ivars().0(Event::Left);
         }
 
         #[unsafe(method(windowWillClose:))]
         fn closing(&self, _: &NSNotification) {
-            self.ivars()(Event::Closed);
+            self.ivars().0(Event::Closed);
         }
     }
 
@@ -112,7 +120,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationShouldTerminate:))]
         fn quitting(&self, _: &NSApplication) -> NSApplicationTerminateReply {
-            self.ivars()(Event::Closed);
+            self.ivars().0(Event::Closed);
             NSApplicationTerminateReply::TerminateCancel
         }
     }
@@ -152,7 +160,15 @@ pub fn run(
     app.setMainMenu(Some(&menu(main)));
 
     let handler: Handler = Rc::new(handler);
-    let delegate = Delegate::alloc(main).set_ivars(handler.clone());
+    let keyboard = Keyboard::new({
+        let handler = handler.clone();
+        move |event| {
+            if let Some(key) = key_event(event) {
+                handler(key);
+            }
+        }
+    });
+    let delegate = Delegate::alloc(main).set_ivars((handler.clone(), keyboard));
     // SAFETY: plain NSObject init on a freshly allocated object.
     let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

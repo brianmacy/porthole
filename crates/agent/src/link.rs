@@ -252,7 +252,7 @@ async fn pictures(
     let incoming = async {
         loop {
             match mux::read(from_daemon).await? {
-                ToAgent::Shown { sequence, window } => pipeline.shown(sequence, window),
+                ToAgent::Shown { sequence } => pipeline.shown(sequence),
                 ToAgent::Input(input) => player.play(input)?,
                 ToAgent::Lock => return Ok(End::Left),
                 ToAgent::Start { .. } => bail!("the daemon started twice"),

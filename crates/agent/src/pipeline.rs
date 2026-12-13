@@ -76,10 +76,10 @@ impl<P: Picture> Pipeline<P> {
     }
 
     /// The viewer shows this update.
-    pub fn shown(&self, sequence: u64, window: u32) {
+    pub fn shown(&self, sequence: u64) {
         let mut state = self.lock();
-        let window = usize::try_from(window).unwrap_or(usize::MAX);
-        state.flow.shown(sequence, window);
+        state.flow.shown(sequence, mac_sys::now());
+        let window = state.flow.window();
         state.report.shown(sequence, window);
         self.changed.notify_one();
     }
@@ -96,7 +96,7 @@ impl<P: Picture> Pipeline<P> {
             if let Some(result) = state.end.take() {
                 return result.map(|()| None);
             }
-            if state.flow.has_room()
+            if state.flow.has_room(mac_sys::now())
                 && let Some(newest) = state.newest.take()
             {
                 return Ok(Some(newest));
@@ -119,7 +119,7 @@ impl<P: Picture> Pipeline<P> {
             drop(picture);
             let Some(sent) = sent else { continue };
             let mut state = self.lock();
-            let sequence = state.flow.send(sent.body.len());
+            let sequence = state.flow.send(sent.body.len(), mac_sys::now());
             state
                 .report
                 .sent(sequence, sent.body.len(), [displayed, arrived, started]);
@@ -178,12 +178,12 @@ mod tests {
         let mut viewer = Receiver::new(size).unwrap();
 
         // As if the connection were full.
-        pipeline.lock().flow.send(usize::MAX / 2);
+        pipeline.lock().flow.send(1 << 40, mac_sys::now());
         for color in 1..=9 {
             pipeline.show(Plain::new(color));
         }
         assert!(updates.try_recv().is_err());
-        pipeline.shown(0, 100_000);
+        pipeline.shown(0);
         let update = updates.blocking_recv().unwrap();
         assert_eq!(update.sequence, 1);
         viewer.apply(&update.body).unwrap();
