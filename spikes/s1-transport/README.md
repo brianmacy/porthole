@@ -30,6 +30,8 @@ users get through, and the server still does its own login. This keeps SSH worki
 | `tcp` | host-to-viewer TCP throughput |
 | `watch` | gaps in the replies, to time recovery after the network drops |
 
+To drop the host's network during `watch`, run `sudo ./drop-network.sh 60` on the host. It comes back by itself.
+
 `tailscale ping` on the viewer tells whether the path is direct or relayed.
 
 ## Known security advisories
