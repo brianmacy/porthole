@@ -224,20 +224,55 @@ fn tcp(host: SocketAddr, length: Duration) -> Result<(), Failure> {
 /// Prints every gap in the replies, to time recovery after the network drops.
 fn watch(socket: &UdpSocket, plan: &Echoes, timeout: Duration) -> Result<(), Failure> {
     log("watching; drop the host's network now");
+    let started = Instant::now();
     let (total, replies) = echoes(socket, plan, timeout)?;
-    for pair in replies.windows(2) {
-        let gap = pair[1].0.saturating_duration_since(pair[0].0);
-        if gap > Duration::from_secs(1) {
-            println!("no replies for {:.1} s", gap.as_secs_f64());
-        }
+    let arrivals: Vec<_> = replies.iter().map(|r| r.0).collect();
+    let end = started + Duration::from_secs(plan.seconds.into());
+    for (from, length) in gaps(started, &arrivals, end) {
+        println!(
+            "no replies for {:.1} s, from {:.1} s after the start",
+            length.as_secs_f64(),
+            from.as_secs_f64()
+        );
     }
     println!("{} of {total} answered", replies.len());
     Ok(())
 }
 
+/// Every silence over a second, including before the first reply and after the last: when it began,
+/// counted from `started`, and how long it lasted.
+fn gaps(started: Instant, arrivals: &[Instant], end: Instant) -> Vec<(Duration, Duration)> {
+    let times = [&[started], arrivals, &[end]].concat();
+    times
+        .windows(2)
+        .map(|pair| {
+            let length = pair[1].saturating_duration_since(pair[0]);
+            (pair[0].duration_since(started), length)
+        })
+        .filter(|(_, length)| *length > Duration::from_secs(1))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_at_both_ends_count() {
+        let started = Instant::now();
+        let at = |seconds| started + Duration::from_secs(seconds);
+        let seconds = |gaps: Vec<(Duration, Duration)>| -> Vec<_> {
+            gaps.iter()
+                .map(|(from, length)| (from.as_secs(), length.as_secs()))
+                .collect()
+        };
+
+        assert_eq!(
+            seconds(gaps(started, &[at(9), at(10), at(70), at(71)], at(75))),
+            [(0, 9), (10, 60), (71, 4)]
+        );
+        assert_eq!(seconds(gaps(started, &[], at(5))), [(0, 5)]);
+    }
 
     #[test]
     fn percentiles_use_nearest_rank() {
