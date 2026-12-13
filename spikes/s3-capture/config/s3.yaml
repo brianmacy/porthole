@@ -1,0 +1,12 @@
+# S3: measures screen capture on each display in turn. Shows its own test window meanwhile.
+user: s7test                  # refuses to run in any other account
+output_dir: /Library/S3Capture/out
+fps: 60
+static_seconds: 60
+motion_seconds: 15
+delay_samples: 60
+physical: true                # the attached monitor, dummy plug or KVM
+virtual_displays:             # made by macOS itself through a private interface
+  - { name: plain-1080p, width: 1920, height: 1080, hidpi: false, hertz: 60 }
+  - { name: hidpi-1440p, width: 2560, height: 1440, hidpi: true, hertz: 60 }
+  - { name: hidpi-4k, width: 3840, height: 2160, hidpi: true, hertz: 60 }

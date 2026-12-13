@@ -3,11 +3,6 @@
 //! Usage: `s7-login run <config.yaml>`, `s7-login lock-test <config.yaml>` (spike S8) or
 //! `s7-login request-permissions`.
 
-mod config;
-mod image;
-mod lock_test;
-mod mac;
-
 use std::{
     env,
     error::Error,
@@ -18,9 +13,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use config::{Config, Step};
-use image::Frame;
-use mac::{Capture, Scope, Screen};
+use s7_login::{
+    config::{self, Config, Step},
+    image::Frame,
+    lock_test,
+    mac::{self, Capture, Scope, Screen},
+};
 
 const POLL: Duration = Duration::from_millis(250);
 const RETRY: Duration = Duration::from_secs(3);

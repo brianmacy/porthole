@@ -330,20 +330,51 @@ impl Receiver {
     }
 }
 
-fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
+pub fn frame_status(sample: &CMSampleBuffer) -> Option<SCFrameStatus> {
+    // SAFETY: an immutable string constant exported by ScreenCaptureKit.
+    let value = attachment(sample, unsafe { SCStreamFrameInfoStatus })?;
+    Some(SCFrameStatus(value.downcast_ref::<NSNumber>()?.as_isize()))
+}
+
+/// What ScreenCaptureKit says about a frame under one of its `SCStreamFrameInfo` keys.
+pub fn attachment(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<AnyObject>> {
     // SAFETY: the sample is alive for the whole callback.
     let attachments = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: CFArray and NSArray are toll-free bridged, and Apple documents this array as holding
     // one dictionary per sample.
     let attachments: &NSArray<NSDictionary<NSString, AnyObject>> =
         unsafe { &*std::ptr::from_ref(&*attachments).cast() };
-    // SAFETY: an immutable string constant exported by ScreenCaptureKit.
-    let key = unsafe { SCStreamFrameInfoStatus };
-    let value = attachments.firstObject()?.objectForKey(key)?;
-    Some(SCFrameStatus(value.downcast_ref::<NSNumber>()?.as_isize()))
+    attachments.firstObject()?.objectForKey(key)
 }
 
 fn copy_frame(sample: &CMSampleBuffer) -> Result<Frame, String> {
+    read_pixels(sample, |pixels| Frame {
+        width: pixels.width,
+        height: pixels.height,
+        bgra: pixels.rows().flatten().copied().collect(),
+    })
+}
+
+/// A frame's BGRA pixels, borrowed from ScreenCaptureKit.
+pub struct Pixels<'a> {
+    pub width: usize,
+    pub height: usize,
+    bytes: &'a [u8],
+    stride: usize,
+}
+
+impl Pixels<'_> {
+    pub fn rows(&self) -> impl Iterator<Item = &[u8]> {
+        self.bytes
+            .chunks(self.stride)
+            .map(|row| &row[..self.width * 4])
+    }
+}
+
+pub fn read_pixels<T>(
+    sample: &CMSampleBuffer,
+    read: impl FnOnce(Pixels<'_>) -> T,
+) -> Result<T, String> {
     // SAFETY: the sample is alive for the whole callback.
     let buffer = unsafe { sample.image_buffer() }.ok_or("complete frame without an image")?;
     let flags = cv::CVPixelBufferLockFlags::ReadOnly;
@@ -356,30 +387,26 @@ fn copy_frame(sample: &CMSampleBuffer) -> Result<Frame, String> {
     let height = cv::CVPixelBufferGetHeight(&buffer);
     let stride = cv::CVPixelBufferGetBytesPerRow(&buffer);
     let base: *mut c_void = cv::CVPixelBufferGetBaseAddress(&buffer);
-    let frame = NonNull::new(base.cast::<u8>())
+    let result = NonNull::new(base.cast::<u8>())
         .filter(|_| width > 0 && stride >= width * 4)
         .ok_or_else(|| "pixel buffer has no readable BGRA data".to_string())
         .map(|base| {
             // SAFETY: a locked, single-plane buffer spans `stride * height` readable bytes, and
             // nothing writes to it while we hold the read lock.
             let bytes = unsafe { slice::from_raw_parts(base.as_ptr(), stride * height) };
-            let bgra = bytes
-                .chunks(stride)
-                .flat_map(|row| &row[..width * 4])
-                .copied()
-                .collect();
-            Frame {
+            read(Pixels {
                 width,
                 height,
-                bgra,
-            }
+                bytes,
+                stride,
+            })
         });
     // SAFETY: pairs with the successful lock above, with the same flags.
     let unlocked = unsafe { cv::CVPixelBufferUnlockBaseAddress(&buffer, flags) };
     if unlocked != 0 {
         return Err(format!("could not unlock the pixel buffer: {unlocked}"));
     }
-    frame
+    result
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -495,7 +522,7 @@ impl Capture {
     }
 }
 
-fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
+pub fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
     let (send, reply) = mpsc::channel();
     let done = RcBlock::new(
         move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -513,7 +540,7 @@ fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
         .map_err(|_| "ScreenCaptureKit did not answer when asked for displays".to_string())?
 }
 
-fn wait_for(
+pub fn wait_for(
     what: &str,
     begin: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>),
 ) -> Result<(), String> {
@@ -539,7 +566,7 @@ fn describe_raw(error: *mut NSError) -> String {
     unsafe { error.as_ref() }.map_or_else(|| "no reason given".into(), describe)
 }
 
-fn describe(error: &NSError) -> String {
+pub fn describe(error: &NSError) -> String {
     format!(
         "{} {}: {}",
         error.domain(),
