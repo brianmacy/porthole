@@ -190,8 +190,8 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
   arriving through the Tailscale app.
 
 ### S3. ScreenCaptureKit on a headless Mac
-- **Status:** measured 2026-12-13; capture is good enough to continue. Open: which display to use, no display attached at
-  all, and a virtual display on the login page. See [ADR 0005](adr/0005-headless-display.md).
+- **Status:** done 2026-12-13. The host captures the attached display, without a frame-rate limit. Open: what happens with
+  no display attached. See [ADR 0005](adr/0005-headless-display.md).
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
   against a pixel diff, frame rate, capture delay, and available HiDPI sizes.
 - **Pass:** no new frames while static; dirty rects cover every changed pixel; 60 fps under motion.
@@ -270,7 +270,7 @@ source, because I have not checked its license (kickoff section 9).
 | License exceptions (1.1) | Accept both | S1 |
 | Classical signatures until ML-DSA support matures (2) | Not needed: S9 found ML-DSA ready | closed |
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
-| Headless display | Virtual display, with the attached one as fallback ([ADR 0005](adr/0005-headless-display.md)). It uses a private interface. | M1 |
+| Headless display | The attached display, decided by the owner ([ADR 0005](adr/0005-headless-display.md)) | closed |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |
 | Viewer UI | SwiftUI shell over a Rust core: menus, keyboard capture and Metal views are easier natively. Cost: an FFI layer. | M1 |
 | Lossless tile codec | Options with measurements | M2 |
@@ -283,4 +283,4 @@ source, because I have not checked its license (kickoff section 9).
    an option, because on macOS its server needs the open-source `tailscaled`.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
-4. For S3: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.
+4. At some point: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.

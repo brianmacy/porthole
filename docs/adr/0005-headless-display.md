@@ -1,20 +1,25 @@
-# ADR 0005: Capture a virtual display, at the display's own rate
+# ADR 0005: Capture the attached display, at its own rate
 
-- **Status:** proposed (2026-12-13). Measurements are done; the choice of display is the owner's (plan, section 5).
+- **Status:** accepted (2026-12-13). The owner chose the real display over a virtual one.
 - **Spike:** S3, code in [spikes/s3-capture](../../spikes/s3-capture)
 - **Test setup:** Mac mini M1, macOS 26.6.2, user logged in, screen unlocked. The "real" display is the JetKVM, which
   looks like an ordinary 1920x1200 monitor and stands in for a dummy plug. The virtual displays were made by our own
   program with no hardware.
 
-## Proposal
+## Decision
 
-1. The host creates a virtual display that fits the viewer. If macOS refuses, it captures whatever display is attached.
+1. The host captures the display that is attached: a monitor, a dummy plug or a KVM. It does not create virtual displays.
 2. Capture runs without a frame-rate limit (`minimumFrameInterval` 0).
 3. Reported changed areas are trusted to be complete, but not to be small.
 
-The risk is the private interface (`CGVirtualDisplay`). Apple does not document it and can change it in any update, and it
-rules out the Mac App Store. Keeping a dummy plug or the JetKVM attached makes such a change an inconvenience, not an
-outage.
+**Considered: a virtual display.** It performed as well and offers any size, but it depends on a private interface
+(`CGVirtualDisplay`) that Apple does not document and can change in any update.
+
+**The price:**
+
+- Something must stay plugged in. On the mini that is the JetKVM.
+- The attached device decides the sizes on offer. The JetKVM's largest HiDPI size is 1024x640 points, so for sharp text on
+  a larger desktop the mini would need a dummy plug or monitor with more pixels.
 
 ## Results
 
@@ -54,15 +59,14 @@ can find the exact area if S4 shows that it helps.
 
 - **Read changed areas as dictionaries.** Apple's header promises `NSValue`. Others see the same on macOS 27
   ([bug report](https://github.com/doom-fish/screencapturekit-rs/issues/174)).
-- **The process that makes a virtual display must handle app events**, or it never sees the display's modes.
-- **Select the HiDPI mode after creating the display.** macOS may start it without HiDPI.
-- **A virtual display disappears with the process that made it.** What happens to windows on it was not tested.
+
+If virtual displays ever come back: the process that makes one must handle app events, or it never sees the display's
+modes; it must select the HiDPI mode itself; and the display disappears with the process.
 
 ## Not tested
 
-- A Mac with no display attached at all. This needs the JetKVM's HDMI cable unplugged.
-- A virtual display on the login page, and one that lives through logout and login.
-- Changing the virtual display's size while connected.
+- A Mac with no display attached at all, or one that is unplugged during a session. The host must report this clearly.
+- A dummy plug with more pixels than the JetKVM.
 - Changed areas in real apps.
 - CPU and memory use of capture.
 
