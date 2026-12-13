@@ -235,6 +235,17 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 
 Each spike ends with an ADR in `docs/adr/` holding the numbers, the decision and the sources used.
 
+### Test equipment: JetKVM
+
+You have a JetKVM on the tailnet. Assuming it is wired to the mini's HDMI and USB, it gives us:
+- **An independent view.** In S7 and S8 we compare its picture of the login page with what our capture returns.
+- **A remote console.** Permission prompts, the login page and the FileVault unlock screen can be handled from
+  anywhere, also when our own code is broken.
+- **A display.** The mini sees a monitor, so S3 may not need a dummy plug. S3 checks which resolutions it offers.
+
+It is a testing and recovery tool; the product does not depend on it. We use it as it ships and do not read its
+source, because I have not checked its license (kickoff section 9).
+
 ## 5. Open decisions
 
 | Decision | Recommendation | Needed by |
@@ -258,4 +269,4 @@ Each spike ends with an ADR in `docs/adr/` holding the numbers, the decision and
    opened there on the same repo.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
-4. For S3: whether you have an HDMI dummy plug.
+4. For S3: an HDMI dummy plug only if the JetKVM's display modes turn out too limited.
