@@ -77,6 +77,11 @@ impl Sender {
         })
     }
 
+    /// Equal to [`Picture::fingerprint`] at the viewer once it has applied everything.
+    pub fn fingerprint(&self) -> u64 {
+        self.viewer.fingerprint()
+    }
+
     /// What the viewer needs to show `now`, or `None` if it already does.
     pub fn update(&mut self, now: &Frame<'_>) -> Result<Option<Sent>, Error> {
         let before = self.viewer.frame();

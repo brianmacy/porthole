@@ -1,6 +1,10 @@
 //! Pixels and the tiles that they are compared in.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+};
 
 /// Changes are found and sent in squares of this many pixels.
 const TILE: usize = 32;
@@ -83,6 +87,13 @@ impl Picture {
             width: self.width,
             height: self.height,
         }
+    }
+
+    /// To check that two pictures are the same without sending one. Slow.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.bytes.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Bytes from one row to the next.

@@ -1,0 +1,8 @@
+# Settings of rd-agent, which runs in the user's login session on the host.
+daemon:
+  socket: /Library/RemoteDesktop/run/agent.sock
+  uid: 501                          # the user that rdd runs as (`id -u`)
+screen:
+  name: Remote Desktop              # as shown in System Settings
+  hertz: 120                        # up to this many pictures per second, and only when something changes
+report_seconds: 10                  # log speed and delay this often; 0 is never

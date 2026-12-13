@@ -1,0 +1,56 @@
+//! `rd-agent`, the part of the host that runs in the user's login session.
+//!
+//! It creates and captures the screen, and sends the changes to the daemon over a Unix socket.
+
+mod link;
+mod pipeline;
+mod report;
+mod screen;
+
+use std::{path::PathBuf, process, thread};
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use tracing::{error, warn};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    daemon: link::Config,
+    screen: screen::Config,
+    /// How often to log speed and delay. 0 is never.
+    report_seconds: u64,
+}
+
+fn main() -> Result<()> {
+    mux::start_logging();
+    let path = std::env::args()
+        .nth(1)
+        .context("usage: rd-agent CONFIG.yaml")?;
+    let config: Config = mux::load(&PathBuf::from(path))?;
+    if !mac_sys::capture::allowed() {
+        warn!("allow this program under Screen & System Audio Recording in System Settings");
+    }
+    let runtime = tokio::runtime::Runtime::new()?;
+    thread::spawn(move || {
+        if let Err(e) = runtime.block_on(link::run(config)) {
+            error!("{e:#}");
+        }
+        // launchd starts it again.
+        process::exit(1);
+    });
+    mac_sys::app::run_in_background()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn the_example_config_loads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/agent.yaml");
+        mux::load::<Config>(&path).unwrap();
+    }
+}

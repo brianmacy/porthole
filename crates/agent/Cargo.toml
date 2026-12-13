@@ -1,0 +1,24 @@
+[package]
+name = "agent"
+description = "Creates and captures the screen in the user's login session"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+engine.workspace = true
+mac-sys.workspace = true
+mux.workspace = true
+proto.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+
+[[bin]]
+name = "rd-agent"
+path = "src/main.rs"
+
+[lints]
+workspace = true
