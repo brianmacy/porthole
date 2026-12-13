@@ -7,4 +7,4 @@ members = ["s1-transport", "s3-capture", "s4-encode", "s7-login", "s9-quic"]
 edition = "2024"
 version = "0.0.0"
 publish = false
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"

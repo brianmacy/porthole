@@ -52,7 +52,8 @@ pub async fn join(config: Config) -> Result<TailnetSocket> {
     let mut settings = tailscale::Config::default_with_key_file(&config.state_file).await?;
     // tailscale-rs creates it readable by everyone.
     fs::set_permissions(&config.state_file, Permissions::from_mode(0o600))?;
-    settings.client_name = Some("remote-desktop".to_owned());
+    // Every device on the tailnet sees this, so viewers can find hosts without any setup.
+    settings.client_name = Some(concat!("porthole ", env!("CARGO_PKG_VERSION")).to_owned());
     settings.requested_hostname = Some(config.hostname);
     settings.requested_tags = config.tags;
     settings.udp_buffer_size = config.udp_buffer_bytes;

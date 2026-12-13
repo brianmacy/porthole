@@ -1,10 +1,9 @@
-# rdd
+# Porthole
 
-A remote desktop for a Mac without a screen, reachable only over your own tailnet. Pure Rust, for macOS 26 and newer on
-Apple silicon. `rdd` is a working name.
+A remote desktop for a Mac without a screen. It is a Tailscale node of its own, so it is reachable only over your tailnet. Pure
+Rust, for macOS 26 and newer on Apple silicon. SSH through the same node is planned.
 
-**Status:** steps 1 and 2 of the [M1 plan](docs/m1-plan.md), see and use the screen, are being tested. It does not yet start by
-itself or work on the login page.
+**Status:** you can log in at the login page, and see and use the screen. See the [M1 plan](docs/m1-plan.md) for what is missing.
 
 ## Parts
 
@@ -43,8 +42,17 @@ write files as that admin can therefore also run programs as root.
 
 `sudo ./uninstall.sh` removes everything, including the keys.
 
-While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Only those that
-macOS keeps for itself, such as Command-Tab, stay on your Mac. Close the window to quit.
+## Locking
+
+Whoever connects sees only the lock screen until they have typed the macOS password. Closing the window locks the host at once. A
+lost connection locks it after `lock_after_seconds`, so a short interruption or a resized window changes nothing. See
+[ADR 0002](docs/adr/0002-lock-on-connect.md).
+
+## Keys and shortcuts
+
+While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Command-Space,
+Command-Tab and other shortcuts of macOS itself go there too if you allow Porthole under Accessibility on your own Mac. Click
+outside the window to get your keyboard back, and close it to quit.
 
 The viewer does not see the host's wallpaper, because a moving one costs more than everything else together. `hidden_apps` in
 [config/agent.yaml](config/agent.yaml) decides that.
@@ -70,3 +78,7 @@ cargo fuzz run update -- -max_total_time=60
 
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
 settings. Both then log a fingerprint of every hundredth picture.
+
+## License
+
+[Apache 2.0](LICENSE). The patches in [patches/tailscale-rs](patches/tailscale-rs) are for tailscale-rs, which has its own license.

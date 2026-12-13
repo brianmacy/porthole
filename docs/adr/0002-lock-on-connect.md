@@ -53,6 +53,19 @@ overlapping, and were watched for 1.5 s after each lock.
 The limit was raised after seeing the results. The slow lock leaked nothing, because nothing is sent until the first
 loginwindow-only frame, so a slower lock only means a longer wait.
 
+## In the product
+
+Built on 2026-12-13, and it worked the first time on the mini: locked after 59 ms, and the first picture of the lock screen alone
+249 ms after the request.
+
+- The daemon remembers that the user has logged in. It forgets this 30 s after losing the viewer (`lock_after_seconds`), or at
+  once when the user closes the window. A resized window or short interruption therefore does not lock.
+- The agent locks by itself when the time is up, even if the daemon is gone.
+- The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
+  on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
+- Known gap: if the connection is lost in the second or two between logging in at the login page and the first picture of the
+  desktop, nothing locks that desktop until the next viewer connects or macOS does it.
+
 ## Consequences
 
 - Someone who connects sees nothing for about 0.9 s, 1.3 s at worst, while the Mac locks.
@@ -61,8 +74,6 @@ loginwindow-only frame, so a slower lock only means a longer wait.
 
 ## Not tested
 
-- Display asleep when the viewer connects. It went to sleep behind the JetKVM during testing, and only a key press woke
-  it, so the service must wake it itself.
 - Another app holding the keyboard, or a full-screen app.
 - Whether the loginwindow filter works at the login page with nobody logged in.
 - Why locking usually takes about 0.8 s here but took about 0.1 s in the first round and in earlier single tests.

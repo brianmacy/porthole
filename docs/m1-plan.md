@@ -1,7 +1,8 @@
 # M1 plan: a first version you can use
 
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
-starts at boot are installed; a restart has not been tested, and locking on connect and at the end is not built yet.
+starts at boot are installed; a restart has not been tested. Locking on connect works; locking at the end is built but not
+tested on the mini yet.
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the
