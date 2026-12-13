@@ -1,6 +1,7 @@
 # S7: login page and lock screen (throwaway spike)
 
 Question: can our own LaunchAgent see and operate the macOS login page and lock screen on macOS 26 and newer?
+Results so far: [ADR 0001](../../docs/adr/0001-login-page-capture-and-input.md).
 Plan and pass criteria: [docs/m0-plan.md](../../docs/m0-plan.md), section S7.
 
 It saves screenshots only of the login page and lock screen, never of an unlocked desktop. The default steps type
@@ -12,7 +13,8 @@ Steps 2 and 3 need someone at the test Mac's screen; a hardware KVM is fine.
 
 1. On the development Mac, build and copy: `./package/build.sh && scp -r out/S7Login minimac:`
 2. On the test Mac, install: `cd ~/S7Login && sudo ./install.sh`, then allow **S7Login** under Screen & System Audio Recording and
-   under Accessibility.
+   under Accessibility. macOS may also ask to "bypass the system private window picker", in your session and on the
+   login page. Click Allow, then repeat that run, because the prompt takes the typed keys.
 3. Produce the three cases, waiting about 20 seconds at each screen before logging in:
    - log out, then log in
    - lock the screen (Control-Command-Q), then unlock
