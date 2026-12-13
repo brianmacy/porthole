@@ -1,6 +1,6 @@
 # ADR 0001: Login page capture and input from a LaunchAgent
 
-- **Status:** accepted for login after a logout and for unlocking; the restart case is still to test (2026-12-13)
+- **Status:** accepted (2026-12-13); all three pass criteria met
 - **Spike:** S7, code in [spikes/s7-login](../../spikes/s7-login)
 - **Test Mac:** Mac mini M1, macOS 26.6.2, FileVault on, display is a JetKVM
 
@@ -25,6 +25,7 @@ Then, in a throwaway account, with nobody touching the Mac:
 | Case | Result |
 |---|---|
 | Log in after a logout | works: password typed, Return pressed, desktop started within 1 s. One run. |
+| Log in after a restart | works: the agent started 9 s after boot and the desktop 17 s after boot. One run, with `fdesetup authrestart`. |
 | Unlock the lock screen | works, 99 of 99, in the S8 run ([ADR 0002](0002-lock-on-connect.md)) |
 
 - At the login page the agent runs as root. In run 3 its capture was set up 0.4 s after it started.
@@ -59,7 +60,8 @@ script now fails if it is missing.
 
 - Whether mouse clicks do anything. The login test clicked the password field with the pointer 0.0 pt off, but that
   field already had the keyboard, so the click proves nothing. Choosing another user would.
-- The login page after a restart. With FileVault on, that needs `fdesetup authrestart` or FileVault turned off.
+- An ordinary restart or a power loss. With FileVault on, both stop at Apple's disk unlock screen, before macOS and our
+  agent start. Only `fdesetup authrestart` skips it, once, and it must be run before the restart.
 
 ## Sources
 
