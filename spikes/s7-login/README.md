@@ -24,9 +24,6 @@ Steps 2 to 5 need someone at the test Mac's screen; a hardware KVM is fine.
 Copy with `scp`, not through a browser or AirDrop. The app is not notarized, so macOS may block a copy it treats as a
 download.
 
-To check only the capture filter, in any account and without locking:
-`open -n ~/S7Login/S7Login.app --args lock-test ~/S7Login/s8-filter-check.yaml`
-
 ## Read the results
 
 | File | Look at | Means |

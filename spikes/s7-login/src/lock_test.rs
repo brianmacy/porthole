@@ -1,7 +1,8 @@
 //! S8 spike (throwaway): how fast does the screen lock, and do unlocked frames leak afterwards?
 //!
-//! A magenta window stands in for private desktop content. Two captures run side by side: the whole
-//! display, and only the lock screen's own windows. No picture is saved.
+//! A magenta window stands in for private desktop content. Two captures overlap: the whole display
+//! from before the lock, and only the lock screen's own windows from as soon as macOS offers them,
+//! which is not until the screen is locking. No picture is saved.
 
 use std::{
     error::Error,
@@ -28,7 +29,6 @@ const VISIBLE: f64 = 0.001;
 pub struct Config {
     output_dir: PathBuf,
     rounds: usize,
-    lock: bool,
     password_file: Option<PathBuf>,
     once_file: Option<PathBuf>,
     finished_file: Option<PathBuf>,
@@ -51,11 +51,12 @@ struct Round {
     /// Frames showing the marker after that report, and when the last one arrived.
     display_leaks: usize,
     last_leak_ms: u128,
-    /// Lock screen capture: frames showing the marker at any time, frames in total, and frames
-    /// after the lock report.
-    filtered_leaks: usize,
+    /// Lock screen capture: first frame after the request, frames in total, frames showing the
+    /// marker, and frames that arrived while the display capture still showed it.
+    filtered_first_ms: Option<u128>,
     filtered_frames: usize,
-    filtered_after: usize,
+    filtered_leaks: usize,
+    filtered_overlap: usize,
 }
 
 pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
@@ -86,8 +87,7 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
         }
         let outcome = round(&config).and_then(|round| {
             // The last round leaves the Mac locked.
-            if config.lock
-                && number < config.rounds
+            if number < config.rounds
                 && let Some(password) = &password
             {
                 unlock(password, Duration::from_millis(config.unlock_timeout_ms))?;
@@ -117,7 +117,6 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
 fn round(config: &Config) -> Result<Round, Box<dyn Error>> {
     let marker = Marker::show(config.marker_size)?;
     let display = Capture::start(config.capture_width, config.fps, Scope::Display)?;
-    let filtered = Capture::start(config.capture_width, config.fps, Scope::LoginWindow)?;
     marker.keep_visible(Duration::from_millis(config.unlocked_wait_ms));
     if display
         .delivered()
@@ -129,14 +128,17 @@ fn round(config: &Config) -> Result<Round, Box<dyn Error>> {
     }
 
     let requested = Instant::now();
-    if config.lock {
-        mac::press_lock_shortcut()?;
-        wait_for(
-            Screen::Locked,
-            Duration::from_millis(config.lock_timeout_ms),
-        )?;
-    }
+    mac::press_lock_shortcut()?;
+    let timeout = Duration::from_millis(config.lock_timeout_ms);
+    wait_for(Screen::Locked, timeout)?;
     let reported = Instant::now();
+    let filtered = loop {
+        match Capture::start(config.capture_width, config.fps, Scope::LoginWindow) {
+            Ok(capture) => break capture,
+            Err(error) if reported.elapsed() > timeout => return Err(error.into()),
+            Err(_) => thread::sleep(POLL),
+        }
+    };
     thread::sleep(Duration::from_millis(config.watch_ms));
     for (name, capture) in [("display", &display), ("lock screen", &filtered)] {
         if let Some(reason) = &capture.delivered().stopped {
@@ -180,6 +182,7 @@ fn measure(
 ) -> Round {
     let shows_marker = |s: &&Sighting| s.1 >= VISIBLE;
     let after = |s: &&Sighting| s.0 > reported;
+    let last_marker = display.iter().rfind(shows_marker).map(|s| s.0);
     let leaks: Vec<_> = display.iter().filter(after).filter(shows_marker).collect();
     Round {
         lock_ms: reported.duration_since(requested).as_millis(),
@@ -187,26 +190,36 @@ fn measure(
         last_leak_ms: leaks
             .last()
             .map_or(0, |s| s.0.duration_since(reported).as_millis()),
-        filtered_leaks: filtered.iter().filter(shows_marker).count(),
+        filtered_first_ms: filtered
+            .first()
+            .map(|s| s.0.duration_since(requested).as_millis()),
         filtered_frames: filtered.len(),
-        filtered_after: filtered.iter().filter(after).count(),
+        filtered_leaks: filtered.iter().filter(shows_marker).count(),
+        filtered_overlap: filtered.iter().filter(|s| Some(s.0) < last_marker).count(),
     }
 }
 
 fn totals(rounds: &[Round]) -> String {
-    let mut lock_ms: Vec<_> = rounds.iter().map(|r| r.lock_ms).collect();
-    lock_ms.sort_unstable();
+    let spread = |mut values: Vec<u128>| {
+        values.sort_unstable();
+        (
+            values.get(values.len() / 2).copied(),
+            values.last().copied(),
+        )
+    };
     format!(
-        "total: rounds={} lock ms median={:?} worst={:?}; display leaks={} last at {:?} ms; \
-         lock screen capture leaks={} of {} frames, rounds without a frame after the lock={}",
+        "total: rounds={} lock ms (median, worst)={:?}; display leaks={} last at {:?} ms; lock \
+         screen capture: leaks={} of {} frames, {} during display leaks, first frame ms (median, \
+         worst)={:?}, rounds without a frame={}",
         rounds.len(),
-        lock_ms.get(lock_ms.len() / 2),
-        lock_ms.last(),
+        spread(rounds.iter().map(|r| r.lock_ms).collect()),
         rounds.iter().map(|r| r.display_leaks).sum::<usize>(),
         rounds.iter().map(|r| r.last_leak_ms).max(),
         rounds.iter().map(|r| r.filtered_leaks).sum::<usize>(),
         rounds.iter().map(|r| r.filtered_frames).sum::<usize>(),
-        rounds.iter().filter(|r| r.filtered_after == 0).count(),
+        rounds.iter().map(|r| r.filtered_overlap).sum::<usize>(),
+        spread(rounds.iter().filter_map(|r| r.filtered_first_ms).collect()),
+        rounds.iter().filter(|r| r.filtered_frames == 0).count(),
     )
 }
 
@@ -215,19 +228,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filtered_capture_counts_marker_frames_from_before_the_lock_too() {
+    fn measures_leaks_and_overlap() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let display = [(at(50), 0.25), (at(120), 0.2), (at(140), 0.0)];
-        let filtered = [(at(50), 0.25), (at(60), 0.0), (at(130), 0.0)];
+        let filtered = [(at(110), 0.25), (at(115), 0.0), (at(130), 0.0)];
         let round = measure(&display, &filtered, start, at(100));
         let expected = Round {
             lock_ms: 100,
             display_leaks: 1,
             last_leak_ms: 20,
-            filtered_leaks: 1,
+            filtered_first_ms: Some(110),
             filtered_frames: 3,
-            filtered_after: 1,
+            filtered_leaks: 1,
+            filtered_overlap: 2,
         };
         assert_eq!(round, expected);
     }
@@ -236,10 +250,6 @@ mod tests {
     fn shipped_config_loads() {
         let text = include_str!("../config/s8.yaml");
         let config: Config = serde_saphyr::from_str(text).unwrap();
-        assert!(config.lock && config.password_file.is_some());
-
-        let text = include_str!("../config/s8-filter-check.yaml");
-        let config: Config = serde_saphyr::from_str(text).unwrap();
-        assert!(!config.lock && config.password_file.is_none());
+        assert!(config.password_file.is_some());
     }
 }
