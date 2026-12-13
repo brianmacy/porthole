@@ -40,6 +40,7 @@ Each step ends with something that runs on your mini, with numbers.
 | 2. Use it | type, click and scroll | keyboard, mouse, scrolling, a pointer the viewer draws itself, delay measurement | key press to changed pixels within the plan's targets on good Wi-Fi, WAN and poor WAN |
 | 3. Log in | connect to the login page and log in to your own account | the service that starts at boot, the helper on the login page, lock on connect and at the end | works after a reboot with nobody logged in, and after a lost connection |
 | 4. Round it off | copy text both ways, play a video | text clipboard, video for changes that are too big | targets still met while a video plays |
+| After the MVP | work well over slow or distant connections | adapting to the connection: the more lag, the less is sent (stronger compression, then blurry first and sharp once things calm down). The send window already measures speed and delay | targets on a poor WAN |
 
 **Step 3 is the first version for daily use.** Until then it runs only in the throwaway account `s7test`. The allowlist and
 the encryption are on from step 1.
