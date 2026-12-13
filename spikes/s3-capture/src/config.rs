@@ -7,7 +7,8 @@ use serde::Deserialize;
 pub struct Config {
     pub user: String,
     pub output_dir: PathBuf,
-    pub fps: i32,
+    /// Each is tested in turn. 0 is the display's own rate.
+    pub fps: Vec<i32>,
     pub static_seconds: f64,
     pub motion_seconds: f64,
     pub delay_samples: usize,
@@ -24,4 +25,15 @@ pub struct VirtualDisplay {
     pub height: u32,
     pub hidpi: bool,
     pub hertz: f64,
+}
+
+impl VirtualDisplay {
+    pub fn scale(&self) -> u32 {
+        if self.hidpi { 2 } else { 1 }
+    }
+
+    /// The size that apps see.
+    pub fn points(&self) -> (u32, u32) {
+        (self.width / self.scale(), self.height / self.scale())
+    }
 }

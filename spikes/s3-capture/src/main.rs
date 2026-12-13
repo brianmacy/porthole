@@ -15,9 +15,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use analysis::{delays, summary};
+use analysis::{delays, percentile, summary};
 use config::Config;
-use mac::{Capture, TestWindow, Virtual};
+use mac::{Capture, Seen, TestWindow, Virtual};
 use s7_login::mac::{Screen, screen_state};
 
 /// Let a new display or window settle before measuring.
@@ -65,6 +65,7 @@ fn run(config: &Config, log: &mut Log) -> Result<(), Box<dyn Error>> {
             "waiting for the Screen Recording permission; run again after allowing it".into(),
         );
     }
+    mac::start_app()?;
     let physical = mac::displays()?;
     log.line(format!("displays at the start: {physical:?}"))?;
     if config.physical {
@@ -75,15 +76,17 @@ fn run(config: &Config, log: &mut Log) -> Result<(), Box<dyn Error>> {
     for wanted in &config.virtual_displays {
         match Virtual::create(wanted) {
             Ok(made) => {
-                mac::wait(SETTLE);
+                mac::wait(SETTLE)?;
                 log.line(format!("displays now: {:?}", mac::displays()?))?;
+                made.select_mode(wanted)?;
+                mac::wait(SETTLE)?;
                 if let Err(e) = measure(&wanted.name, made.id, config, log) {
                     log.line(format!("{}: {e}", wanted.name))?;
                 }
             }
             Err(e) => log.line(format!("{}: {e}", wanted.name))?,
         }
-        mac::wait(SETTLE);
+        mac::wait(SETTLE)?;
     }
     log.line(format!("displays at the end: {:?}", mac::displays()?))?;
     Ok(())
@@ -96,53 +99,63 @@ fn measure(name: &str, display: u32, config: &Config, log: &mut Log) -> Result<(
         modes.len()
     ))?;
     log.line(format!("modes, current first: {}", modes.join(" ")))?;
-    let window = TestWindow::show(display)?;
-    mac::wait(SETTLE);
+    let window = TestWindow::show(display, false)?;
+    small_changes(&window, "ordinary window", display, config, log)?;
+    drop(window);
 
-    let capture = Capture::start(display, config.fps, true)?;
-    mac::wait(SETTLE);
+    let window = TestWindow::show(display, true)?;
+    mac::wait(SETTLE)?;
+
+    let capture = Capture::start(display, 0, true)?;
+    mac::wait(SETTLE)?;
     capture.restart_counting();
-    mac::wait(config.static_seconds);
+    mac::wait(config.static_seconds)?;
     let still = capture.stop()?;
-    let changed: u64 = still.frames.iter().map(|f| f.change.changed).sum();
     log.line(format!(
-        "static {} s: {} new frames with {changed} changed pixels, {} idle, {} other",
+        "static {} s: {} new frames with {} changed pixels, {} idle, {} other",
         config.static_seconds,
         still.frames.len(),
+        sum(&still.frames, |f| f.change.changed),
         still.idle,
         still.other
     ))?;
 
-    let capture = Capture::start(display, config.fps, false)?;
-    let mut changes = Vec::new();
-    for i in 0..config.delay_samples {
-        mac::wait(BETWEEN_CHANGES + (i % 10) as f64 * 0.0037);
-        let light = i % 2 == 0;
-        changes.push((window.paint(light), light));
+    small_changes(&window, "covering window", display, config, log)?;
+
+    for fps in &config.fps {
+        let capture = Capture::start(display, *fps, false)?;
+        let mut changes = Vec::new();
+        for i in 0..config.delay_samples {
+            mac::wait(BETWEEN_CHANGES + (i % 10) as f64 * 0.0037)?;
+            let light = i % 2 == 0;
+            changes.push((window.paint(light), light));
+        }
+        mac::wait(BETWEEN_CHANGES)?;
+        let seen = capture.stop()?.frames;
+        let arrivals: Vec<_> = seen.iter().map(|f| (f.arrived, f.light)).collect();
+        let found = delays(&changes, &arrivals);
+        log.line(format!(
+            "limit {fps}: delay from drawing to our callback: {}, {} of {} seen",
+            summary(found.iter().copied()),
+            found.len(),
+            changes.len()
+        ))?;
     }
-    mac::wait(BETWEEN_CHANGES);
-    let seen = capture.stop()?.frames;
-    let arrivals: Vec<_> = seen.iter().map(|f| (f.arrived, f.light)).collect();
-    let found = delays(&changes, &arrivals);
-    log.line(format!(
-        "delay from drawing to our callback: {}, {} of {} seen",
-        summary(found.iter().copied()),
-        found.len(),
-        changes.len()
-    ))?;
     window.paint(false);
 
     window.start_motion();
-    for compare in [false, true] {
-        let capture = Capture::start(display, config.fps, compare)?;
-        mac::wait(SETTLE);
+    let mut tests: Vec<_> = config.fps.iter().map(|fps| (*fps, false)).collect();
+    tests.push((0, true));
+    for (fps, compare) in tests {
+        let capture = Capture::start(display, fps, compare)?;
+        mac::wait(SETTLE)?;
         capture.restart_counting();
-        mac::wait(config.motion_seconds);
+        mac::wait(config.motion_seconds)?;
         let moving = capture.stop()?;
         let frames = &moving.frames;
         let gaps = frames.windows(2).map(|f| f[1].displayed - f[0].displayed);
         log.line(format!(
-            "motion{}: {:.1} fps, {} idle, {} other; between frames {}; shown to callback {}",
+            "limit {fps}, motion{}: {:.1} fps, {} idle, {} other; between frames {}; shown to callback {}",
             if compare { " while comparing" } else { "" },
             frames.len() as f64 / config.motion_seconds,
             moving.idle,
@@ -151,21 +164,55 @@ fn measure(name: &str, display: u32, config: &Config, log: &mut Log) -> Result<(
             summary(frames.iter().map(|f| f.arrived - f.displayed)),
         ))?;
         if compare {
-            let sum = |value: fn(&mac::Seen) -> u64| frames.iter().map(value).sum::<u64>();
-            let (changed, reported) = (sum(|f| f.change.changed), sum(|f| f.change.reported));
-            log.line(format!(
-                "dirty rectangles: {} missed pixels in {} of {} frames; {} changed per frame; \
-                 reported area is {:.2}x that, in {} rectangles per frame at most",
-                sum(|f| f.change.missed),
-                frames.iter().filter(|f| f.change.missed > 0).count(),
-                frames.len(),
-                changed / (frames.len() as u64).max(1),
-                reported as f64 / changed as f64,
-                frames.iter().map(|f| f.areas).max().unwrap_or(0),
-            ))?;
+            log_areas("motion", frames, log)?;
         }
     }
     Ok(())
+}
+
+fn small_changes(
+    window: &TestWindow,
+    name: &str,
+    display: u32,
+    config: &Config,
+    log: &mut Log,
+) -> Result<(), Box<dyn Error>> {
+    for count in [1, 2] {
+        let squares = window.corner_squares(count);
+        mac::wait(SETTLE)?;
+        let capture = Capture::start(display, 0, true)?;
+        mac::wait(SETTLE)?;
+        capture.restart_counting();
+        for i in 0..config.delay_samples {
+            mac::paint(&squares, i % 2 == 0);
+            mac::wait(BETWEEN_CHANGES)?;
+        }
+        let name = format!("{count} small square(s) changing, {name}");
+        log_areas(&name, &capture.stop()?.frames, log)?;
+    }
+    Ok(())
+}
+
+fn sum(frames: &[Seen], value: fn(&Seen) -> u64) -> u64 {
+    frames.iter().map(value).sum()
+}
+
+fn log_areas(name: &str, frames: &[Seen], log: &mut Log) -> std::io::Result<()> {
+    let typical = |value: fn(&Seen) -> u64| {
+        let mut values: Vec<f64> = frames.iter().map(|f| value(f) as f64).collect();
+        percentile(&mut values, 50)
+    };
+    log.line(format!(
+        "areas, {name}: {} missed pixels in {} of {} frames; typically {} pixels \
+         changed and {} reported, in {} rectangles; {} rectangles at most",
+        sum(frames, |f| f.change.missed),
+        frames.iter().filter(|f| f.change.missed > 0).count(),
+        frames.len(),
+        typical(|f| f.change.changed),
+        typical(|f| f.change.reported),
+        typical(|f| f.areas as u64),
+        frames.iter().map(|f| f.areas).max().unwrap_or(0),
+    ))
 }
 
 #[cfg(test)]

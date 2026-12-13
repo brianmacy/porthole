@@ -9,18 +9,18 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSScreen,
-    NSScreenSaverWindowLevel, NSWindow, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask,
+    NSScreen, NSScreenSaverWindowLevel, NSWindow, NSWindowStyleMask,
 };
 use objc2_core_foundation::{
-    CFDictionary, CFString, CFType, CGPoint, CGRect, CGSize, kCFBooleanTrue,
+    CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
 use objc2_core_graphics as cg;
 use objc2_core_media::{CMClock, CMSampleBuffer, CMTime};
 use objc2_core_video as cv;
 use objc2_foundation::{
-    NSArray, NSDate, NSError, NSNumber, NSObject, NSObjectProtocol, NSRunLoop, NSString, NSValue,
-    ns_string,
+    NSArray, NSDate, NSDefaultRunLoopMode, NSDictionary, NSError, NSNumber, NSObject,
+    NSObjectProtocol, NSString, NSValue, ns_string,
 };
 use objc2_quartz_core::{
     CABasicAnimation, CACurrentMediaTime, CALayer, CAMediaTiming, CATransaction,
@@ -41,9 +41,37 @@ pub fn now() -> f64 {
     CACurrentMediaTime()
 }
 
-/// Lets AppKit draw while waiting.
-pub fn wait(seconds: f64) {
-    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(seconds));
+/// Handles app events while waiting. AppKit needs them to draw and to notice new displays.
+pub fn wait(seconds: f64) -> Result<(), String> {
+    let app = application()?;
+    let end = NSDate::dateWithTimeIntervalSinceNow(seconds);
+    // SAFETY: an immutable string constant exported by Foundation.
+    let mode = unsafe { NSDefaultRunLoopMode };
+    while end.timeIntervalSinceNow() > 0.0 {
+        let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+            NSEventMask::Any,
+            Some(&end),
+            mode,
+            true,
+        );
+        if let Some(event) = event {
+            app.sendEvent(&event);
+        }
+    }
+    Ok(())
+}
+
+fn application() -> Result<Retained<NSApplication>, String> {
+    let main = MainThreadMarker::new().ok_or("AppKit needs the main thread")?;
+    Ok(NSApplication::sharedApplication(main))
+}
+
+/// Lets the program show windows without a Dock icon.
+pub fn start_app() -> Result<(), String> {
+    let app = application()?;
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    Ok(())
 }
 
 /// Shows the macOS permission prompt if Screen Recording is not allowed yet.
@@ -80,6 +108,11 @@ pub fn modes(display: u32) -> Vec<String> {
         .iter()
         .map(|mode| describe(mode))
         .collect();
+    modes.extend(all_modes(display).iter().map(|mode| describe(mode)));
+    modes
+}
+
+fn all_modes(display: u32) -> Vec<CFRetained<cg::CGDisplayMode>> {
     // SAFETY: immutable constants exported by CoreGraphics and CoreFoundation.
     let (key, yes) = unsafe {
         (
@@ -93,12 +126,11 @@ pub fn modes(display: u32) -> Vec<String> {
     let all = unsafe {
         cg::CGDisplayCopyAllDisplayModes(display, options.as_ref().map(|o| o.as_opaque()))
     };
-    if let Some(all) = all {
+    all.map_or_else(Vec::new, |all| {
         // SAFETY: CoreGraphics documents this array as holding CGDisplayModes.
         let all = unsafe { all.cast_unchecked::<cg::CGDisplayMode>() };
-        modes.extend(all.iter().map(|mode| describe(&mode)));
-    }
-    modes
+        all.iter().collect()
+    })
 }
 
 /// A display without hardware. It disappears when dropped.
@@ -108,6 +140,27 @@ pub struct Virtual {
 }
 
 impl Virtual {
+    /// Switches to the requested size. macOS may start in another mode, above all with HiDPI.
+    /// Call this once macOS has listed the display.
+    pub fn select_mode(&self, wanted: &VirtualDisplay) -> Result<(), String> {
+        let (width, height) = wanted.points();
+        let mode = all_modes(self.id)
+            .into_iter()
+            .find(|mode| {
+                let mode = Some(&**mode);
+                cg::CGDisplayMode::width(mode) == width as usize
+                    && cg::CGDisplayMode::height(mode) == height as usize
+                    && cg::CGDisplayMode::pixel_width(mode) == wanted.width as usize
+            })
+            .ok_or("the display does not offer the requested mode")?;
+        // SAFETY: the mode belongs to this display, and no options are passed. The change ends
+        // with this process.
+        match unsafe { cg::CGDisplaySetDisplayMode(self.id, Some(&mode), None) } {
+            cg::CGError::Success => Ok(()),
+            error => Err(format!("could not switch modes: {error:?}")),
+        }
+    }
+
     /// Private CoreGraphics classes. Their method names and types were read from the Objective-C
     /// runtime of macOS itself.
     pub fn create(wanted: &VirtualDisplay) -> Result<Self, String> {
@@ -118,13 +171,12 @@ impl Virtual {
         let settings_class = class(c"CGVirtualDisplaySettings")?;
         let mode_class = class(c"CGVirtualDisplayMode")?;
         let display_class = class(c"CGVirtualDisplay")?;
-        // In HiDPI the mode is in points, half the pixels each way.
-        let scale = if wanted.hidpi { 2 } else { 1 };
-        let (width, height) = (wanted.width / scale, wanted.height / scale);
+        let (width, height) = wanted.points();
         let queue = DispatchQueue::main();
         let queue: *const DispatchQueue = queue;
         // About 110 pixels per inch at 1x and 220 in HiDPI, like Apple's displays.
-        let millimeters = |pixels: u32| f64::from(pixels) * 25.4 / (110.0 * f64::from(scale));
+        let millimeters =
+            |pixels: u32| f64::from(pixels) * 25.4 / (110.0 * f64::from(wanted.scale()));
         let size = CGSize::new(millimeters(wanted.width), millimeters(wanted.height));
         // SAFETY: argument and return types match the encodings that the runtime reports for these
         // methods. Each object comes from alloc and init and is retained by `Retained`.
@@ -171,17 +223,17 @@ impl Virtual {
 
 // ---------------------------------------------------------------- test window
 
-/// Covers one display. Nothing in it changes until asked.
+/// A plain window in which nothing changes until asked.
 pub struct TestWindow {
     window: Retained<NSWindow>,
     layer: Retained<CALayer>,
 }
 
 impl TestWindow {
-    pub fn show(display: u32) -> Result<Self, String> {
+    /// With `cover` it hides everything on the display. Otherwise it is an ordinary window in the
+    /// middle, a quarter of the display's size.
+    pub fn show(display: u32, cover: bool) -> Result<Self, String> {
         let main = MainThreadMarker::new().ok_or("the window needs the main thread")?;
-        NSApplication::sharedApplication(main)
-            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         let screen = NSScreen::screens(main)
             .iter()
             .find(|screen| {
@@ -192,11 +244,18 @@ impl TestWindow {
                     == Some(display)
             })
             .ok_or("AppKit does not list this display")?;
+        let mut frame = screen.frame();
+        if !cover {
+            frame.size.width /= 2.0;
+            frame.size.height /= 2.0;
+            frame.origin.x += frame.size.width / 2.0;
+            frame.origin.y += frame.size.height / 2.0;
+        }
         // SAFETY: standard initializer on a fresh allocation, on the main thread.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(main),
-                screen.frame(),
+                frame,
                 NSWindowStyleMask::Borderless,
                 NSBackingStoreType::Buffered,
                 false,
@@ -205,8 +264,10 @@ impl TestWindow {
         // SAFETY: we own the window through `Retained`, so AppKit must not release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setBackgroundColor(Some(&NSColor::blackColor()));
-        // Above the menu bar and its clock, so only our own drawing changes.
-        window.setLevel(NSScreenSaverWindowLevel);
+        if cover {
+            // Above the menu bar and its clock, so only our own drawing changes.
+            window.setLevel(NSScreenSaverWindowLevel);
+        }
         let view = window.contentView().ok_or("the window has no view")?;
         view.setWantsLayer(true);
         let layer = view.layer().ok_or("the window has no layer")?;
@@ -247,21 +308,47 @@ impl TestWindow {
         CATransaction::flush();
     }
 
+    /// Small squares in up to two opposite corners, like a blinking cursor and a clock.
+    pub fn corner_squares(&self, count: usize) -> Vec<Retained<CALayer>> {
+        const SIDE: f64 = 16.0;
+        let size = self.layer.bounds().size;
+        let corners = [
+            CGPoint::new(100.0, 100.0),
+            CGPoint::new(size.width - 100.0 - SIDE, size.height - 100.0 - SIDE),
+        ];
+        corners[..count]
+            .iter()
+            .map(|corner| {
+                let square = CALayer::new();
+                square.setFrame(CGRect::new(*corner, CGSize::new(SIDE, SIDE)));
+                self.layer.addSublayer(&square);
+                square
+            })
+            .collect()
+    }
+
     /// Paints the whole window at once and returns when that was handed to the window server.
     pub fn paint(&self, light: bool) -> f64 {
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
-        let color = if light {
-            NSColor::whiteColor()
-        } else {
-            NSColor::blackColor()
-        };
-        self.layer.setBackgroundColor(Some(&color.CGColor()));
-        let at = now();
-        CATransaction::commit();
-        CATransaction::flush();
-        at
+        paint(std::slice::from_ref(&self.layer), light)
     }
+}
+
+/// Paints layers without animation.
+pub fn paint(layers: &[Retained<CALayer>], light: bool) -> f64 {
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    let color = if light {
+        NSColor::whiteColor()
+    } else {
+        NSColor::blackColor()
+    };
+    for layer in layers {
+        layer.setBackgroundColor(Some(&color.CGColor()));
+    }
+    let at = now();
+    CATransaction::commit();
+    CATransaction::flush();
+    at
 }
 
 impl Drop for TestWindow {
@@ -368,6 +455,20 @@ fn display_time(sample: &CMSampleBuffer) -> Result<f64, String> {
     Ok(unsafe { CMClock::make_host_time_from_system_units(ticks).seconds() })
 }
 
+/// Apple's header promises an NSValue, but macOS 26 delivers dictionaries.
+fn rectangle(value: &AnyObject) -> Option<CGRect> {
+    if let Some(value) = value.downcast_ref::<NSValue>() {
+        return value.get_rect();
+    }
+    let dictionary = value.downcast_ref::<NSDictionary>()?;
+    // SAFETY: NSDictionary and CFDictionary are the same type to macOS (toll-free bridged).
+    let dictionary: &CFDictionary = unsafe { &*std::ptr::from_ref(dictionary).cast() };
+    let mut rect = CGRect::default();
+    // SAFETY: the output pointer is valid, and the call checks the dictionary's contents.
+    unsafe { cg::CGRectMakeWithDictionaryRepresentation(Some(dictionary), &mut rect) }
+        .then_some(rect)
+}
+
 fn dirty_areas(sample: &CMSampleBuffer) -> Result<Vec<Area>, String> {
     // SAFETY: an immutable string constant exported by ScreenCaptureKit.
     let value = attachment(sample, unsafe { SCStreamFrameInfoDirtyRects })
@@ -378,9 +479,7 @@ fn dirty_areas(sample: &CMSampleBuffer) -> Result<Vec<Area>, String> {
     values
         .iter()
         .map(|value| {
-            let rect = value
-                .downcast_ref::<NSValue>()
-                .and_then(NSValue::get_rect)
+            let rect = rectangle(&value)
                 .ok_or_else(|| format!("a dirty rectangle has an unexpected type: {value:?}"))?;
             Ok(Area {
                 left: rect.origin.x.floor().max(0.0) as usize,
@@ -428,7 +527,7 @@ pub struct Capture {
 
 impl Capture {
     /// Captures a whole display at its own pixel size. `compare` also checks the dirty rectangles
-    /// against the pixels, which costs time for every frame.
+    /// against the pixels, which costs time for every frame. `fps` 0 is the display's own rate.
     pub fn start(display: u32, fps: i32, compare: bool) -> Result<Self, String> {
         let content = shareable_content()?;
         // SAFETY: plain getters on live objects.
@@ -457,7 +556,12 @@ impl Capture {
             config.setWidth(cg::CGDisplayMode::pixel_width(Some(&mode)));
             config.setHeight(cg::CGDisplayMode::pixel_height(Some(&mode)));
             config.setPixelFormat(cv::kCVPixelFormatType_32BGRA);
-            config.setMinimumFrameInterval(CMTime::new(1, fps));
+            let interval = if fps == 0 {
+                CMTime::new(0, 1)
+            } else {
+                CMTime::new(1, fps)
+            };
+            config.setMinimumFrameInterval(interval);
             config.setShowsCursor(false);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
@@ -506,5 +610,25 @@ impl Capture {
             unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) }
         })?;
         Ok(delivered)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_rectangles_in_both_forms() {
+        let rect = CGRect::new(CGPoint::new(1.0, 2.0), CGSize::new(3.5, 4.0));
+        let dictionary = cg::CGRectCreateDictionaryRepresentation(rect);
+        // SAFETY: NSDictionary and CFDictionary are the same type to macOS (toll-free bridged).
+        let dictionary: &NSDictionary = unsafe { &*std::ptr::from_ref(&*dictionary).cast() };
+        assert_eq!(rectangle(dictionary), Some(rect));
+        assert_eq!(rectangle(&NSValue::new(rect)), Some(rect));
+        assert_eq!(rectangle(&NSNumber::new_i32(1)), None);
+        assert_eq!(
+            rectangle(&NSDictionary::<AnyObject, AnyObject>::new()),
+            None
+        );
     }
 }

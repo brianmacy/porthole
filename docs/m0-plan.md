@@ -190,6 +190,8 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
   arriving through the Tailscale app.
 
 ### S3. ScreenCaptureKit on a headless Mac
+- **Status:** measured 2026-12-13; capture is good enough to continue. Open: which display to use, no display attached at
+  all, and a virtual display on the login page. See [ADR 0005](adr/0005-headless-display.md).
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
   against a pixel diff, frame rate, capture delay, and available HiDPI sizes.
 - **Pass:** no new frames while static; dirty rects cover every changed pixel; 60 fps under motion.
@@ -250,7 +252,8 @@ A JetKVM on the tailnet is wired to its HDMI and USB, which gives us:
 - **An independent view.** In S7 and S8 we compare its picture of the login page with what our capture returns.
 - **A remote console.** Permission prompts, the login page and the FileVault unlock screen can be handled from
   anywhere, also when our own code is broken.
-- **A display.** The mini sees a monitor, so S3 may not need a dummy plug. S3 checks which resolutions it offers.
+- **A display.** The mini sees a 1920x1200 monitor, so S3 needed no dummy plug. Its largest HiDPI size is 1024x640
+  points.
 
 Typing into it from browser automation loses the Shift key, so it is not safe for entering commands.
 
@@ -267,7 +270,7 @@ source, because I have not checked its license (kickoff section 9).
 | License exceptions (1.1) | Accept both | S1 |
 | Classical signatures until ML-DSA support matures (2) | Not needed: S9 found ML-DSA ready | closed |
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
-| Headless display | Start with a dummy plug; a virtual display uses private API. S3 decides. | S3 |
+| Headless display | Virtual display, with the attached one as fallback ([ADR 0005](adr/0005-headless-display.md)). It uses a private interface. | M1 |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |
 | Viewer UI | SwiftUI shell over a Rust core: menus, keyboard capture and Metal views are easier natively. Cost: an FFI layer. | M1 |
 | Lossless tile codec | Options with measurements | M2 |
@@ -280,4 +283,4 @@ source, because I have not checked its license (kickoff section 9).
    an option, because on macOS its server needs the open-source `tailscaled`.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
-4. For S3: an HDMI dummy plug only if the JetKVM's display modes turn out too limited.
+4. For S3: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.
