@@ -1,7 +1,7 @@
 # ADR 0005: A virtual display, mirrored on whatever is attached
 
-- **Status:** accepted (2026-12-13). The owner chose virtual, because most Macs will run with nothing attached. Two cases
-  still need a test before M1 relies on it; see the end.
+- **Status:** accepted (2026-12-13). The owner chose virtual, because most Macs will run with nothing attached. Works
+  with nothing attached. The login page still needs a test before M1 relies on it; see the end.
 - **Spike:** S3, code in [spikes/s3-capture](../../spikes/s3-capture)
 - **Test setup:** Mac mini M1, macOS 26.6.2, user logged in, screen unlocked. The "real" display is the JetKVM, which
   looks like an ordinary 1920x1200 monitor and stands in for a dummy plug. The virtual displays were made by our own
@@ -50,6 +50,18 @@ With the JetKVM mirroring the virtual display, 30 to 60 drawing changes and 1 to
 
 The JetKVM's own picture showed the same desktop, with black bars where the shapes differ.
 
+With **nothing attached** (HDMI cable unplugged), 60 drawing changes and 15 s of motion:
+
+| Virtual display | Frames per second | Drawing to our callback, p50 / p95 / worst |
+|---|---|---|
+| 1920x1080, 60 Hz | 60.0 | 10.9 / 18.7 / 20.0 ms |
+| 3840x2160 HiDPI, 60 Hz | 60.0 | 13.6 / 21.3 / 21.5 ms |
+| **2560x1440 HiDPI, 120 Hz** | 120.0 | 10.3 / 14.6 / 15.3 ms |
+
+- Unplugging the cable did not lock the unlocked session, and it stayed unlocked for the 8 minutes of the run.
+- With no display, macOS still lists one display of its own as a placeholder. It leaves the list while ours exists and
+  a new one appears when ours ends.
+
 | HiDPI sizes | Largest |
 |---|---|
 | Real (JetKVM) | 1024x640 points, drawn at 2048x1280 |
@@ -59,15 +71,15 @@ The JetKVM's own picture showed the same desktop, with black bars where the shap
 
 | Criterion | Result |
 |---|---|
-| No new frames while static for 60 s | one per display, with no changed pixels; met in practice, not to the letter |
-| Changed areas cover every changed pixel | **not met**: 12 of more than 10,000 compared frames had missed pixels, so we compare frames ourselves |
+| No new frames while static for 60 s | at most one per display, with 0 to 44 changed pixels; met in practice, not to the letter. With nothing attached we watched for 30 s |
+| Changed areas cover every changed pixel | **not met**: 14 of more than 14,000 compared frames had missed pixels, so we compare frames ourselves |
 | 60 fps under motion | met on every display without a limit; missed on every display with a limit of 60 |
 
 ## macOS's changed areas are neither complete nor exact
 
-- **Incomplete.** With mirroring on and the desktop visible, 12 frames had up to 1,990 changed pixels outside every
-  reported area. Where we logged the place, it was always the Dock, which is translucent. We did not measure how visible
-  the difference is. Without mirroring we saw none.
+- **Incomplete.** With the desktop visible, 14 frames had up to 1,990 changed pixels outside every reported area: 12
+  while mirroring, and 2 at 120 Hz with nothing attached. Most of the places we logged were in the Dock, which is
+  translucent. One of the last 2 reached well above it. We did not measure how visible the difference is.
 - **Too large.** When a 16x16 square changed, macOS usually reported our whole window. Occasionally it reported just the
   square. So the size depends on how an app draws.
 
@@ -87,7 +99,6 @@ make typing cheap to send.
 
 Needed before M1 relies on this:
 
-- A Mac with no display attached at all. This needs the JetKVM's HDMI cable unplugged once.
 - A virtual display on the login page, and the handover from there to the user's session.
 
 Later:

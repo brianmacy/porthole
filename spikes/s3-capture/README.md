@@ -7,7 +7,8 @@ On each display it measures a static screen, small changes, the delay from drawi
 whether the reported changed areas cover every changed pixel. It covers the screen with its own test window, saves
 numbers only, and runs only in the throwaway account.
 
-Some virtual displays are mirrored on the attached one, so its picture can be compared by eye.
+Some virtual displays are mirrored on the attached one, so its picture can be compared by eye. With nothing attached,
+set `physical: false` and remove the mirrored ones.
 
 The virtual displays use private CoreGraphics classes (`CGVirtualDisplay`). macOS may change them at any time.
 

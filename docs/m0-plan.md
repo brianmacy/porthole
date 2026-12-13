@@ -136,11 +136,11 @@ Login rules:
 
 macOS has no documented call to lock the screen, so S8 finds a dependable way to lock it and confirm the lock.
 
-**The attached display shows the same thing.** Whoever looks at the mini's monitor, here the JetKVM, sees exactly the
+**The attached display shows the same thing.** Whoever looks at a monitor or KVM on the Mac sees exactly the
 desktop the remote user is working on:
 - The host creates a virtual display, which also works with nothing attached. An attached monitor or KVM mirrors it, with
   black bars where the shapes differ. The host never blanks it.
-- The host moves the Mac's real pointer. The viewer also draws its own copy at once, so the JetKVM's pointer trails it
+- The host moves the Mac's real pointer. The viewer also draws its own copy at once, so an attached display's pointer trails it
   by the network delay.
 
 **Post-quantum encryption.** Everything we send (video, input, clipboard, files) runs over QUIC with TLS 1.3 inside
@@ -215,7 +215,7 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 
 ### S3. ScreenCaptureKit on a headless Mac
 - **Status:** measured 2026-12-13. The host uses a virtual display at 120 Hz, mirrored on whatever is attached, and compares
-  frames itself. Open: no display attached at all, and a virtual display on the login page. See
+  frames itself. It works with nothing attached. Open: a virtual display on the login page. See
   [ADR 0005](adr/0005-headless-display.md).
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
   against a pixel diff, frame rate, capture delay, and available HiDPI sizes.
@@ -237,10 +237,10 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Output:** the size and time limit where Finder hangs or gives up. That sets the automatic threshold.
 
 ### S6. Latency harness
-- **Issue:** filming both screens needs a monitor on a headless host.
+- **Issue:** a headless host has no screen to film.
 - **Build:** the viewer sends an input, a host test app flips a patch, and the viewer times the patch's arrival.
-  One clock, no camera, runs on every change. A 240 fps phone recording of the viewer calibrates it, and one
-  session with a monitor on the mini checks true glass-to-glass.
+  One clock, no camera, runs on every change. A 240 fps phone recording of the viewer calibrates it. The
+  mini needs no monitor: its picture comes from the virtual display, so only the viewer's screen counts.
 - **Pass:** median repeatable within 4 ms (one camera frame) across 5 runs.
 
 ### S7. Login-page capture and input (added, go/no-go)
@@ -276,7 +276,8 @@ Each spike ends with an ADR in `docs/adr/` holding the numbers, the decision and
 The mini is an M1 (Macmini9,1) with 16 GB. It has FileVault on and no Rust or Xcode tools, so we build elsewhere and
 copy the signed app over.
 
-A JetKVM on the tailnet is wired to its HDMI and USB, which gives us:
+**Since 2026-12-13 the HDMI cable is unplugged and stays that way** (owner's choice), because headless is the normal case.
+Only USB is still connected, so the JetKVM can type but shows no picture. With both cables, it gave us:
 - **An independent view.** In S7 and S8 we compare its picture of the login page with what our capture returns.
 - **A remote console.** Permission prompts, the login page and the FileVault unlock screen can be handled from
   anywhere, also when our own code is broken.
@@ -311,4 +312,4 @@ source, because I have not checked its license (kickoff section 9).
    an option, because on macOS its server needs the open-source `tailscaled`.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
-4. For S3: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.
+4. For S3: nothing more. The HDMI cable is unplugged and stays that way.
