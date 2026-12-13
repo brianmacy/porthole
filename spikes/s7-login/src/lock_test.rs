@@ -92,7 +92,11 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
             if number < config.rounds
                 && let Some(password) = &password
             {
+                let held = mac::lock_modifiers_held();
+                mac::release_lock_modifiers()?;
                 thread::sleep(Duration::from_millis(config.unlock_wait_ms));
+                let after = mac::lock_modifiers_held();
+                writeln!(log, "control, command held: {held:?}, released: {after:?}")?;
                 unlock(password, Duration::from_millis(config.unlock_timeout_ms))?;
             }
             Ok(round)

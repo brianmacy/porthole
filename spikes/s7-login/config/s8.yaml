@@ -12,6 +12,6 @@ marker_timeout_ms: 30000  # give up if the marker is not visible by then
 unlocked_wait_ms: 1000    # marker visible this long before locking
 lock_timeout_ms: 5000
 watch_ms: 1500            # keep checking frames this long after the lock is reported
-unlock_wait_ms: 3500      # then wait before typing; 1.4 s after the lock was too early, 5.2 s was not
+unlock_wait_ms: 3500      # then wait before typing the password
 unlock_timeout_ms: 10000
 marker_size: 0.5          # marker width and height as a share of the screen

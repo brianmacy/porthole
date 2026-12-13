@@ -125,13 +125,19 @@ pub fn request_permissions() -> Permissions {
 
 // ---------------------------------------------------------------- input
 
-pub fn press_key(code: u16) -> Result<(), String> {
-    for down in [true, false] {
-        let event = cg::CGEvent::new_keyboard_event(None, code, down)
-            .ok_or("could not create a keyboard event")?;
-        cg::CGEvent::post(cg::CGEventTapLocation::HIDEventTap, Some(&event));
-    }
+/// Always sets the modifiers: a new event otherwise inherits whatever macOS thinks is held.
+fn post_key(code: u16, down: bool, modifiers: cg::CGEventFlags) -> Result<(), String> {
+    let event = cg::CGEvent::new_keyboard_event(None, code, down)
+        .ok_or("could not create a keyboard event")?;
+    cg::CGEvent::set_flags(Some(&event), modifiers);
+    cg::CGEvent::post(cg::CGEventTapLocation::HIDEventTap, Some(&event));
     Ok(())
+}
+
+/// Presses and releases a key with no modifiers.
+pub fn press_key(code: u16) -> Result<(), String> {
+    post_key(code, true, cg::CGEventFlags::empty())?;
+    post_key(code, false, cg::CGEventFlags::empty())
 }
 
 pub fn type_keys(codes: &[u16]) -> Result<(), String> {
@@ -178,15 +184,28 @@ fn post_mouse(kind: cg::CGEventType, point: CGPoint) -> Result<(), String> {
 // ---------------------------------------------------------------- lock
 
 const KEY_Q: u16 = 12;
+const KEY_COMMAND: u16 = 55;
+const KEY_CONTROL: u16 = 59;
 
 /// Control-Command-Q, the standard Lock Screen shortcut.
 pub fn press_lock_shortcut() -> Result<(), String> {
-    for down in [true, false] {
-        let event = cg::CGEvent::new_keyboard_event(None, KEY_Q, down)
-            .ok_or("could not create a keyboard event")?;
-        let flags = cg::CGEventFlags::MaskControl | cg::CGEventFlags::MaskCommand;
-        cg::CGEvent::set_flags(Some(&event), flags);
-        cg::CGEvent::post(cg::CGEventTapLocation::HIDEventTap, Some(&event));
+    let modifiers = cg::CGEventFlags::MaskControl | cg::CGEventFlags::MaskCommand;
+    post_key(KEY_Q, true, modifiers)?;
+    post_key(KEY_Q, false, modifiers)
+}
+
+/// Whether macOS thinks Control and Command are held.
+pub fn lock_modifiers_held() -> (bool, bool) {
+    let held = cg::CGEventSource::flags_state(cg::CGEventSourceStateID::CombinedSessionState);
+    (
+        held.contains(cg::CGEventFlags::MaskControl),
+        held.contains(cg::CGEventFlags::MaskCommand),
+    )
+}
+
+pub fn release_lock_modifiers() -> Result<(), String> {
+    for code in [KEY_COMMAND, KEY_CONTROL] {
+        post_key(code, false, cg::CGEventFlags::empty())?;
     }
     Ok(())
 }
