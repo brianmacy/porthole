@@ -7,6 +7,8 @@ On each display it measures a static screen, small changes, the delay from drawi
 whether the reported changed areas cover every changed pixel. It covers the screen with its own test window, saves
 numbers only, and runs only in the throwaway account.
 
+Some virtual displays are mirrored on the attached one, so its picture can be compared by eye.
+
 The virtual displays use private CoreGraphics classes (`CGVirtualDisplay`). macOS may change them at any time.
 
 ## Run it on the test Mac
@@ -14,7 +16,7 @@ The virtual displays use private CoreGraphics classes (`CGVirtualDisplay`). macO
 1. Build and copy: `./package/build.sh && scp -r out/S3Capture minimac:`
 2. Log in as `s7test` on the test Mac's screen. From an admin account, over SSH: `cd ~/S3Capture && sudo ./install.sh`
 3. On the test Mac's screen, allow **S3Capture** under Screen & System Audio Recording.
-4. Start a run: `touch /Library/S3Capture/start`. It takes about 20 minutes. Results go to `/Library/S3Capture/out`.
+4. Start a run: `touch /Library/S3Capture/start`. It takes about 40 minutes. Results go to `/Library/S3Capture/out`.
 
 Later builds need no sudo: copy the app and `s3.yaml` over the ones in `/Library/S3Capture`.
 To remove everything: `sudo ./uninstall.sh`.

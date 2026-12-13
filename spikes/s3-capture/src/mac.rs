@@ -161,6 +161,38 @@ impl Virtual {
         }
     }
 
+    /// Makes `displays` show a copy of this one until this process ends.
+    pub fn mirror_on(&self, displays: &[u32]) -> Result<(), String> {
+        let check = |what: &str, error: cg::CGError| match error {
+            cg::CGError::Success => Ok(()),
+            error => Err(format!("{what}: {error:?}")),
+        };
+        let mut change: cg::CGDisplayConfigRef = std::ptr::null_mut();
+        // SAFETY: `change` is a valid place for the new configuration.
+        check("begin mirroring", unsafe {
+            cg::CGBeginDisplayConfiguration(&mut change)
+        })?;
+        for display in displays {
+            // SAFETY: `change` was begun above and not completed or cancelled yet.
+            let error = unsafe { cg::CGConfigureDisplayMirrorOfDisplay(change, *display, self.id) };
+            if let Err(e) = check("mirror a display", error) {
+                // SAFETY: as above. It is not used after this.
+                check(&e, unsafe { cg::CGCancelDisplayConfiguration(change) })?;
+                return Err(e);
+            }
+        }
+        // SAFETY: as above. Completing ends the use of `change`.
+        check("apply mirroring", unsafe {
+            cg::CGCompleteDisplayConfiguration(change, cg::CGConfigureOption::ForAppOnly)
+        })
+    }
+
+    pub fn is_mirrored_on(&self, displays: &[u32]) -> bool {
+        displays
+            .iter()
+            .all(|display| cg::CGDisplayMirrorsDisplay(*display) == self.id)
+    }
+
     /// Private CoreGraphics classes. Their method names and types were read from the Objective-C
     /// runtime of macOS itself.
     pub fn create(wanted: &VirtualDisplay) -> Result<Self, String> {
@@ -369,6 +401,8 @@ pub struct Seen {
     pub light: bool,
     pub change: Change,
     pub areas: usize,
+    /// Deliveries without a new picture since the previous one: idle, then any other status.
+    pub skipped: (u64, u64),
 }
 
 #[derive(Default)]
@@ -377,6 +411,7 @@ pub struct Delivered {
     pub idle: u64,
     pub other: u64,
     pub problem: Option<String>,
+    skipped: (u64, u64),
     /// The last frame's pixels, kept only while comparing.
     last: Vec<u8>,
 }
@@ -403,8 +438,14 @@ impl Shared {
                 Ok(seen) => delivered.frames.push(seen),
                 Err(problem) => delivered.problem = Some(problem),
             },
-            Some(SCFrameStatus::Idle) => delivered.idle += 1,
-            _ => delivered.other += 1,
+            Some(SCFrameStatus::Idle) => {
+                delivered.idle += 1;
+                delivered.skipped.0 += 1;
+            }
+            _ => {
+                delivered.other += 1;
+                delivered.skipped.1 += 1;
+            }
         }
     }
 
@@ -439,6 +480,7 @@ impl Shared {
             light,
             change,
             areas: areas.len(),
+            skipped: std::mem::take(&mut delivered.skipped),
         })
     }
 }

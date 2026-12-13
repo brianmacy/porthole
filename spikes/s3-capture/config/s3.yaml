@@ -11,3 +11,9 @@ virtual_displays:             # made by macOS itself through a private interface
   - { name: 1080p-120, width: 1920, height: 1080, hidpi: false, hertz: 120 }
   - { name: hidpi-1440p, width: 2560, height: 1440, hidpi: true, hertz: 60 }
   - { name: hidpi-4k, width: 3840, height: 2160, hidpi: true, hertz: 60 }
+  - { name: hidpi-1440p-120, width: 2560, height: 1440, hidpi: true, hertz: 120 }
+  # The attached monitor shows a copy of these.
+  - { name: mirrored-1080p, width: 1920, height: 1080, hidpi: false, hertz: 60, mirrored: true }
+  - { name: mirrored-hidpi-1440p, width: 2560, height: 1440, hidpi: true, hertz: 60, mirrored: true }
+  - { name: mirrored-hidpi-4k, width: 3840, height: 2160, hidpi: true, hertz: 60, mirrored: true }
+  - { name: mirrored-hidpi-1440p-120, width: 2560, height: 1440, hidpi: true, hertz: 120, mirrored: true }

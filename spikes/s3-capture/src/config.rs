@@ -25,6 +25,9 @@ pub struct VirtualDisplay {
     pub height: u32,
     pub hidpi: bool,
     pub hertz: f64,
+    /// The attached displays show a copy of this one.
+    #[serde(default)]
+    pub mirrored: bool,
 }
 
 impl VirtualDisplay {

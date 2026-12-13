@@ -91,6 +91,23 @@ not affected.
 if it dies. macOS does not let a daemon capture the screen properly, so launchd also runs a small helper agent in
 the login page session and in the user session. Nothing needs to be opened by hand.
 
+**What it is for.** Developers typing and moving around in apps, with the Mac at best on a remote Wi-Fi network. Delay
+matters more than picture quality or full-screen video, and it must stay usable over a WAN. So:
+- Small changes (a typed letter, a moved highlight, a menu) take the fastest path and never wait behind larger ones.
+- When the network is slow, sharpness and frame rate give way first; typing delay gives way last.
+- Old frames are dropped, not queued. A lost packet must not freeze the picture until the next full frame.
+
+Every spike and milestone from here on is also tested under these conditions (my proposal), which our own UDP layer
+simulates, so no system settings change:
+
+| Network | Speed | Round trip | Variation | Loss | Delay we may add to the network's own, p50 / p95 |
+|---|---|---|---|---|---|
+| Good Wi-Fi | 50 Mbit/s | 10 ms | 5 ms | 0.1% | 40 / 60 ms |
+| WAN | 20 Mbit/s | 60 ms | 10 ms | 0.5% | 45 / 80 ms |
+| Poor WAN | 5 Mbit/s | 120 ms | 30 ms | 2% | 60 / 150 ms |
+
+"Delay we add" runs from a key press at the viewer to the changed pixels on its screen, minus one network round trip.
+
 **Getting in takes three steps:**
 
 1. **Tailscale.** The host is reachable only over your tailnet.
@@ -121,12 +138,10 @@ macOS has no documented call to lock the screen, so S8 finds a dependable way to
 
 **The attached display shows the same thing.** Whoever looks at the mini's monitor, here the JetKVM, sees exactly the
 desktop the remote user is working on:
-- The host captures the display the JetKVM shows. It never moves the session to another display and never blanks it.
-- Changing the resolution for a viewer changes it on the JetKVM too. This replaces the kickoff's idea of a virtual
-  display sized to the viewer's window.
+- The host creates a virtual display, which also works with nothing attached. An attached monitor or KVM mirrors it, with
+  black bars where the shapes differ. The host never blanks it.
 - The host moves the Mac's real pointer. The viewer also draws its own copy at once, so the JetKVM's pointer trails it
   by the network delay.
-- With several displays attached, the host mirrors them or captures the one the owner picks in the settings (M1).
 
 **Post-quantum encryption.** Everything we send (video, input, clipboard, files) runs over QUIC with TLS 1.3 inside
 the Tailscale tunnel:
@@ -199,8 +214,9 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
   arriving through the Tailscale app.
 
 ### S3. ScreenCaptureKit on a headless Mac
-- **Status:** done 2026-12-13. The host captures the attached display, without a frame-rate limit. Open: what happens with
-  no display attached. See [ADR 0005](adr/0005-headless-display.md).
+- **Status:** measured 2026-12-13. The host uses a virtual display at 120 Hz, mirrored on whatever is attached, and compares
+  frames itself. Open: no display attached at all, and a virtual display on the login page. See
+  [ADR 0005](adr/0005-headless-display.md).
 - **Measure:** dummy plug versus virtual display: frames delivered on a static screen for 60 s, dirty-rect accuracy
   against a pixel diff, frame rate, capture delay, and available HiDPI sizes.
 - **Pass:** no new frames while static; dirty rects cover every changed pixel; 60 fps under motion.
@@ -209,6 +225,9 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 ### S4. HEVC encode latency
 - **Measure:** encode time at 1080p, 1440p and 4K at 60 fps, with and without low-latency rate control; frame-size
   overshoot; whether LTR refresh works for HEVC; H.264 for comparison.
+- **Also measure (added):** what developers do most: typing, a blinking cursor, scrolling code, opening a menu, dragging a
+  window. Time and bytes per change with HEVC against sending only the changed area without loss. This decides whether
+  the lossless path moves from M2 to M1.
 - **Pass:** p95 at or under 8 ms at 1440p and 16 ms at 4K; no frame over 2x its budget after the first.
 
 ### S5. Finder paste of promised files
@@ -279,7 +298,7 @@ source, because I have not checked its license (kickoff section 9).
 | License exceptions (1.1) | Accept both | S1 |
 | Classical signatures until ML-DSA support matures (2) | Not needed: S9 found ML-DSA ready | closed |
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
-| Headless display | The attached display, decided by the owner ([ADR 0005](adr/0005-headless-display.md)) | closed |
+| Headless display | Virtual, mirrored on attached displays, decided by the owner ([ADR 0005](adr/0005-headless-display.md)) | closed |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |
 | Viewer UI | SwiftUI shell over a Rust core: menus, keyboard capture and Metal views are easier natively. Cost: an FFI layer. | M1 |
 | Lossless tile codec | Options with measurements | M2 |
@@ -292,4 +311,4 @@ source, because I have not checked its license (kickoff section 9).
    an option, because on macOS its server needs the open-source `tailscaled`.
 3. For S7: time at the mini to approve Screen Recording, and the entitlement request sent from your Apple Developer
    account. I can draft the text.
-4. At some point: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.
+4. For S3: unplug the JetKVM's HDMI cable from the mini once, to test with no display attached.

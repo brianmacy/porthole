@@ -9,6 +9,17 @@ pub struct Area {
     pub bottom: usize,
 }
 
+impl Area {
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
 /// Compares what really changed between two frames with the areas that were reported.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Change {
@@ -17,6 +28,8 @@ pub struct Change {
     pub missed: u64,
     /// Pixels inside the reported areas.
     pub reported: u64,
+    /// The smallest area that holds every missed pixel.
+    pub missed_in: Option<Area>,
 }
 
 /// Compares one row of pixels and adds it to `change`. `before` is updated to `now`.
@@ -44,6 +57,13 @@ pub fn compare_row(y: usize, before: &mut [u8], now: &[u8], areas: &[Area], chan
                 .any(|(left, right)| (*left..*right).contains(&x))
             {
                 change.missed += 1;
+                let pixel = Area {
+                    left: x,
+                    top: y,
+                    right: x + 1,
+                    bottom: y + 1,
+                };
+                change.missed_in = Some(change.missed_in.map_or(pixel, |area| area.union(pixel)));
             }
         }
     }
@@ -107,15 +127,27 @@ mod tests {
 
     #[test]
     fn finds_changes_outside_the_reported_areas() {
-        let change = |changed, missed, reported| Change {
+        let change = |changed, missed, reported, missed_in| Change {
             changed,
             missed,
             reported,
+            missed_in,
         };
-        assert_eq!(compare(0, &[], &[AREA]), change(0, 0, 2));
-        assert_eq!(compare(0, &[1, 2], &[AREA]), change(2, 0, 2));
-        assert_eq!(compare(0, &[0, 2, 3], &[AREA]), change(3, 2, 2));
-        assert_eq!(compare(1, &[1], &[AREA]), change(1, 1, 0));
+        let at = |left, right, top| {
+            Some(Area {
+                left,
+                top,
+                right,
+                bottom: top + 1,
+            })
+        };
+        assert_eq!(compare(0, &[], &[AREA]), change(0, 0, 2, None));
+        assert_eq!(compare(0, &[1, 2], &[AREA]), change(2, 0, 2, None));
+        assert_eq!(
+            compare(0, &[0, 2, 3], &[AREA]),
+            change(3, 2, 2, at(0, 4, 0))
+        );
+        assert_eq!(compare(1, &[1], &[AREA]), change(1, 1, 0, at(1, 2, 1)));
     }
 
     #[test]

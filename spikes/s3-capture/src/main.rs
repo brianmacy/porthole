@@ -16,7 +16,7 @@ use std::{
 };
 
 use analysis::{delays, percentile, summary};
-use config::Config;
+use config::{Config, VirtualDisplay};
 use mac::{Capture, Seen, TestWindow, Virtual};
 use s7_login::mac::{Screen, screen_state};
 
@@ -78,9 +78,7 @@ fn run(config: &Config, log: &mut Log) -> Result<(), Box<dyn Error>> {
             Ok(made) => {
                 mac::wait(SETTLE)?;
                 log.line(format!("displays now: {:?}", mac::displays()?))?;
-                made.select_mode(wanted)?;
-                mac::wait(SETTLE)?;
-                if let Err(e) = measure(&wanted.name, made.id, config, log) {
+                if let Err(e) = measure_virtual(&made, wanted, &physical, config, log) {
                     log.line(format!("{}: {e}", wanted.name))?;
                 }
             }
@@ -89,6 +87,31 @@ fn run(config: &Config, log: &mut Log) -> Result<(), Box<dyn Error>> {
         mac::wait(SETTLE)?;
     }
     log.line(format!("displays at the end: {:?}", mac::displays()?))?;
+    Ok(())
+}
+
+fn measure_virtual(
+    made: &Virtual,
+    wanted: &VirtualDisplay,
+    physical: &[u32],
+    config: &Config,
+    log: &mut Log,
+) -> Result<(), Box<dyn Error>> {
+    made.select_mode(wanted)?;
+    if wanted.mirrored {
+        made.mirror_on(physical)?;
+    }
+    mac::wait(SETTLE)?;
+    let mirrored = made.is_mirrored_on(physical);
+    log.line(format!(
+        "{}: mirrored {mirrored}, displays {:?}",
+        wanted.name,
+        mac::displays()?
+    ))?;
+    measure(&wanted.name, made.id, config, log)?;
+    if made.is_mirrored_on(physical) != mirrored {
+        return Err("mirroring changed during the run".into());
+    }
     Ok(())
 }
 
@@ -198,6 +221,21 @@ fn sum(frames: &[Seen], value: fn(&Seen) -> u64) -> u64 {
 }
 
 fn log_areas(name: &str, frames: &[Seen], log: &mut Log) -> std::io::Result<()> {
+    for (i, frame) in frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.change.missed > 0)
+    {
+        let gap = |other: Option<&Seen>| other.map(|o| (o.displayed - frame.displayed) * 1000.0);
+        log.line(format!(
+            "missed, frame {i}: {:?}, {} areas, skipped {:?}, previous and next shown {:.1?} and {:.1?} ms away",
+            frame.change,
+            frame.areas,
+            frame.skipped,
+            i.checked_sub(1).and_then(|p| gap(frames.get(p))),
+            gap(frames.get(i + 1)),
+        ))?;
+    }
     let typical = |value: fn(&Seen) -> u64| {
         let mut values: Vec<f64> = frames.iter().map(|f| value(f) as f64).collect();
         percentile(&mut values, 50)
