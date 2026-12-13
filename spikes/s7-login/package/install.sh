@@ -7,10 +7,7 @@ source common.sh
 [[ ! -e $ROOT && ! -e $PLIST ]] || { echo "already installed; run uninstall.sh first" >&2; exit 1; }
 id "$TEST_USER" &>/dev/null || { echo "create the throwaway account $TEST_USER first" >&2; exit 1; }
 
-read -rsp "Password of the throwaway account $TEST_USER (not yours): " PASSWORD && echo
-read -rsp "Again: " AGAIN && echo
-[[ $PASSWORD == "$AGAIN" ]] || { echo "they differ; nothing installed" >&2; exit 1; }
-[[ $PASSWORD =~ ^[a-z0-9]+$ ]] || { echo "use only a-z and 0-9; nothing installed" >&2; exit 1; }
+ask_password
 
 mkdir -p "$ROOT/out"
 ditto "$APP_NAME.app" "$ROOT/$APP_NAME.app"
@@ -19,9 +16,7 @@ chown -R root:wheel "$ROOT"
 # The login page agent and the user's agent run as different users; both write here.
 chown root:staff "$ROOT/out"
 chmod 1770 "$ROOT/out"
-# Only root and the throwaway account can read it, so the lock test cannot run in any other account.
-install -o "$TEST_USER" -m 400 /dev/null "$PASSWORD_FILE"
-printf '%s\n' "$PASSWORD" >"$PASSWORD_FILE"
+save_password
 install -o root -g wheel -m 644 agent.plist "$PLIST"
 install -o root -g wheel -m 644 lock-agent.plist "$LOCK_PLIST"
 

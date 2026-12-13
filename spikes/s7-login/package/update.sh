@@ -1,5 +1,6 @@
 #!/bin/bash
-# Replace the installed app and settings, keep the saved password, and start the lock test again.
+# Replace the installed app and settings, and start the lock test again. Asks for the throwaway
+# account's password only if the saved one is wrong.
 # Run with sudo while the throwaway account is logged in and unlocked.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -7,6 +8,14 @@ source common.sh
 [[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 [[ -f $PASSWORD_FILE ]] || { echo "not installed; run install.sh first" >&2; exit 1; }
 [[ $(stat -f %Su /dev/console) == "$TEST_USER" ]] || { echo "log in as $TEST_USER first" >&2; exit 1; }
+
+if password_works "$(<"$PASSWORD_FILE")"; then
+    echo "The saved password is correct."
+else
+    echo "The saved password is wrong."
+    ask_password
+    save_password
+fi
 
 rm -rf "${ROOT:?}/$APP_NAME.app"
 ditto "$APP_NAME.app" "$ROOT/$APP_NAME.app"

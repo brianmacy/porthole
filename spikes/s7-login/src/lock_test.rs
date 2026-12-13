@@ -38,6 +38,7 @@ pub struct Config {
     unlocked_wait_ms: u64,
     lock_timeout_ms: u64,
     watch_ms: u64,
+    unlock_wait_ms: u64,
     unlock_timeout_ms: u64,
     marker_size: f64,
 }
@@ -91,6 +92,7 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
             if number < config.rounds
                 && let Some(password) = &password
             {
+                thread::sleep(Duration::from_millis(config.unlock_wait_ms));
                 unlock(password, Duration::from_millis(config.unlock_timeout_ms))?;
             }
             Ok(round)

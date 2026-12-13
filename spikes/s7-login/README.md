@@ -17,9 +17,10 @@ Steps 2 to 5 need someone at the test Mac's screen; a hardware KVM is fine.
    Accessibility. macOS may also ask to "bypass the system private window picker", in each account and on the login
    page. Click Allow; the prompt takes typed keys, so repeat that run.
 3. Log in to `s7test` once by hand first, to get past Apple's setup screens.
-4. **S8 lock test:** log in as `s7test`. It locks and unlocks by itself 100 times, about 10 minutes, and ends locked.
+4. **S8 lock test:** log in as `s7test`. It locks and unlocks by itself 100 times, about 17 minutes, and ends locked.
 5. **S7 login test:** unlock, then log out of `s7test`. It logs back in by itself, once.
    To repeat steps 4 and 5 with a new build, log in as `s7test` and run `sudo ./update.sh`.
+   It checks the saved password with macOS first.
 6. Collect and remove: `sudo ./uninstall.sh` moves the results to your Desktop and deletes the saved password.
 
 Copy with `scp`, not through a browser or AirDrop. The app is not notarized, so macOS may block a copy it treats as a
