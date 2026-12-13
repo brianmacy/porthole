@@ -8,7 +8,8 @@ once_file: /Library/S7Login/out/lock-test-started   # skip the test if this exis
 finished_file: /Library/S7Login/out/lock-test-finished   # created if every round worked; allows the S7 login test
 fps: 60
 capture_width: 640
-unlocked_wait_ms: 2000    # marker on screen this long before locking
+marker_timeout_ms: 30000  # give up if the marker is not visible by then
+unlocked_wait_ms: 1000    # marker visible this long before locking
 lock_timeout_ms: 5000
 watch_ms: 1500            # keep checking frames this long after the lock is reported
 unlock_timeout_ms: 10000

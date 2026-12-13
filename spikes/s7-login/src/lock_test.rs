@@ -34,6 +34,7 @@ pub struct Config {
     finished_file: Option<PathBuf>,
     fps: i32,
     capture_width: usize,
+    marker_timeout_ms: u64,
     unlocked_wait_ms: u64,
     lock_timeout_ms: u64,
     watch_ms: u64,
@@ -117,15 +118,22 @@ pub fn run(path: &Path) -> Result<(), Box<dyn Error>> {
 fn round(config: &Config) -> Result<Round, Box<dyn Error>> {
     let marker = Marker::show(config.marker_size)?;
     let display = Capture::start(config.capture_width, config.fps, Scope::Display)?;
-    marker.keep_visible(Duration::from_millis(config.unlocked_wait_ms));
-    if display
+    // Just after a login or unlock, macOS is still fading in the desktop.
+    let shown = Instant::now();
+    while display
         .delivered()
         .sightings
         .last()
         .is_none_or(|s| s.1 < VISIBLE)
     {
-        return Err("the marker never appeared in the display capture".into());
+        if shown.elapsed() > Duration::from_millis(config.marker_timeout_ms) {
+            let seen = display.delivered();
+            let (frames, stopped) = (seen.sightings.len(), &seen.stopped);
+            return Err(format!("marker not visible; frames={frames} stopped={stopped:?}").into());
+        }
+        marker.keep_visible(Duration::from_millis(50));
     }
+    marker.keep_visible(Duration::from_millis(config.unlocked_wait_ms));
 
     let requested = Instant::now();
     mac::press_lock_shortcut()?;
