@@ -1,0 +1,357 @@
+//! The compressed form of a change.
+//!
+//! It is compressed with zstd and holds, uncompressed:
+//! - how far the moved tiles come from, in rows (4 bytes, signed, little-endian)
+//! - one bit per tile: moved
+//! - one bit per tile: replaced
+//! - the pixels of each replaced tile, row by row
+//!
+//! The viewer moves first, then replaces.
+
+use std::{fmt, io};
+
+use proto::Size;
+use zstd::bulk::{Compressor, Decompressor};
+
+use crate::picture::{Frame, Grid, Picture, Rect};
+
+/// The fastest of zstd's normal levels.
+const LEVEL: i32 = 1;
+const DISTANCE: usize = 4;
+
+/// Why a change could not be made or applied.
+#[derive(Debug)]
+pub enum Error {
+    /// zstd failed, at the viewer usually because the data is damaged or too long.
+    Compression(io::Error),
+    /// The change does not fit the picture.
+    Malformed,
+    /// The frame has another size than the session.
+    WrongSize,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compression(e) => write!(f, "compression: {e}"),
+            Self::Malformed => f.write_str("malformed change"),
+            Self::WrongSize => f.write_str("the frame has the wrong size"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Compression(error)
+    }
+}
+
+/// A change that is ready to send.
+#[derive(Debug)]
+pub struct Sent {
+    /// For [`Receiver::apply`].
+    pub body: Vec<u8>,
+    /// Tiles that only moved.
+    pub moved: usize,
+    /// Tiles with new pixels.
+    pub replaced: usize,
+}
+
+/// The host's side.
+pub struct Sender {
+    grid: Grid,
+    /// What the viewer has after applying everything sent.
+    viewer: Picture,
+    compressor: Compressor<'static>,
+}
+
+impl Sender {
+    /// The viewer starts with an empty [`Receiver`] of the same size.
+    pub fn new(size: Size) -> Result<Self, Error> {
+        Ok(Self {
+            grid: Grid::new(size.width(), size.height()),
+            viewer: Picture::new(size.width(), size.height()),
+            compressor: Compressor::new(LEVEL)?,
+        })
+    }
+
+    /// What the viewer needs to show `now`, or `None` if it already does.
+    pub fn update(&mut self, now: &Frame<'_>) -> Result<Option<Sent>, Error> {
+        let before = self.viewer.frame();
+        if now.size() != before.size() {
+            return Err(Error::WrongSize);
+        }
+        let changed = self.grid.changed(now, &before);
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let distance = self.grid.scrolled(now, &before, &changed).unwrap_or(0);
+        let (moved, replaced): (Vec<usize>, Vec<usize>) = changed
+            .iter()
+            .partition(|tile| distance != 0 && self.grid.moved(now, &before, **tile, distance));
+
+        // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
+        let mut body = (distance as i32).to_le_bytes().to_vec();
+        for tiles in [&moved, &replaced] {
+            let mut bits = vec![0_u8; self.grid.tiles().div_ceil(8)];
+            for tile in tiles {
+                bits[tile / 8] |= 1 << (tile % 8);
+            }
+            body.extend(bits);
+        }
+        for tile in &replaced {
+            let area = self.grid.area(*tile);
+            for y in area.y..area.y + area.height {
+                body.extend_from_slice(now.row(area.x, y, area.width));
+            }
+        }
+        let body = self.compressor.compress(&body)?;
+        for tile in &changed {
+            self.viewer.take_tile(now, &self.grid.area(*tile));
+        }
+        Ok(Some(Sent {
+            body,
+            moved: moved.len(),
+            replaced: replaced.len(),
+        }))
+    }
+}
+
+/// The viewer's side.
+pub struct Receiver {
+    grid: Grid,
+    picture: Picture,
+    decompressor: Decompressor<'static>,
+}
+
+impl Receiver {
+    /// Starts with an all-zero picture.
+    pub fn new(size: Size) -> Result<Self, Error> {
+        Ok(Self {
+            grid: Grid::new(size.width(), size.height()),
+            picture: Picture::new(size.width(), size.height()),
+            decompressor: Decompressor::new()?,
+        })
+    }
+
+    /// What to show.
+    pub fn picture(&self) -> &Picture {
+        &self.picture
+    }
+
+    /// Applies a change completely or, if it is malformed, not at all. Returns the areas to redraw.
+    pub fn apply(&mut self, body: &[u8]) -> Result<Vec<Rect>, Error> {
+        let bits = self.grid.tiles().div_ceil(8);
+        let all_pixels = self.picture.frame().size();
+        let longest = DISTANCE + 2 * bits + all_pixels.0 * all_pixels.1 * 4;
+        let body = self.decompressor.decompress(body, longest)?;
+        let (distance, rest) = body.split_first_chunk().ok_or(Error::Malformed)?;
+        let distance = i32::from_le_bytes(*distance) as isize;
+        let (moved, rest) = rest.split_at_checked(bits).ok_or(Error::Malformed)?;
+        let (replaced, mut pixels) = rest.split_at_checked(bits).ok_or(Error::Malformed)?;
+        let mut moved = self.tiles(moved)?;
+        let replaced = self.tiles(replaced)?;
+
+        // Check everything before touching the picture.
+        let sources_fit = moved
+            .iter()
+            .all(|tile| self.grid.source(&self.grid.area(*tile), distance).is_some());
+        let areas = replaced.iter().map(|tile| self.grid.area(*tile));
+        let expected: usize = areas.map(|area| area.width * area.height * 4).sum();
+        if !sources_fit || pixels.len() != expected {
+            return Err(Error::Malformed);
+        }
+
+        // Never overwrite a row that is still to be moved.
+        if distance < 0 {
+            moved.reverse();
+        }
+        for tile in &moved {
+            let area = self.grid.area(*tile);
+            let from = self.grid.source(&area, distance).ok_or(Error::Malformed)?;
+            let mut lines: Vec<usize> = (0..area.height).collect();
+            if distance < 0 {
+                lines.reverse();
+            }
+            for line in lines {
+                self.picture
+                    .copy_row(area.x, from + line, area.y + line, area.width);
+            }
+        }
+        for tile in &replaced {
+            let area = self.grid.area(*tile);
+            for y in area.y..area.y + area.height {
+                let row = self.picture.row_mut(area.x, y, area.width);
+                let (new, rest) = pixels.split_at(row.len());
+                row.copy_from_slice(new);
+                pixels = rest;
+            }
+        }
+        let mut changed = moved;
+        changed.extend(replaced);
+        changed.sort_unstable();
+        Ok(self.grid.join(changed.into_iter()))
+    }
+
+    fn tiles(&self, bits: &[u8]) -> Result<Vec<usize>, Error> {
+        let tiles: Vec<usize> = (0..bits.len() * 8)
+            .filter(|tile| bits[tile / 8] & (1 << (tile % 8)) != 0)
+            .collect();
+        match tiles.last() {
+            Some(last) if *last >= self.grid.tiles() => Err(Error::Malformed),
+            _ => Ok(tiles),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Not a multiple of the tile size, so the edges are cut off.
+    const WIDTH: usize = 700;
+    const HEIGHT: usize = 490;
+
+    fn size() -> Size {
+        Size::new(WIDTH as u16, HEIGHT as u16).unwrap()
+    }
+
+    /// Something like text: rows that differ from each other, with the same background.
+    fn text(scrolled: usize) -> Vec<u8> {
+        let mut bytes = vec![30; WIDTH * HEIGHT * 4];
+        for (y, row) in bytes.chunks_mut(WIDTH * 4).enumerate() {
+            let line = y + scrolled;
+            if line % 20 > 14 {
+                continue;
+            }
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                // Mixed well, so that no two lines look the same.
+                let dot =
+                    ((line * 1_000_003) ^ (x / 3 * 7919)).wrapping_mul(0x9e37_79b9) >> 16 & 15;
+                if dot < 4 {
+                    *pixel = [200, dot as u8 * 50, 90, 255];
+                }
+            }
+        }
+        bytes
+    }
+
+    fn fill(bytes: &mut [u8], area: Rect, color: u8) {
+        for y in area.y..area.y + area.height {
+            let start = (y * WIDTH + area.x) * 4;
+            bytes[start..start + area.width * 4].fill(color);
+        }
+    }
+
+    struct Pair {
+        sender: Sender,
+        receiver: Receiver,
+    }
+
+    impl Pair {
+        fn new() -> Self {
+            Self {
+                sender: Sender::new(size()).unwrap(),
+                receiver: Receiver::new(size()).unwrap(),
+            }
+        }
+
+        /// Sends a frame, checks that the viewer shows exactly that, and returns what was sent.
+        #[track_caller]
+        fn show(&mut self, bytes: &[u8]) -> Option<(Sent, Vec<Rect>)> {
+            let frame = Frame::new(bytes, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+            let sent = self.sender.update(&frame).unwrap()?;
+            let areas = self.receiver.apply(&sent.body).unwrap();
+            let shown = self.receiver.picture().frame();
+            for y in 0..HEIGHT {
+                assert!(shown.row(0, y, WIDTH) == frame.row(0, y, WIDTH), "row {y}");
+            }
+            Some((sent, areas))
+        }
+    }
+
+    #[test]
+    fn the_viewer_always_shows_the_exact_picture() {
+        let mut pair = Pair::new();
+        assert!(pair.show(&text(0)).is_some());
+        assert!(pair.show(&text(0)).is_none());
+
+        let mut typed = text(0);
+        let letter = Rect {
+            x: 100,
+            y: 100,
+            width: 9,
+            height: 14,
+        };
+        fill(&mut typed, letter, 99);
+        let (sent, areas) = pair.show(&typed).unwrap();
+        assert_eq!((sent.moved, sent.replaced), (0, 1));
+        assert_eq!(areas.len(), 1);
+        assert!(sent.body.len() < 2000, "{} bytes", sent.body.len());
+    }
+
+    #[test]
+    fn scrolling_moves_pixels_in_both_directions() {
+        let mut pair = Pair::new();
+        pair.show(&text(200));
+        for scrolled in [224, 201, 230, 130, 131, 160] {
+            let mut frame = text(scrolled);
+            // A toolbar stays where it is.
+            let toolbar = Rect {
+                x: 0,
+                y: 0,
+                width: WIDTH,
+                height: 40,
+            };
+            fill(&mut frame, toolbar, 77);
+            let (sent, _) = pair.show(&frame).unwrap();
+            if scrolled != 224 {
+                assert!(sent.moved > sent.replaced, "{scrolled}: {sent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_changes_do_not_touch_the_picture() {
+        let mut pair = Pair::new();
+        pair.show(&text(0));
+        let before = pair.receiver.picture().clone();
+        let bits = size().width().div_ceil(32) * size().height().div_ceil(32) / 8;
+        let change = |distance: i32, moved: u8, replaced: u8, pixels: usize| {
+            let mut body = distance.to_le_bytes().to_vec();
+            for first in [moved, replaced] {
+                let at = body.len();
+                body.resize(at + bits.max(1), 0);
+                body[at] = first;
+            }
+            body.resize(body.len() + pixels, 0);
+            zstd::bulk::compress(&body, LEVEL).unwrap()
+        };
+        let tiles = pair.receiver.grid.tiles();
+        assert_eq!(tiles.div_ceil(8), bits, "the test builds the same layout");
+        for body in [
+            vec![],
+            vec![1, 2, 3],
+            change(0, 0, 1, 0),
+            change(0, 0, 0, 1),
+            change(-1, 1, 0, 0),
+            change(i32::MAX, 1, 0, 0),
+            change(i32::MIN, 1, 0, 0),
+            change(0, 0, 0, WIDTH * HEIGHT * 8),
+        ] {
+            assert!(pair.receiver.apply(&body).is_err());
+            assert_eq!(*pair.receiver.picture(), before);
+        }
+        assert!(pair.receiver.apply(&change(1, 1, 0, 0)).is_ok());
+    }
+
+    #[test]
+    fn a_frame_of_another_size_is_refused() {
+        let bytes = vec![0; 640 * 400 * 4];
+        let frame = Frame::new(&bytes, 640 * 4, 640, 400).unwrap();
+        let result = Sender::new(size()).unwrap().update(&frame);
+        assert!(matches!(result, Err(Error::WrongSize)));
+    }
+}

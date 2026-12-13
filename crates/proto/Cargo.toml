@@ -1,0 +1,10 @@
+[package]
+name = "proto"
+description = "Messages between viewer, daemon and agent"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

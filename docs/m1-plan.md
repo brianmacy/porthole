@@ -38,14 +38,14 @@ Keys and mouse have their own stream and never wait behind pixels.
 ## Code
 
 The product starts here, in `crates/` as laid out in the [M0 plan](m0-plan.md#3-workspace-layout): `proto`, `engine`, `mux`,
-`tailnet`, `mac-sys`, `host` and `viewer-core`. Spike code is not copied as is; its findings and tests are. Parsers get
+`tailnet`, `mac-sys`, `host` and `viewer`. Spike code is not copied as is; its findings and tests are. Parsers get
 size limits and fuzzing from the first commit.
 
 ## Decisions
 
 | Decision | Recommendation | Why |
 |---|---|---|
-| Viewer window | Plain macOS window in Rust now; decide on SwiftUI when we add settings and menus | No extra layer between Swift and Rust while we tune delay. The engine is the same either way |
+| Viewer | Pure Rust, no Swift. Decided by the owner | Swift adds a layer and little benefit. I will say so if that changes |
 | Compression of exact pixels | zstd level 1 | Same speed as lz4, half the size. zstd is offered under BSD or GPLv2; we use it under BSD |
 | Project name | `rdd` as a working name | Only the private repository needs a real one |
 

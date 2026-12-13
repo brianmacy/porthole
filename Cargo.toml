@@ -1,0 +1,39 @@
+# The product. Spikes live in their own throwaway workspace.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["forks", "fuzz", "spikes"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[workspace.dependencies]
+engine = { version = "0.1.0", path = "crates/engine" }
+mac-sys = { version = "0.1.0", path = "crates/mac-sys" }
+mux = { version = "0.1.0", path = "crates/mux" }
+proto = { version = "0.1.0", path = "crates/proto" }
+tailnet = { version = "0.1.0", path = "crates/tailnet" }
+
+anyhow = "1.0.100"
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = "3.0.0"
+# Our fork, see docs/adr/0003. Made from patches/tailscale-rs.
+tailscale = { version = "0.7.1", path = "forks/tailscale-rs" }
+tokio = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zstd = { version = "0.14.5", default-features = false }

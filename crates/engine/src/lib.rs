@@ -1,0 +1,12 @@
+//! Finds what changed on the screen, and applies the change at the viewer. See ADR 0006.
+//!
+//! The host keeps a copy of the picture that the viewer has once it has applied everything sent. Each new frame is compared
+//! with that copy, so frames can be skipped at any time without losing a change.
+
+mod flow;
+mod picture;
+mod update;
+
+pub use flow::Flow;
+pub use picture::{Frame, Picture, Rect};
+pub use update::{Error, Receiver, Sender, Sent};

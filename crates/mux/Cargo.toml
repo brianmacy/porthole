@@ -1,0 +1,24 @@
+[package]
+name = "mux"
+description = "The encrypted connection between viewer and host, and how messages travel on it"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+proto.workspace = true
+quinn.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

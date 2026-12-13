@@ -3,3 +3,6 @@ target/
 /spikes/*/out/
 .DS_Store
 /forks/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/

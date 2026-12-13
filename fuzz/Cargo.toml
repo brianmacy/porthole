@@ -1,0 +1,31 @@
+[package]
+name = "fuzz"
+edition = "2024"
+version = "0.0.0"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+engine = { path = "../crates/engine" }
+libfuzzer-sys = "0.4"
+proto = { path = "../crates/proto" }
+zstd = { version = "0.14.5", default-features = false }
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update"
+path = "fuzz_targets/update.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

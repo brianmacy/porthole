@@ -1,0 +1,18 @@
+[package]
+name = "tailnet"
+description = "Our own Tailscale node, which hears only users on the allowlist"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+quinn.workspace = true
+serde.workspace = true
+tailscale.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

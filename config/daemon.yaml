@@ -1,0 +1,18 @@
+# Settings of rdd, the service on the host. Paths are relative to where it starts.
+tailnet:
+  auth_key_file: auth-key           # only for joining the first time; delete it afterwards
+  state_file: state/node.json       # the node's own keys
+  allowed_users: [alice@example.com]  # Tailscale login names; everyone else is ignored
+  hostname: remote-desktop
+  tags: ["tag:remote-desktop"]
+  port: 4500
+  udp_buffer_bytes: 1048576         # tailscale-rs's default of 4 KiB drops most of what viewers send quickly
+  udp_buffer_datagrams: 1024
+  socket_queue: 64
+keys: keys                          # made with `rdd keys keys`; add the viewer's viewer.pem
+transport:
+  mtu: 1252                         # fits Tailscale's 1280-byte packets
+  idle_timeout_ms: 10000
+agent:
+  socket: run/agent.sock
+  uid: 501                          # the user whose screen is shown (`id -u`)

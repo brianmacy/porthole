@@ -167,8 +167,7 @@ crates/
   tailnet/      tailscale-rs node, peer identity, node supervision    host only
   mac-sys/      all hand-written unsafe, one module per framework
   host/         binaries: rdd (daemon), rd-agent (LoginWindow + Aqua)
-  viewer-core/  decode, present, input, clipboard
-  viewer-ffi/   UniFFI layer (only if the SwiftUI shell is chosen)
+  viewer/       decode, present, input, clipboard
 xtask/          packaging, signing, notarization
 fuzz/           cargo-fuzz targets for proto
 spikes/         separate throwaway workspace, one crate per spike
@@ -180,8 +179,7 @@ Changes from the kickoff list:
 - **`core` becomes `engine`**, because `core` collides with Rust's built-in crate.
 - **`net` splits into `mux` and `tailnet`**, so the viewer never compiles tailscale-rs and the mux can be tested
   over plain sockets.
-- **`viewer` splits into core and FFI**, because UniFFI generates `unsafe` code. Every crate except `mac-sys` and
-  `viewer-ffi` forbids `unsafe`.
+- **The viewer is pure Rust**, so there is no FFI crate. Every crate except `mac-sys` forbids `unsafe`.
 - **`spikes/` is separate**, so throwaway code never enters the product tree.
 
 ## 4. Spikes
@@ -304,7 +302,7 @@ source, because I have not checked its license (kickoff section 9).
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
 | Headless display | Virtual, mirrored on attached displays, decided by the owner ([ADR 0005](adr/0005-headless-display.md)) | closed |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |
-| Viewer UI | A plain macOS window in Rust first, SwiftUI when settings and menus come ([M1 plan](m1-plan.md)) | M1 |
+| Viewer UI | Pure Rust, decided by the owner: Swift adds a layer and little benefit | closed |
 | Lossless tile codec | zstd level 1 ([ADR 0006](adr/0006-what-to-send.md)) | M1, see the [M1 plan](m1-plan.md) |
 
 ## 6. What I need from you
