@@ -9,6 +9,7 @@
 ## Decision
 
 1. The host captures the display that is attached: a monitor, a dummy plug or a KVM. It does not create virtual displays.
+   The JetKVM must show exactly what the remote user sees and does (owner's requirement).
 2. Capture runs without a frame-rate limit (`minimumFrameInterval` 0).
 3. Reported changed areas are trusted to be complete, but not to be small.
 
@@ -18,8 +19,9 @@
 **The price:**
 
 - Something must stay plugged in. On the mini that is the JetKVM.
-- The attached device decides the sizes on offer. The JetKVM's largest HiDPI size is 1024x640 points, so for sharp text on
-  a larger desktop the mini would need a dummy plug or monitor with more pixels.
+- The attached device decides the sizes on offer. The JetKVM's largest HiDPI size is 1024x640 points, so sharp text on
+  a larger desktop needs a KVM that accepts more pixels. A second plug with more pixels would be a separate display; the
+  JetKVM would show the same picture only if macOS mirrors the two.
 
 ## Results
 
@@ -66,7 +68,7 @@ modes; it must select the HiDPI mode itself; and the display disappears with the
 ## Not tested
 
 - A Mac with no display attached at all, or one that is unplugged during a session. The host must report this clearly.
-- A dummy plug with more pixels than the JetKVM.
+- Mirroring the JetKVM with a second display that has more pixels.
 - Changed areas in real apps.
 - CPU and memory use of capture.
 

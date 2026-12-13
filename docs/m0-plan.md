@@ -119,6 +119,15 @@ Login rules:
 
 macOS has no documented call to lock the screen, so S8 finds a dependable way to lock it and confirm the lock.
 
+**The attached display shows the same thing.** Whoever looks at the mini's monitor, here the JetKVM, sees exactly the
+desktop the remote user is working on:
+- The host captures the display the JetKVM shows. It never moves the session to another display and never blanks it.
+- Changing the resolution for a viewer changes it on the JetKVM too. This replaces the kickoff's idea of a virtual
+  display sized to the viewer's window.
+- The host moves the Mac's real pointer. The viewer also draws its own copy at once, so the JetKVM's pointer trails it
+  by the network delay.
+- With several displays attached, the host mirrors them or captures the one the owner picks in the settings (M1).
+
 **Post-quantum encryption.** Everything we send (video, input, clipboard, files) runs over QUIC with TLS 1.3 inside
 the Tailscale tunnel:
 - Key exchange is X25519MLKEM768 only, which combines a classical and a post-quantum algorithm. There is no
