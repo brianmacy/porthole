@@ -1,0 +1,86 @@
+# ADR 0006: Exact changed pixels first, video only for what is too big
+
+- **Status:** proposed (2026-12-13). The measurements are done; the owner approves the codec with the
+  [M1 plan](../m1-plan.md).
+- **Spike:** S4, code in [spikes/s4-encode](../../spikes/s4-encode)
+- **Test setup:** Mac mini M1, macOS 26.6.2, started over SSH. The program draws its own pictures: an editor with
+  colored source code, in HiDPI, changed the way a developer changes it.
+
+## Decision
+
+1. **The normal path sends exactly what changed, without loss.** The host compares frames in 32x32 tiles, compresses the
+   changed ones with zstd level 1, and sends them. This covers typing, the text cursor, menus and switching windows.
+2. **Scrolling is sent as "this area moved" plus the new strip.** The host finds the distance by itself.
+3. **Video (HEVC) is only for changes that are too big for the connection,** such as playing a video, dragging a large
+   window, or switching windows on a slow WAN. The exact pixels follow once the picture settles.
+4. **When we use video, we use normal rate control tuned for speed, not Apple's low-latency mode,** which is slower.
+5. **The exact path moves from M2 to M1 and comes before video.** It is both faster and simpler.
+
+## Results
+
+2560x1440, time on the host per change and bytes sent, p50 / p95:
+
+| Change | Exact, time | Exact, size | Video, time | Video, size | Video, quality |
+|---|---|---|---|---|---|
+| Typing a letter | **0.7 / 0.8 ms** | **0.7 / 1.5 KB** | 9.1 / 9.4 ms | 0.6 / 31.2 KB | 42 dB |
+| Text cursor blinks | **0.7 / 0.8 ms** | **0.5 / 0.5 KB** | 9.4 / 10.9 ms | 9.6 / 46.7 KB | 35 dB |
+| Scrolling text | **1.9 / 2.1 ms** | 5.7 / 12.2 KB | 9.2 / 9.6 ms | 5.4 / 12.6 KB | 37 dB |
+| Menu opens or closes | **1.7 / 2.2 ms** | 25 / 67 KB | 9.3 / 11.5 ms | 54 / 131 KB | 42 dB |
+| Switching windows | **3.4 / 3.5 ms** | 136 / 138 KB | 9.7 / 10.3 ms | 161 / 201 KB | 37 dB |
+| Dragging a window | 2.9 / 3.2 ms | 107 / 115 KB | 9.2 / 9.6 ms | **1.6 / 8.6 KB** | 34 dB |
+
+- Exact time is comparing, looking for scrolling, and zstd. The p95 values are sums of the separate steps. Video is the faster of the two modes at 50 Mbit/s. Quality is PSNR inside the changed area; exact has no loss.
+- Video also takes 4 to 9 ms to decode on an M1. We did not measure how fast the viewer unpacks exact pixels.
+- At 3840x2160 the exact path takes 1.5 ms for typing and 3.6 ms for scrolling.
+- lz4 took as long as zstd for twice the bytes, so zstd wins. A palette format of our own is an option for later.
+
+At 5 Mbit/s a typed letter takes 1 ms to send and a scroll step 9 ms. Switching windows takes 220 ms, which is where
+video helps: it showed a rough picture in 80 ms.
+
+**Video encoding, scrolling text at 60 fps and 50 Mbit/s, p50 / p95:**
+
+| Size | HEVC, tuned for speed | HEVC, low-latency mode | H.264, tuned for speed | H.264, low-latency mode |
+|---|---|---|---|---|
+| 1920x1080 | **6.3 / 6.6 ms** | 10.9 / 11.5 ms | 7.7 / 8.0 ms | 10.1 / 10.6 ms |
+| 2560x1440 | **9.3 / 9.8 ms** | 15.5 / 16.4 ms | 11.7 / 12.1 ms | 15.1 / 15.8 ms |
+| 3840x2160 | **17.6 / 18.2 ms** | 29.4 / 30.7 ms | 23.1 / 23.7 ms | 28.5 / 29.6 ms |
+
+## Against the pass criteria
+
+| Criterion | Result |
+|---|---|
+| p95 at or under 8 ms at 1440p | **not met**: 9.8 ms. Met at 1080p |
+| p95 at or under 16 ms at 4K | **not met**: 18.2 ms |
+| No frame over twice its share after the first | met when scrolling at 60 fps and 50 Mbit/s. Not met when most of the picture changes at once, or at 5 Mbit/s |
+
+We accept this, because typing and scrolling no longer wait for the encoder.
+
+## Why not low-latency mode
+
+- It is about 1.7 times slower, and no speed option changed that. "Speed over quality" is not supported in this mode.
+- At 5 Mbit/s it dropped 8 of 10 blinks, menus and window switches, and 10 of 50 typed letters. Those are the changes
+  that matter most here.
+- Its one advantage is carrying on from an older frame that the viewer confirmed. That worked with HEVC and H.264, but
+  when scrolling that frame was as big as a complete one (159 against 118 KB).
+
+Normal mode needs `RealTime` off. With it on, single changes took 16 ms instead of 9. It sends a complete frame only
+when asked. After a loss without one, the HEVC decoder refuses the next frame, so the viewer notices.
+
+Letting macOS deliver video-format frames instead of BGRA would save about 0.6 ms at 1440p. Comparing needs BGRA.
+
+## Not tested
+
+- **Real apps.** The pictures are drawn with Apple's text drawing, but they are ours. Translucent menus, photos,
+  shadows, and apps that scroll by parts of a pixel will compress worse or hide the scroll distance. M1 measures this
+  first, on captured screens.
+- **Moves in two directions,** such as dragging a window. Found the same way, they could be as cheap as scrolling.
+- **Running next to screen capture.** At 120 changes a second, the exact path would take about 8% of a core for typing
+  and 23% for scrolling at 1440p. This is calculated, not measured.
+
+## Sources
+
+- Our own test logs.
+- Apple's VideoToolbox headers.
+- General knowledge: sending moved areas and tiles is described in public protocols such as RFC 6143 (CopyRect).
+- Our own code for tiles and finding scrolls. zstd and lz4_flex (MIT) are used as libraries. zstd is
+  offered under BSD or GPLv2; we use it under BSD.

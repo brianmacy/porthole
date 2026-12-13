@@ -1,0 +1,57 @@
+# M1 proposal: a first version you can use
+
+You open a window on the MacBook, see the mini, log in with your macOS password, and work. Typing and scrolling text come
+first.
+
+## What changes from the kickoff
+
+- **Exact pixels come before video.** S4 showed that sending only what changed is faster than video for everything but
+  big moving pictures ([ADR 0006](adr/0006-what-to-send.md)). So the first version has no video codec at all.
+  Videos and window drags will work, but stutter until step 4.
+- **The login page moves into M1** (decided earlier), because logging in is how you get in.
+- **S6 (measuring delay) is built into the viewer in step 2. S5 (Finder paste) and S2 (firewall) come after step 3.**
+
+## Steps
+
+Each step ends with something that runs on your mini, with numbers.
+
+| Step | You can | What I build | Done when |
+|---|---|---|---|
+| 1. See it | watch the s7test desktop in a window on the MacBook | capture of the virtual display, tiles, scroll detection, the encrypted connection, the Tailscale allowlist, the viewer window | exact picture; numbers from real apps (Terminal, an editor, Safari) |
+| 2. Use it | type, click and scroll | keyboard, mouse, scrolling, a pointer the viewer draws itself, delay measurement | key press to changed pixels within the plan's targets on good Wi-Fi, WAN and poor WAN |
+| 3. Log in | connect to the login page and log in to your own account | the service that starts at boot, the helper on the login page, lock on connect and at the end | works after a reboot with nobody logged in, and after a lost connection |
+| 4. Round it off | copy text both ways, play a video | text clipboard, video for changes that are too big | targets still met while a video plays |
+
+**Step 3 is the first version for daily use.** Until then it runs only in the throwaway account `s7test`. The allowlist and
+the encryption are on from step 1.
+
+## How a picture travels
+
+1. The host creates the virtual display in the size of your window and captures it at up to 120 frames per second.
+2. It compares each frame with **what the viewer has confirmed or will surely get**, not just with the last frame. So a
+   slow connection skips frames and never builds a queue.
+3. It sends moved areas and changed tiles, smallest changes first, in the post-quantum QUIC connection from S9.
+4. The viewer applies a change as one piece, so you never see half of it.
+
+Keys and mouse have their own stream and never wait behind pixels.
+
+## Code
+
+The product starts here, in `crates/` as laid out in the [M0 plan](m0-plan.md#3-workspace-layout): `proto`, `engine`, `mux`,
+`tailnet`, `mac-sys`, `host` and `viewer-core`. Spike code is not copied as is; its findings and tests are. Parsers get
+size limits and fuzzing from the first commit.
+
+## Decisions
+
+| Decision | Recommendation | Why |
+|---|---|---|
+| Viewer window | Plain macOS window in Rust now; decide on SwiftUI when we add settings and menus | No extra layer between Swift and Rust while we tune delay. The engine is the same either way |
+| Compression of exact pixels | zstd level 1 | Same speed as lz4, half the size. zstd is offered under BSD or GPLv2; we use it under BSD |
+| Project name | `rdd` as a working name | Only the private repository needs a real one |
+
+## What I need from you
+
+- **Step 1:** once, allow the new app to record the screen, in `s7test` on the mini. The mini has no monitor, so this goes
+  through Apple's Screen Sharing.
+- **Step 3:** run one install command with `sudo`, because a service that starts at boot needs it. I will show you what it
+  does first. It is a plain script; the signed installer stays in M4.

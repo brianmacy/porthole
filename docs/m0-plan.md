@@ -186,7 +186,8 @@ Changes from the kickoff list:
 
 ## 4. Spikes
 
-Order: S7 and S8 first, then S1 and S2 together, then S9, S3, S4, S6, S5. The first four can change the architecture, so
+Order: S7 and S8 first, then S1 and S2 together, then S9, S3 and S4. On 2026-12-13 the owner chose to go straight from S4
+to a first usable version; S6, S5 and S2 follow as the [M1 plan](m1-plan.md) says. The first four can change the architecture, so
 they report before anything depends on them. Thresholds are my proposals.
 
 Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 4–6 ms after warm-up (8 pings).
@@ -223,6 +224,8 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Output:** a recommendation on the headless display question, with numbers.
 
 ### S4. HEVC encode latency
+- **Status:** measured 2026-12-13. Video misses the targets (9.8 ms at 1440p, 18.2 ms at 4K), but typing and scrolling do
+  not need it: exact changed pixels take 1 to 2 ms. See [ADR 0006](adr/0006-what-to-send.md).
 - **Measure:** encode time at 1080p, 1440p and 4K at 60 fps, with and without low-latency rate control; frame-size
   overshoot; whether LTR refresh works for HEVC; H.264 for comparison.
 - **Also measure (added):** what developers do most: typing, a blinking cursor, scrolling code, opening a menu, dragging a
@@ -301,8 +304,8 @@ source, because I have not checked its license (kickoff section 9).
 | Lock when a session ends; 60 s grace for network blips (2) | On; 60 s | M1 |
 | Headless display | Virtual, mirrored on attached displays, decided by the owner ([ADR 0005](adr/0005-headless-display.md)) | closed |
 | FileVault on the mini | Off, if you are comfortable with its physical security. It is the only way to reach the login page after every reboot. If on, planned reboots can use `fdesetup authrestart`, but a power loss needs you at the console. | S7 reboot test |
-| Viewer UI | SwiftUI shell over a Rust core: menus, keyboard capture and Metal views are easier natively. Cost: an FFI layer. | M1 |
-| Lossless tile codec | Options with measurements | M2 |
+| Viewer UI | A plain macOS window in Rust first, SwiftUI when settings and menus come ([M1 plan](m1-plan.md)) | M1 |
+| Lossless tile codec | zstd level 1 ([ADR 0006](adr/0006-what-to-send.md)) | M1, see the [M1 plan](m1-plan.md) |
 
 ## 6. What I need from you
 
