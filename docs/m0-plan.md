@@ -169,6 +169,8 @@ they report before anything depends on them. Thresholds are my proposals.
 Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 4–6 ms after warm-up (8 pings).
 
 ### S1. tailscale-rs transport and identity
+- **Status:** done 2026-12-13, continue with S2. Open: p95 against the Tailscale app, and a live test with a tagged
+  device. See [ADR 0003](adr/0003-tailscale-node-in-the-host.md).
 - **Measure:** time to a direct path over 10 starts; UDP round trip at 100 packets/s for 10 minutes (p50/p95/p99);
   host-to-viewer UDP loss from 5 to 200 Mbit/s; TCP throughput; CPU. Repeat with direct paths disabled to force
   DERP. With our fork's identity fix, look up the peer's user and node from its source address. Drop the network for 60 s and time recovery.
