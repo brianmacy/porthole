@@ -194,7 +194,13 @@ pub enum ToAgent {
     Start {
         /// The screen to create.
         size: Size,
+        /// Lock first, and show nothing but the lock screen until the user has logged in.
+        guarded: bool,
+        /// Lock this many seconds after the session, unless another one starts.
+        lock_after: u16,
     },
+    /// The viewer's user has left. Lock now.
+    Lock,
     /// The viewer shows this update.
     Shown {
         /// From [`Update`].
@@ -214,6 +220,8 @@ pub enum FromAgent {
         /// The screen's real size.
         size: Size,
     },
+    /// The viewer now sees everything: the user has logged in, or it is the login page.
+    Open,
     /// The picture changed.
     Update(Update),
     /// The session cannot start or go on.
@@ -258,6 +266,8 @@ const POINTER: u8 = 9;
 const BUTTON: u8 = 10;
 const SCROLL: u8 = 11;
 const RELEASE: u8 = 12;
+const LOCK: u8 = 13;
+const OPEN: u8 = 14;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -513,7 +523,8 @@ impl Message for ToViewer {
 impl Message for ToAgent {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
-            START => Some(4),
+            START => Some(7),
+            LOCK => Some(0),
             SHOWN => Some(12),
             _ => Input::limit(kind),
         }
@@ -524,7 +535,10 @@ impl Message for ToAgent {
         let message = match kind {
             START => Self::Start {
                 size: reader.size()?,
+                guarded: reader.bool()?,
+                lock_after: reader.u16()?,
             },
+            LOCK => Self::Lock,
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
                 window: reader.u32()?,
@@ -536,7 +550,15 @@ impl Message for ToAgent {
 
     fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Start { size } => Writer::new(START).size(*size),
+            Self::Start {
+                size,
+                guarded,
+                lock_after,
+            } => Writer::new(START)
+                .size(*size)
+                .put(&[(*guarded).into()])
+                .put(&lock_after.to_le_bytes()),
+            Self::Lock => Writer::new(LOCK),
             Self::Shown { sequence, window } => Writer::new(SHOWN)
                 .put(&sequence.to_le_bytes())
                 .put(&window.to_le_bytes()),
@@ -550,6 +572,7 @@ impl Message for FromAgent {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
             STARTED => Some(4),
+            OPEN => Some(0),
             UPDATE => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
             _ => None,
@@ -565,6 +588,7 @@ impl Message for FromAgent {
                 };
                 reader.finish(message)
             }
+            OPEN => Reader(&contents).finish(Self::Open),
             UPDATE => Update::decode(contents).map(Self::Update),
             GOODBYE => Ok(Self::Failed {
                 reason: text(contents)?,
@@ -576,6 +600,7 @@ impl Message for FromAgent {
     fn encode(&self) -> Vec<u8> {
         match self {
             Self::Started { size } => Writer::new(STARTED).size(*size).finish(),
+            Self::Open => Writer::new(OPEN).finish(),
             Self::Update(update) => update.encode(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
         }
@@ -658,12 +683,18 @@ mod tests {
         survives(ToViewer::Goodbye {
             reason: "busy".into(),
         });
-        survives(ToAgent::Start { size: size() });
+        survives(ToAgent::Start {
+            size: size(),
+            guarded: true,
+            lock_after: 30,
+        });
+        survives(ToAgent::Lock);
         survives(ToAgent::Shown {
             sequence: 9,
             window: 100_000,
         });
         survives(FromAgent::Started { size: size() });
+        survives(FromAgent::Open);
         survives(FromAgent::Update(update()));
         survives(FromAgent::Failed {
             reason: "no permission".into(),

@@ -23,6 +23,8 @@ use crate::Keys;
 
 /// The name in the host's certificate. Only the pinned key matters.
 pub const HOST_NAME: &str = "remote-desktop-host";
+/// The viewer closes the connection with this code when its user has left for good.
+pub const LEFT: u8 = 2;
 const PROTOCOL: &[u8] = b"rdd/1";
 
 /// QUIC settings that depend on the network.

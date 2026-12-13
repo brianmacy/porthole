@@ -17,3 +17,6 @@ transport:
 agent:
   socket: run/agent.sock
   console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen
+# Closing the viewer's window locks the Mac at once. A lost connection locks it after this time, unless the viewer is back
+# before. Whoever connects later sees only the lock screen until they have typed the password.
+lock_after_seconds: 30

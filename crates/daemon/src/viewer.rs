@@ -1,29 +1,35 @@
 //! Connects each viewer to the agent.
 
 use std::{
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use anyhow::{Result, bail, ensure};
 use proto::{FromAgent, FromViewer, Size, ToAgent, ToViewer, VERSION};
-use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use crate::agent::Agents;
+use crate::{agent::Agents, guest::Guest};
 
 /// For the viewer's first message, and for the last one to arrive there.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// An agent needs a moment to connect again after a session, and to create the screen.
 const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
-/// Serves viewers until the endpoint closes. A new viewer replaces the one before.
-pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>) -> Result<()> {
+/// Serves viewers until the endpoint closes. A new viewer replaces the one before. The screen locks `lock_after` seconds
+/// after a viewer is lost.
+pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>, lock_after: u16) -> Result<()> {
+    let host = Arc::new(Host {
+        agents,
+        lock_after,
+        guest: Mutex::new(Guest::new(Duration::from_secs(lock_after.into()))),
+    });
     let current: Arc<Mutex<Option<Connection>>> = Arc::default();
     while let Some(incoming) = endpoint.accept().await {
         let from = incoming.remote_address();
-        let (agents, current) = (agents.clone(), current.clone());
+        let (host, current) = (host.clone(), current.clone());
         tokio::spawn(async move {
             let connection = match incoming.await {
                 Ok(connection) => connection,
@@ -37,20 +43,44 @@ pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>) -> Result<()> {
             if let Some(before) = before {
                 before.close(1_u8.into(), b"another viewer connected");
             }
-            match session(&connection, &agents).await {
+            let number = host.guest().arrive();
+            match session(&connection, &host, number).await {
                 Ok(()) => info!(%from, "the session ended"),
                 Err(e) => info!(%from, "the session ended: {e:#}"),
             }
+            host.guest().leave(number, has_left(&connection));
             connection.close(0_u8.into(), b"the session ended");
         });
     }
     bail!("the tailnet connection has closed")
 }
 
-async fn session(connection: &Connection, agents: &Agents) -> Result<()> {
+struct Host {
+    agents: Arc<Agents>,
+    lock_after: u16,
+    guest: Mutex<Guest>,
+}
+
+impl Host {
+    fn guest(&self) -> MutexGuard<'_, Guest> {
+        // Every change is complete before anything can panic.
+        self.guest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Whether the viewer's user has closed the window.
+fn has_left(connection: &Connection) -> bool {
+    matches!(connection.close_reason(), Some(ConnectionError::ApplicationClosed(reason))
+        if reason.error_code == mux::LEFT.into())
+}
+
+async fn session(connection: &Connection, host: &Host, number: u64) -> Result<()> {
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
     let result = match greet(&mut from_viewer).await {
-        Ok(size) => pictures(connection, agents, size, &mut to_viewer, &mut from_viewer).await,
+        Ok(size) => {
+            let streams = (&mut to_viewer, &mut from_viewer);
+            pictures(connection, host, number, size, streams).await
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = &result
@@ -79,20 +109,25 @@ async fn greet(from_viewer: &mut RecvStream) -> Result<Size> {
 
 async fn pictures(
     connection: &Connection,
-    agents: &Agents,
+    host: &Host,
+    number: u64,
     size: Size,
-    to_viewer: &mut SendStream,
-    from_viewer: &mut RecvStream,
+    (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
-    let Ok(mut agent) = timeout(AGENT_PATIENCE, agents.next()).await else {
+    let Ok(mut agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
     let (mut from_agent, mut to_agent) = agent.split();
-    mux::write(&mut to_agent, &ToAgent::Start { size }).await?;
+    let start = ToAgent::Start {
+        size,
+        guarded: host.guest().is_guarded(),
+        lock_after: host.lock_after,
+    };
+    mux::write(&mut to_agent, &start).await?;
     let size = match timeout(AGENT_PATIENCE, mux::read(&mut from_agent)).await?? {
         FromAgent::Started { size } => size,
         FromAgent::Failed { reason } => bail!(reason),
-        FromAgent::Update(_) => bail!("the agent sent a picture too early"),
+        FromAgent::Update(_) | FromAgent::Open => bail!("the agent started without saying so"),
     };
     info!(width = size.width(), height = size.height(), "showing");
     mux::write(to_viewer, &ToViewer::Welcome { size }).await?;
@@ -103,6 +138,7 @@ async fn pictures(
                 FromAgent::Update(update) => {
                     mux::write(to_viewer, &ToViewer::Update(update)).await?;
                 }
+                FromAgent::Open => host.guest().log_in(number),
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
             }
@@ -123,10 +159,14 @@ async fn pictures(
             }
         }
     };
-    tokio::select! {
+    let result = tokio::select! {
         result = updates => result,
         result = confirmations => result,
+    };
+    if has_left(connection) {
+        mux::write(&mut to_agent, &ToAgent::Lock).await?;
     }
+    result
 }
 
 #[cfg(test)]
@@ -165,7 +205,7 @@ mod tests {
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
             let address = endpoint.local_addr().unwrap();
-            tokio::spawn(serve(endpoint, agents));
+            tokio::spawn(serve(endpoint, agents, 30));
             Self {
                 folder,
                 address,
@@ -212,7 +252,7 @@ mod tests {
 
     /// Sends `count` pictures, and returns what the viewer confirmed.
     async fn serve_pictures(mut stream: UnixStream, count: usize) -> Result<Vec<u64>> {
-        let ToAgent::Start { size } = mux::read(&mut stream).await? else {
+        let ToAgent::Start { size, .. } = mux::read(&mut stream).await? else {
             bail!("no start");
         };
         mux::write(&mut stream, &FromAgent::Started { size }).await?;
@@ -282,6 +322,38 @@ mod tests {
         let _agent = tokio::spawn(serve_pictures(daemon.agent().await, 1));
         let welcome = mux::read::<ToViewer>(&mut receive).await.unwrap();
         assert_eq!(welcome, ToViewer::Welcome { size: size() });
+    }
+
+    #[tokio::test]
+    async fn hides_the_desktop_until_the_user_has_logged_in() {
+        let daemon = Daemon::start("guard", None);
+        // One session: returns whether it was guarded, and says that the user has logged in if `log_in`.
+        let session = async |log_in, left: u8| {
+            let mut agent = daemon.agent().await;
+            let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+            let ToAgent::Start { size, guarded, .. } = mux::read(&mut agent).await.unwrap() else {
+                panic!("no start");
+            };
+            let started = FromAgent::Started { size };
+            mux::write(&mut agent, &started).await.unwrap();
+            if log_in {
+                mux::write(&mut agent, &FromAgent::Open).await.unwrap();
+            }
+            // Arrives after the daemon has handled what came before.
+            let body = Vec::new();
+            let update = FromAgent::Update(Update { sequence: 0, body });
+            mux::write(&mut agent, &update).await.unwrap();
+            for _ in 0..2 {
+                mux::read::<ToViewer>(&mut receive).await.unwrap();
+            }
+            connection.close(left.into(), b"");
+            let locks = matches!(mux::read(&mut agent).await, Ok(ToAgent::Lock));
+            (guarded, locks)
+        };
+        assert_eq!(session(false, 0).await, (true, false));
+        assert_eq!(session(true, 0).await, (true, false));
+        assert_eq!(session(false, mux::LEFT).await, (false, true));
+        assert_eq!(session(false, 0).await, (true, false));
     }
 
     #[tokio::test]

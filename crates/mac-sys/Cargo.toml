@@ -20,6 +20,7 @@ objc2-foundation.workspace = true
 objc2-metal.workspace = true
 objc2-quartz-core.workspace = true
 objc2-screen-capture-kit.workspace = true
+rustix.workspace = true
 
 # As for the whole workspace, except that unsafe code is allowed here.
 [lints.rust]

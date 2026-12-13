@@ -4,6 +4,7 @@ pub mod app;
 pub mod capture;
 pub mod display;
 pub mod input;
+pub mod session;
 pub mod window;
 
 use std::{sync::mpsc, time::Duration};

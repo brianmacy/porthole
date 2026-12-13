@@ -76,7 +76,13 @@ pub async fn run(
         };
         let end = tokio::select! {
             result = session => Err(result.err().unwrap_or_else(|| anyhow!("the session ended"))),
-            end = changes(&window, size, events.clone()) => Ok(end),
+            end = changes(&window, size, events.clone()) => {
+                if matches!(end, End::Closed) {
+                    // Before the session is dropped, which would close the connection without a reason.
+                    endpoint.close(mux::LEFT.into(), b"the user has left");
+                }
+                Ok(end)
+            }
         };
         match end {
             // Dropping the session has closed the connection.
@@ -92,7 +98,7 @@ pub async fn run(
             }
         }
     }
-    endpoint.close(0_u8.into(), b"the viewer has quit");
+    endpoint.close(mux::LEFT.into(), b"the user has left");
     // The host notices by itself if this does not arrive.
     let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
     Ok(())

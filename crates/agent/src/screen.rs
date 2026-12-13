@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::Result;
 use mac_sys::{
-    capture::{self, Capture, Event},
+    capture::{self, Capture, Content, Event},
     display::{self, Virtual},
 };
 use proto::Size;
@@ -43,12 +43,8 @@ impl Screen {
         }
     }
 
-    /// Shows the virtual display in the given size and captures it. Returns its number too. Takes a while.
-    pub fn start(
-        &self,
-        size: Size,
-        handler: impl Fn(Event) + Send + Sync + 'static,
-    ) -> Result<(u32, Capture)> {
+    /// Shows the virtual display in the given size and returns its number. Takes a while.
+    pub fn start(&self, size: Size) -> Result<u32> {
         let mut current = self.display.lock().unwrap_or_else(PoisonError::into_inner);
         let started = Instant::now();
         let display = match &mut *current {
@@ -66,14 +62,23 @@ impl Screen {
         if !attached.is_empty() {
             display::mirror(display.id, &attached)?;
         }
+        info!(took = ?started.elapsed(), attached = attached.len(), "the screen is ready");
+        Ok(display.id)
+    }
+
+    /// Captures everything except the hidden apps.
+    pub fn capture(
+        &self,
+        display: u32,
+        handler: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Capture> {
         if enabled!(tracing::Level::DEBUG) {
             for (app, layer, width, height) in capture::windows()? {
                 debug!(app, layer, width, height, "a window");
             }
         }
-        let capture = Capture::start(display.id, &self.config.hidden_apps, handler)?;
-        info!(took = ?started.elapsed(), attached = attached.len(), "the screen is ready");
-        Ok((display.id, capture))
+        let content = Content::AllExcept(&self.config.hidden_apps);
+        Capture::start(display, content, handler)
     }
 
     /// Removes the virtual display.

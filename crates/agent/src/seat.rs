@@ -14,6 +14,7 @@ use tokio::time::sleep;
 /// How soon to notice that the screen went to another user.
 const POLL: Duration = Duration::from_millis(200);
 
+#[derive(Clone)]
 pub struct Seat {
     /// macOS gives this file to whoever is on the screen, which is root at the login page.
     console: PathBuf,

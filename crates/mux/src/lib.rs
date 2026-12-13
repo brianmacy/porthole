@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 pub use keys::{Keys, Side, generate};
 use proto::{HEADER, Message, header};
 use serde::de::DeserializeOwned;
-pub use session::{HOST_NAME, Transport, host_config, viewer_config};
+pub use session::{HOST_NAME, LEFT, Transport, host_config, viewer_config};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
 

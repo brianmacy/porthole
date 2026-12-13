@@ -4,6 +4,7 @@
 //! login session does that and talks to the daemon over a Unix socket.
 
 mod agent;
+mod guest;
 mod viewer;
 
 use std::{path::PathBuf, sync::Arc};
@@ -25,6 +26,8 @@ struct Config {
     keys: PathBuf,
     transport: Transport,
     agent: agent::Config,
+    /// Lock the screen when the viewer has been gone for this long.
+    lock_after_seconds: u16,
 }
 
 #[tokio::main]
@@ -50,7 +53,7 @@ async fn run(config: Config) -> Result<()> {
         Arc::new(socket),
         Arc::new(TokioRuntime),
     )?;
-    viewer::serve(endpoint, agents).await
+    viewer::serve(endpoint, agents, config.lock_after_seconds).await
 }
 
 #[cfg(test)]

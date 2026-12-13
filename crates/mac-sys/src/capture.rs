@@ -33,6 +33,18 @@ pub fn allowed() -> bool {
     cg::CGRequestScreenCaptureAccess()
 }
 
+/// Whose windows are in the picture.
+#[derive(Debug, Clone, Copy)]
+pub enum Content<'a> {
+    /// Everything on the display except what these apps draw. Those are bundle identifiers.
+    AllExcept(&'a [String]),
+    /// Only the login window's own. The desktop stays hidden even while the lock screen still fades in. Fails unless
+    /// the screen is locked.
+    LockScreen,
+}
+
+const LOGIN_WINDOW: &str = "com.apple.loginwindow";
+
 /// What a running capture reports, on a thread of macOS.
 pub enum Event {
     /// The display shows something new.
@@ -169,11 +181,10 @@ pub struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    /// Captures a whole display at its own size and rate, without the mouse pointer and without what the apps in
-    /// `hidden` draw. Those are bundle identifiers.
+    /// Captures a whole display at its own size and rate, without the mouse pointer.
     pub fn start(
         id: u32,
-        hidden: &[String],
+        shown: Content<'_>,
         handler: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
         let content = shareable_content()?;
@@ -183,14 +194,18 @@ impl Capture {
             .find(|d| unsafe { d.displayID() } == id)
             .context("ScreenCaptureKit does not list the display")?;
         // SAFETY: as above.
-        let hidden: Vec<_> = unsafe { content.applications() }
+        let apps: Vec<_> = unsafe { content.applications() }
             .iter()
             .filter(|app| {
                 // SAFETY: as above.
                 let name = unsafe { app.bundleIdentifier() }.to_string();
-                hidden.contains(&name)
+                match shown {
+                    Content::AllExcept(hidden) => hidden.contains(&name),
+                    Content::LockScreen => name == LOGIN_WINDOW,
+                }
             })
             .collect();
+        let apps = NSArray::from_retained_slice(&apps);
         let (width, height) = display::pixels(id).context("the display has no size")?;
         let receiver = Receiver::alloc().set_ivars(Box::new(handler) as Handler);
         // SAFETY: plain NSObject init on a freshly allocated object.
@@ -199,12 +214,27 @@ impl Capture {
         // SAFETY: all arguments are live objects of the declared types, and the color space name is an immutable
         // constant. `receiver` and `queue` are kept in `Self`, so they outlive the stream.
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-                SCContentFilter::alloc(),
-                &target,
-                &NSArray::from_retained_slice(&hidden),
-                &NSArray::new(),
-            );
+            let filter = SCContentFilter::alloc();
+            let no_windows = NSArray::new();
+            let filter = match shown {
+                Content::AllExcept(_) => {
+                    SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                        filter,
+                        &target,
+                        &apps,
+                        &no_windows,
+                    )
+                }
+                Content::LockScreen => {
+                    ensure!(!apps.is_empty(), "macOS does not list the lock screen");
+                    SCContentFilter::initWithDisplay_includingApplications_exceptingWindows(
+                        filter,
+                        &target,
+                        &apps,
+                        &no_windows,
+                    )
+                }
+            };
             let config = SCStreamConfiguration::new();
             config.setWidth(width);
             config.setHeight(height);
