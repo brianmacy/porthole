@@ -56,7 +56,7 @@ can find the exact area if S4 shows that it helps.
   ([bug report](https://github.com/doom-fish/screencapturekit-rs/issues/174)).
 - **The process that makes a virtual display must handle app events**, or it never sees the display's modes.
 - **Select the HiDPI mode after creating the display.** macOS may start it without HiDPI.
-- **A virtual display disappears with the process that made it**, and its windows move to another display.
+- **A virtual display disappears with the process that made it.** What happens to windows on it was not tested.
 
 ## Not tested
 
