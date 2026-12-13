@@ -11,6 +11,13 @@ allow = [
     "Zlib",
 ]
 private = { ignore = true }
+# All needed by tailscale-rs. See docs/m0-plan.md section 1.1.
+exceptions = [
+    { crate = "dyn-eq", allow = ["MPL-2.0"] },
+    { crate = "managed", allow = ["0BSD"] },
+    { crate = "smoltcp", allow = ["0BSD"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

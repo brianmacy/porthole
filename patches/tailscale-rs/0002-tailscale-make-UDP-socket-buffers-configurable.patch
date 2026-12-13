@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian Macy <brianmacy@gmail.com>
+Date: Sun, 13 Dec 2026 08:23:25 -0500
+Subject: [PATCH] tailscale: make UDP socket buffers configurable
+
+The fixed 4 KiB holds three full-size datagrams, so bursts are dropped.
+---
+ crates/ts_runtime/src/lib.rs |  6 ++++++
+ src/config.rs                | 11 +++++++++++
+ src/lib.rs                   |  2 ++
+ 3 files changed, 19 insertions(+)
+
+diff --git a/crates/ts_runtime/src/lib.rs b/crates/ts_runtime/src/lib.rs
+index 698e35b..7373787 100644
+--- a/crates/ts_runtime/src/lib.rs
++++ b/crates/ts_runtime/src/lib.rs
+@@ -53,6 +53,10 @@ pub struct Config {
+     pub auth_key: Option<String>,
+     /// The keys to use.
+     pub keys: ts_keys::NodeState,
++    /// Bytes of buffer for each direction of each UDP socket.
++    pub udp_buffer_size: usize,
++    /// Datagrams each direction of each UDP socket can hold.
++    pub udp_message_count: usize,
+ }
+ 
+ impl kameo::Actor for Runtime {
+@@ -117,6 +121,8 @@ impl kameo::Actor for Runtime {
+                 env.clone(),
+                 netstack::netcore::Config {
+                     tcp_buffer_size: 64 * 1024,
++                    udp_buffer_size: config.udp_buffer_size,
++                    udp_message_count: config.udp_message_count,
+                     command_channel_capacity: Some(128),
+                     ..Default::default()
+                 },
+diff --git a/src/config.rs b/src/config.rs
+index 2d7eaca..b8c2918 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -41,6 +41,15 @@ pub struct Config {
+     ///
+     /// [KB article on ephemeral nodes]: https://tailscale.com/docs/features/ephemeral-nodes
+     pub ephemeral: bool,
++
++    /// Bytes of buffer for each direction of each UDP socket.
++    ///
++    /// Datagrams that arrive while the buffer is full are dropped, so raise this and
++    /// [`udp_message_count`](Config::udp_message_count) together for high-bandwidth traffic.
++    pub udp_buffer_size: usize,
++
++    /// Datagrams each direction of each UDP socket can hold.
++    pub udp_message_count: usize,
+ }
+ 
+ impl Config {
+@@ -140,6 +149,8 @@ impl Default for Config {
+             requested_hostname: None,
+             requested_tags: vec![],
+             ephemeral: false,
++            udp_buffer_size: 4 * 1024,
++            udp_message_count: 32,
+         }
+     }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 689b715..7f8aa57 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -206,6 +206,8 @@ impl Device {
+             control_config: config.into(),
+             auth_key,
+             keys,
++            udp_buffer_size: config.udp_buffer_size,
++            udp_message_count: config.udp_message_count,
+         });
+ 
+         rt.wait_for_startup_result()

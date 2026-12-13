@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brian Macy <brianmacy@gmail.com>
+Date: Sun, 13 Dec 2026 08:22:29 -0500
+Subject: [PATCH] ts_runtime, tailscale: look up the user a peer acts as
+
+Control sends the users who own nodes in the netmap, but they were parsed and dropped. Keep them in
+the peer tracker and add Device::user_by_tailnet_ip. Tagged nodes act as their tags, so they have
+no user.
+---
+ .../ts_control/src/client/map_stream.rs       | 35 ++++++++
+ crates/control_plane/ts_control/src/lib.rs    |  2 +-
+ crates/control_plane/ts_control/src/node.rs   | 29 ++++++
+ crates/ts_runtime/src/lib.rs                  |  3 +-
+ crates/ts_runtime/src/peer_tracker/mod.rs     | 88 ++++++++++++++++++-
+ crates/ts_runtime/src/peer_tracker/peer_db.rs |  6 +-
+ src/lib.rs                                    | 15 +++-
+ 7 files changed, 171 insertions(+), 7 deletions(-)
+
+diff --git a/crates/control_plane/ts_control/src/client/map_stream.rs b/crates/control_plane/ts_control/src/client/map_stream.rs
+index a3c7ded..f61307e 100644
+--- a/crates/control_plane/ts_control/src/client/map_stream.rs
++++ b/crates/control_plane/ts_control/src/client/map_stream.rs
+@@ -89,6 +89,9 @@ pub struct StateUpdate {
+     pub node: Option<crate::Node>,
+     /// Updates to the set of peers in the netmap.
+     pub peer_update: Option<PeerUpdate>,
++    /// Users who own nodes in the netmap. Only new and changed users are sent after the first
++    /// update.
++    pub user_profiles: Vec<crate::UserProfile>,
+     /// Send a ping request.
+     pub ping: Option<PingRequest>,
+     /// Update to the packet filter.
+@@ -199,6 +202,7 @@ pub fn map_stream(reader: impl AsyncRead + Unpin) -> impl Stream<Item = StateUpd
+         Some((
+             StateUpdate {
+                 peer_update,
++                user_profiles: map_response.user_profiles.iter().map(Into::into).collect(),
+                 node: map_response.node.as_ref().map(Into::into),
+                 derp: map_response
+                     .derp_map
+@@ -278,3 +282,34 @@ pub async fn send_map_request(
+ 
+     Ok(resp.into_read())
+ }
++
++#[cfg(test)]
++mod test {
++    use futures_util::StreamExt;
++
++    use super::*;
++
++    #[tokio::test]
++    async fn state_update_links_peers_to_users() {
++        let netmap = include_bytes!("../../../ts_control_serde/tests/data/map_response.json");
++        let mut message = (netmap.len() as u32).to_le_bytes().to_vec();
++        message.extend_from_slice(netmap);
++
++        let updates: Vec<_> = map_stream(message.as_slice()).collect().await;
++        let [update] = updates.as_slice() else {
++            panic!("expected one update, got {}", updates.len());
++        };
++        let Some(PeerUpdate::Delta { upsert, .. }) = &update.peer_update else {
++            panic!("expected a delta update");
++        };
++
++        let [user] = update.user_profiles.as_slice() else {
++            panic!("expected one user");
++        };
++        assert_eq!(user.login_name, "bogus-test-tailscale@github");
++        assert_eq!(user.display_name.as_deref(), Some("Bogus Test"));
++        assert_eq!(update.node.as_ref().unwrap().user_id, user.id);
++        assert!(!upsert.is_empty());
++        assert!(upsert.iter().all(|peer| peer.user_id == user.id));
++    }
++}
+diff --git a/crates/control_plane/ts_control/src/lib.rs b/crates/control_plane/ts_control/src/lib.rs
+index cd4f5e6..87a37c8 100644
+--- a/crates/control_plane/ts_control/src/lib.rs
++++ b/crates/control_plane/ts_control/src/lib.rs
+@@ -30,7 +30,7 @@ pub use dial_plan::{DialCandidate, DialMode, DialPlan};
+ pub use map_request_builder::MapRequestBuilder;
+ pub use node::{
+     Id as NodeId, Node, NodeLastSeen, NodeStatus, NodeUpdate, StableId as StableNodeId,
+-    TailnetAddress,
++    TailnetAddress, UserId, UserProfile,
+ };
+ pub use ts_control_serde::{Endpoint, EndpointType, MapRequest};
+ 
+diff --git a/crates/control_plane/ts_control/src/node.rs b/crates/control_plane/ts_control/src/node.rs
+index 517d46b..5278df7 100644
+--- a/crates/control_plane/ts_control/src/node.rs
++++ b/crates/control_plane/ts_control/src/node.rs
+@@ -13,6 +13,30 @@ const LAST_SEEN_FORMAT: &str = "%F %T %Z";
+ /// The unique id of a node.
+ pub type Id = i64;
+ 
++/// The unique id of a Tailscale user.
++pub type UserId = i64;
++
++/// A Tailscale user.
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++pub struct UserProfile {
++    /// The user's id.
++    pub id: UserId,
++    /// The user's login name: an email address or "email-ish" string such as `alice@github`.
++    pub login_name: String,
++    /// The user's display name, if known.
++    pub display_name: Option<String>,
++}
++
++impl From<&ts_control_serde::UserProfile<'_>> for UserProfile {
++    fn from(value: &ts_control_serde::UserProfile<'_>) -> Self {
++        Self {
++            id: value.id,
++            login_name: value.login_name.to_owned(),
++            display_name: value.display_name.map(str::to_owned),
++        }
++    }
++}
++
+ /// The stable ID of a node.
+ #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+ pub struct StableId(pub String);
+@@ -164,6 +188,10 @@ pub struct Node {
+     /// The node capabilities assigned to this node.
+     pub node_capabilities: BTreeMap<String, Vec<String>>,
+ 
++    /// The user who created this node.
++    ///
++    /// If the node has [`tags`](Node::tags), it acts as those tags and _not_ as this user.
++    pub user_id: UserId,
+     /// The tags assigned to this node.
+     pub tags: Vec<String>,
+ 
+@@ -345,6 +373,7 @@ impl From<&ts_control_serde::Node<'_>> for Node {
+                 .iter()
+                 .map(|(k, v)| (k.to_string(), v.into()))
+                 .collect(),
++            user_id: value.user,
+             tags: value
+                 .tags
+                 .as_ref()
+diff --git a/crates/ts_runtime/src/lib.rs b/crates/ts_runtime/src/lib.rs
+index d483a66..698e35b 100644
+--- a/crates/ts_runtime/src/lib.rs
++++ b/crates/ts_runtime/src/lib.rs
+@@ -184,5 +184,6 @@ forward!(
+     PeerTracker,
+     peer_tracker::PeerByName,
+     peer_tracker::PeerByTailnetIp,
+-    peer_tracker::PeerByAcceptedRoute
++    peer_tracker::PeerByAcceptedRoute,
++    peer_tracker::UserByTailnetIp,
+ );
+diff --git a/crates/ts_runtime/src/peer_tracker/mod.rs b/crates/ts_runtime/src/peer_tracker/mod.rs
+index b2ff18e..4ea7092 100644
+--- a/crates/ts_runtime/src/peer_tracker/mod.rs
++++ b/crates/ts_runtime/src/peer_tracker/mod.rs
+@@ -1,13 +1,17 @@
+ //! Peer delta update tracking.
+ 
+-use std::{collections::HashSet, net::IpAddr, sync::Arc};
++use std::{
++    collections::{HashMap, HashSet},
++    net::IpAddr,
++    sync::Arc,
++};
+ 
+ use kameo::{
+     actor::ActorRef,
+     message::{Context, Message},
+     reply::ReplySender,
+ };
+-use ts_control::Node;
++use ts_control::{Node, UserId, UserProfile};
+ use ts_transport::PeerId;
+ 
+ use crate::{Error, env::Env};
+@@ -19,6 +23,7 @@ pub use peer_db::PeerDb;
+ /// Actor that tracks peer delta updates and emits new states.
+ pub struct PeerTracker {
+     peer_db: PeerDb,
++    users: HashMap<UserId, UserProfile>,
+     seen_state_update: bool,
+     pending_requests: Vec<Pending>,
+     env: Env,
+@@ -33,6 +38,23 @@ impl PeerTracker {
+     fn peer_by_tailnet_ip_opt(&self, ip: IpAddr) -> Option<&Node> {
+         self.peer_db.get(&ip).map(|(_id, node)| node)
+     }
++
++    fn user_by_tailnet_ip_opt(&self, ip: IpAddr) -> Option<&UserProfile> {
++        acting_user(self.peer_by_tailnet_ip_opt(ip)?, &self.users)
++    }
++}
++
++/// The user `node` acts as. `None` if it is tagged, because it then acts as its tags instead, or
++/// if control has not told us about the user.
++fn acting_user<'a>(
++    node: &Node,
++    users: &'a HashMap<UserId, UserProfile>,
++) -> Option<&'a UserProfile> {
++    if !node.tags.is_empty() {
++        return None;
++    }
++
++    users.get(&node.user_id)
+ }
+ 
+ impl kameo::Actor for PeerTracker {
+@@ -45,6 +67,7 @@ impl kameo::Actor for PeerTracker {
+ 
+         Ok(Self {
+             peer_db: PeerDb::default(),
++            users: HashMap::default(),
+             pending_requests: Default::default(),
+             seen_state_update: false,
+             env,
+@@ -56,6 +79,7 @@ enum Pending {
+     PeerByName(PeerByName, ReplySender<Option<Node>>),
+     AcceptedRoute(PeerByAcceptedRoute, ReplySender<Vec<Node>>),
+     TailnetIp(PeerByTailnetIp, ReplySender<Option<Node>>),
++    UserByTailnetIp(UserByTailnetIp, ReplySender<Option<UserProfile>>),
+ }
+ 
+ // For messages with arguments, a struct is generated with the args as fields. They aren't
+@@ -162,6 +186,32 @@ mod msg_impl {
+ 
+             deleg
+         }
++
++        /// Lookup the user that the peer with the given tailnet IP address acts as.
++        ///
++        /// `None` if there is no such peer, if it is tagged, or if its user is unknown.
++        #[message(ctx)]
++        pub fn user_by_tailnet_ip(
++            &mut self,
++            ctx: &mut Context<Self, DelegatedReply<Option<UserProfile>>>,
++            ip: IpAddr,
++        ) -> DelegatedReply<Option<UserProfile>> {
++            let (deleg, sender) = ctx.reply_sender();
++            let Some(sender) = sender else { return deleg };
++
++            if !self.seen_state_update {
++                tracing::debug!(query = %ip, "no peer state seen yet, queueing request");
++
++                self.pending_requests
++                    .push(Pending::UserByTailnetIp(UserByTailnetIp { ip }, sender));
++
++                return deleg;
++            }
++
++            sender.send(self.user_by_tailnet_ip_opt(ip).cloned());
++
++            deleg
++        }
+     }
+ }
+ 
+@@ -184,6 +234,10 @@ impl Message<Arc<ts_control::StateUpdate>> for PeerTracker {
+         msg: Arc<ts_control::StateUpdate>,
+         _ctx: &mut Context<Self, Self::Reply>,
+     ) {
++        for user in &msg.user_profiles {
++            self.users.insert(user.id, user.clone());
++        }
++
+         let Some(peer_update) = &msg.peer_update else {
+             return;
+         };
+@@ -294,6 +348,9 @@ impl PeerTracker {
+                 Pending::TailnetIp(PeerByTailnetIp { ip }, reply) => {
+                     reply.send(self.peer_by_tailnet_ip_opt(ip).cloned());
+                 }
++                Pending::UserByTailnetIp(UserByTailnetIp { ip }, reply) => {
++                    reply.send(self.user_by_tailnet_ip_opt(ip).cloned());
++                }
+                 Pending::AcceptedRoute(PeerByAcceptedRoute { ip }, reply) => {
+                     reply.send(
+                         self.peer_db
+@@ -306,3 +363,30 @@ impl PeerTracker {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod test {
++    use super::*;
++
++    fn user(id: UserId) -> UserProfile {
++        UserProfile {
++            id,
++            login_name: format!("user{id}@example.com"),
++            display_name: None,
++        }
++    }
++
++    #[test]
++    fn acting_user_is_none_for_tagged_and_unknown() {
++        let users = HashMap::from([(1, user(1)), (2, user(2))]);
++        let node = |user_id, tags: &[&str]| Node {
++            user_id,
++            tags: tags.iter().map(|t| t.to_string()).collect(),
++            ..peer_db::test::rand_node()
++        };
++
++        assert_eq!(acting_user(&node(2, &[]), &users), Some(&user(2)));
++        assert_eq!(acting_user(&node(2, &["tag:server"]), &users), None);
++        assert_eq!(acting_user(&node(3, &[]), &users), None);
++    }
++}
+diff --git a/crates/ts_runtime/src/peer_tracker/peer_db.rs b/crates/ts_runtime/src/peer_tracker/peer_db.rs
+index 71eafa6..9126480 100644
+--- a/crates/ts_runtime/src/peer_tracker/peer_db.rs
++++ b/crates/ts_runtime/src/peer_tracker/peer_db.rs
+@@ -454,7 +454,7 @@ impl IndexedField for IpAddr {
+ }
+ 
+ #[cfg(test)]
+-mod test {
++pub(crate) mod test {
+     use std::{
+         collections::{BTreeMap, HashMap, HashSet},
+         net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+@@ -506,7 +506,7 @@ mod test {
+         Ipv6Addr::from_segments(rng.random::<[u16; 8]>())
+     }
+ 
+-    fn rand_node() -> Node {
++    pub(crate) fn rand_node() -> Node {
+         let mut rng = rand::rng();
+ 
+         Node {
+@@ -535,6 +535,7 @@ mod test {
+                 .random::<bool>()
+                 .then_some(ts_derp::RegionId(rng.random())),
+ 
++            user_id: rng.random(),
+             tags: (0..rng.random_range(0..8))
+                 .map(|_| rand_string(&mut rng, 32))
+                 .collect(),
+@@ -827,6 +828,7 @@ mod test {
+                 Node {
+                     id,
+                     stable_id: StableNodeId(stable_id),
++                    user_id: 0,
+                     capability_version,
+ 
+                     hostname: name,
+diff --git a/src/lib.rs b/src/lib.rs
+index 4a2f7b7..689b715 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -131,7 +131,7 @@ pub use config::Config;
+ #[doc(inline)]
+ pub use error::{Error, InternalErrorKind};
+ #[doc(inline)]
+-pub use ts_control::Node as NodeInfo;
++pub use ts_control::{Node as NodeInfo, UserProfile};
+ use ts_netstack_smoltcp::{CreateSocket, netcore::Channel};
+ use ts_runtime::{Spawn, control_runner::AuthResponse};
+ 
+@@ -317,6 +317,19 @@ impl Device {
+             .map_err(Into::into)
+     }
+ 
++    /// Look up the user that the peer with the given ip acts as.
++    ///
++    /// Returns `None` if there is no such peer, if it is tagged (it then acts as its tags, not as
++    /// a user), or if its user is unknown. Use this to decide who is on the other end of a
++    /// connection.
++    pub async fn user_by_tailnet_ip(&self, ip: IpAddr) -> Result<Option<UserProfile>, Error> {
++        self.runtime
++            .ask(ts_runtime::peer_tracker::UserByTailnetIp { ip })
++            .await
++            .map_err(ts_runtime::Error::from)
++            .map_err(Into::into)
++    }
++
+     /// Look up the peer(s) with the most-specific route matches for `ip`.
+     pub async fn peers_with_route(&self, ip: IpAddr) -> Result<Vec<NodeInfo>, Error> {
+         self.runtime

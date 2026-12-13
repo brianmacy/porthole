@@ -1,0 +1,7 @@
+# S1 viewer: ordinary sockets through this Mac's Tailscale app.
+host: remote-desktop-s1:4500
+reply_timeout_ms: 2000
+rtt: { packets_per_second: 100, seconds: 600 }
+loss: { mbits: [5, 10, 20, 50, 100, 200], seconds: 20, datagram_bytes: 1200 }
+tcp_seconds: 20
+watch: { packets_per_second: 10, seconds: 180 }
