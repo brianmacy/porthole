@@ -166,7 +166,8 @@ crates/
   mux/          post-quantum QUIC session, channels, priorities, FEC  generic over a datagram trait
   tailnet/      tailscale-rs node, peer identity, node supervision    host only
   mac-sys/      all hand-written unsafe, one module per framework
-  host/         binaries: rdd (daemon), rd-agent (LoginWindow + Aqua)
+  daemon/       rdd: the service. No macOS calls, no access to the screen
+  agent/        rd-agent: screen and input (LoginWindow + Aqua)
   viewer/       decode, present, input, clipboard
 xtask/          packaging, signing, notarization
 fuzz/           cargo-fuzz targets for proto
@@ -179,6 +180,7 @@ Changes from the kickoff list:
 - **`core` becomes `engine`**, because `core` collides with Rust's built-in crate.
 - **`net` splits into `mux` and `tailnet`**, so the viewer never compiles tailscale-rs and the mux can be tested
   over plain sockets.
+- **`host` splits into `daemon` and `agent`**, so the part that faces the network cannot even link code that sees the screen.
 - **The viewer is pure Rust**, so there is no FFI crate. Every crate except `mac-sys` forbids `unsafe`.
 - **`spikes/` is separate**, so throwaway code never enters the product tree.
 

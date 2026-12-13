@@ -1,7 +1,6 @@
 # ADR 0006: Exact changed pixels first, video only for what is too big
 
-- **Status:** proposed (2026-12-13). The measurements are done; the owner approves the codec with the
-  [M1 plan](../m1-plan.md).
+- **Status:** accepted (2026-12-13), together with the [M1 plan](../m1-plan.md)
 - **Spike:** S4, code in [spikes/s4-encode](../../spikes/s4-encode)
 - **Test setup:** Mac mini M1, macOS 26.6.2, started over SSH. The program draws its own pictures: an editor with
   colored source code, in HiDPI, changed the way a developer changes it.

@@ -1,4 +1,6 @@
-# M1 proposal: a first version you can use
+# M1 plan: a first version you can use
+
+**Status:** approved 2026-12-13. Step 1 is in progress.
 
 You open a window on the MacBook, see the mini, log in with your macOS password, and work. Typing and scrolling text come
 first.
@@ -30,7 +32,7 @@ the encryption are on from step 1.
 1. The host creates the virtual display in the size of your window and captures it at up to 120 frames per second.
 2. It compares each frame with **what the viewer has confirmed or will surely get**, not just with the last frame. So a
    slow connection skips frames and never builds a queue.
-3. It sends moved areas and changed tiles, smallest changes first, in the post-quantum QUIC connection from S9.
+3. It sends moved areas and changed tiles in the post-quantum QUIC connection from S9.
 4. The viewer applies a change as one piece, so you never see half of it.
 
 Keys and mouse have their own stream and never wait behind pixels.
@@ -38,7 +40,7 @@ Keys and mouse have their own stream and never wait behind pixels.
 ## Code
 
 The product starts here, in `crates/` as laid out in the [M0 plan](m0-plan.md#3-workspace-layout): `proto`, `engine`, `mux`,
-`tailnet`, `mac-sys`, `host` and `viewer`. Spike code is not copied as is; its findings and tests are. Parsers get
+`tailnet`, `mac-sys`, `daemon`, `agent` and `viewer`. Spike code is not copied as is; its findings and tests are. Parsers get
 size limits and fuzzing from the first commit.
 
 ## Decisions
@@ -51,7 +53,7 @@ size limits and fuzzing from the first commit.
 
 ## What I need from you
 
-- **Step 1:** once, allow the new app to record the screen, in `s7test` on the mini. The mini has no monitor, so this goes
-  through Apple's Screen Sharing.
+- **Step 1:** once, run the agent's install script with `sudo`, then allow the new app to record the screen, in `s7test` on
+  the mini. The mini has no monitor, so this goes through Apple's Screen Sharing.
 - **Step 3:** run one install command with `sudo`, because a service that starts at boot needs it. I will show you what it
   does first. It is a plain script; the signed installer stays in M4.
