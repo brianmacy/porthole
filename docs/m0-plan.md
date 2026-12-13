@@ -213,8 +213,8 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Pass:** median repeatable within 4 ms (one camera frame) across 5 runs.
 
 ### S7. Login-page capture and input (added, go/no-go)
-- **Status 2026-12-13:** capture, pointer and typing work on the login page and lock screen of macOS 26.6.2. A full
-  login and the restart case are still to test. See [ADR 0001](adr/0001-login-page-capture-and-input.md).
+- **Status 2026-12-13:** our program logs in after a logout and unlocks the lock screen by itself on macOS 26.6.2.
+  The restart case is still to test. See [ADR 0001](adr/0001-login-page-capture-and-input.md).
 - **Measure:** with a signed agent in the LoginWindow session: is the captured image real or black; do injected keys
   and clicks land; does it survive the switch into the user session. Test after a reboot, after a logout, and on the
   lock screen. Record which permissions and entitlements are needed.

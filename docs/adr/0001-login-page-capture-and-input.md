@@ -1,6 +1,6 @@
 # ADR 0001: Login page capture and input from a LaunchAgent
 
-- **Status:** accepted for the basics; a full login and the restart case are still to test (2026-12-13)
+- **Status:** accepted for login after a logout and for unlocking; the restart case is still to test (2026-12-13)
 - **Spike:** S7, code in [spikes/s7-login](../../spikes/s7-login)
 - **Test Mac:** Mac mini M1, macOS 26.6.2, FileVault on, display is a JetKVM
 
@@ -19,6 +19,13 @@ Each run captured at 1280x800, moved the pointer, typed two characters and delet
 | Login page, run 1 | without marker | works | invalid | invalid: a macOS prompt and the user's mouse interfered |
 | Login page, run 2 | without marker | works | 490.5 pt | **fails**, no pixels changed |
 | Login page, run 3 | with marker | works | 0.0 pt | works |
+
+Then, in a throwaway account, with nobody touching the Mac:
+
+| Case | Result |
+|---|---|
+| Log in after a logout | works: password typed, Return pressed, desktop started within 1 s. One run. |
+| Unlock the lock screen | works, 99 of 99, in the S8 run ([ADR 0002](0002-lock-on-connect.md)) |
 
 - At the login page the agent runs as root. In run 3 its capture was set up 0.4 s after it started.
 - The first stream at the login page stops within a second (ScreenCaptureKit error -3815, no displays) while the
@@ -50,8 +57,8 @@ script now fails if it is missing.
 
 ## Not tested yet
 
-- Logging in or unlocking completely through our own capture and input, which the pass criteria require.
-- Mouse clicks.
+- Whether mouse clicks do anything. The login test clicked the password field with the pointer 0.0 pt off, but that
+  field already had the keyboard, so the click proves nothing. Choosing another user would.
 - The login page after a restart. With FileVault on, that needs `fdesetup authrestart` or FileVault turned off.
 
 ## Sources
