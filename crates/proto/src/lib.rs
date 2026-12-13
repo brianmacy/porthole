@@ -53,7 +53,8 @@ impl Size {
         width: 5120,
         height: 2880,
     };
-    const MIN: Self = Self {
+    /// The smallest screen.
+    pub const MIN: Self = Self {
         width: 640,
         height: 400,
     };

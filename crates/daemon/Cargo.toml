@@ -16,6 +16,9 @@ tailnet.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
+[dev-dependencies]
+engine.workspace = true
+
 [[bin]]
 name = "rdd"
 path = "src/main.rs"

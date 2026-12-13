@@ -35,14 +35,14 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_saphyr::from_str(&text).with_context(|| path.display().to_string())
 }
 
-/// Logs to stderr. `RUST_LOG` chooses how much.
-pub fn start_logging() {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "warn,rdd=info,rd_agent=info,rd_viewer=info,tailnet=info".into());
+/// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.
+pub fn start_logging(filter: &str) -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(filter)
+        .with_env_filter(EnvFilter::builder().parse(filter)?)
         .with_writer(std::io::stderr)
+        .with_ansi(false)
         .init();
+    Ok(())
 }
 
 #[cfg(test)]

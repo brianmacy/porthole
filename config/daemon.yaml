@@ -1,4 +1,5 @@
 # Settings of rdd, the service on the host. Paths are relative to where it starts.
+log: warn,rdd=info,tailnet=info
 tailnet:
   auth_key_file: auth-key           # only for joining the first time; delete it afterwards
   state_file: state/node.json       # the node's own keys

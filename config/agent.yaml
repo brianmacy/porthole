@@ -1,4 +1,5 @@
 # Settings of rd-agent, which runs in the user's login session on the host.
+log: warn,rd_agent=info
 daemon:
   socket: /Library/RemoteDesktop/run/agent.sock
   uid: 501                          # the user that rdd runs as (`id -u`)

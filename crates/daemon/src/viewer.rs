@@ -16,7 +16,7 @@ use crate::agent::Agents;
 /// For the viewer's first message, and for the last one to arrive there.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// An agent needs a moment to connect again after a session, and to create the screen.
-const AGENT_PATIENCE: Duration = Duration::from_secs(10);
+const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// Serves viewers until the endpoint closes. A new viewer replaces the one before.
 pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>) -> Result<()> {
@@ -123,5 +123,180 @@ async fn pictures(
     tokio::select! {
         result = updates => result,
         result = confirmations => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, net::SocketAddr, os::unix::fs::MetadataExt, path::PathBuf};
+
+    use engine::{Frame, Picture, Receiver, Sender};
+    use mux::{HOST_NAME, Keys, Side, Transport};
+    use proto::Update;
+    use tokio::net::UnixStream;
+
+    use super::*;
+    use crate::agent;
+
+    /// A daemon on this Mac's own network, with keys for both sides.
+    struct Daemon {
+        folder: PathBuf,
+        address: SocketAddr,
+        transport: Transport,
+    }
+
+    impl Daemon {
+        /// `uid` is the agent's user, by default ours.
+        fn start(test: &str, uid: Option<u32>) -> Self {
+            let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
+            mux::generate(&folder, Side::Host).unwrap();
+            mux::generate(&folder, Side::Viewer).unwrap();
+            let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
+            let transport = mux::load::<crate::Config>(example.as_ref())
+                .unwrap()
+                .transport;
+            let uid = uid.unwrap_or_else(|| fs::metadata(&folder).unwrap().uid());
+            let socket = folder.join("agent.sock");
+            let agents = agent::listen(&agent::Config { socket, uid }).unwrap();
+            let keys = Keys::load(&folder, Side::Host).unwrap();
+            let server = mux::host_config(keys, &transport).unwrap();
+            let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
+            let address = endpoint.local_addr().unwrap();
+            tokio::spawn(serve(endpoint, agents));
+            Self {
+                folder,
+                address,
+                transport,
+            }
+        }
+
+        async fn agent(&self) -> UnixStream {
+            let socket = self.folder.join("agent.sock");
+            UnixStream::connect(socket).await.unwrap()
+        }
+
+        async fn viewer(&self, version: u16) -> (Connection, SendStream, RecvStream) {
+            let mut endpoint = Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
+            let keys = Keys::load(&self.folder, Side::Viewer).unwrap();
+            endpoint.set_default_client_config(mux::viewer_config(keys, &self.transport).unwrap());
+            let connection = endpoint.connect(self.address, HOST_NAME).unwrap();
+            let connection = connection.await.unwrap();
+            let (mut send, receive) = connection.open_bi().await.unwrap();
+            let size = size();
+            mux::write(&mut send, &FromViewer::Hello { version, size })
+                .await
+                .unwrap();
+            (connection, send, receive)
+        }
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.folder).unwrap();
+        }
+    }
+
+    fn size() -> Size {
+        Size::new(800, 600).unwrap()
+    }
+
+    /// A different picture every time.
+    fn pixels(number: usize) -> Vec<u8> {
+        (0..800 * 600 * 4)
+            .map(|i| (i / 999 * (number + 1) % 251) as u8)
+            .collect()
+    }
+
+    /// Sends `count` pictures, and returns what the viewer confirmed.
+    async fn serve_pictures(mut stream: UnixStream, count: usize) -> Result<Vec<u64>> {
+        let ToAgent::Start { size } = mux::read(&mut stream).await? else {
+            bail!("no start");
+        };
+        mux::write(&mut stream, &FromAgent::Started { size }).await?;
+        let mut sender = Sender::new(size)?;
+        let mut confirmed = Vec::new();
+        for number in 0..count {
+            let pixels = pixels(number);
+            let frame = Frame::new(&pixels, 800 * 4, 800, 600).unwrap();
+            let body = sender.update(&frame)?.unwrap().body;
+            let sequence = number as u64;
+            let update = FromAgent::Update(Update { sequence, body });
+            mux::write(&mut stream, &update).await?;
+            let ToAgent::Shown { sequence, window } = mux::read(&mut stream).await? else {
+                bail!("started twice");
+            };
+            ensure!(window > 0, "no window");
+            confirmed.push(sequence);
+        }
+        let reason = "that was all".to_owned();
+        mux::write(&mut stream, &FromAgent::Failed { reason }).await?;
+        Ok(confirmed)
+    }
+
+    #[tokio::test]
+    async fn pictures_arrive_exactly_and_the_reason_for_the_end_too() {
+        let daemon = Daemon::start("pictures", None);
+        let agent = tokio::spawn(serve_pictures(daemon.agent().await, 20));
+        let (_connection, mut send, mut receive) = daemon.viewer(VERSION).await;
+        let welcome = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(welcome, ToViewer::Welcome { size: size() });
+        let mut viewer = Receiver::new(size()).unwrap();
+        for number in 0..20 {
+            let ToViewer::Update(update) = mux::read(&mut receive).await.unwrap() else {
+                panic!("not an update");
+            };
+            viewer.apply(&update.body).unwrap();
+            let whole = engine::Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            };
+            let picture: &Picture = viewer.picture();
+            assert!(picture.from(&whole) == pixels(number));
+            let sequence = update.sequence;
+            mux::write(&mut send, &FromViewer::Shown { sequence })
+                .await
+                .unwrap();
+        }
+        let reason = "that was all".into();
+        let goodbye = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(goodbye, ToViewer::Goodbye { reason });
+        let confirmed = agent.await.unwrap().unwrap();
+        assert_eq!(confirmed, (0..20).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_new_viewer_replaces_the_old_one() {
+        let daemon = Daemon::start("replace", None);
+        let _agent = tokio::spawn(serve_pictures(daemon.agent().await, 1));
+        let (first, _send, mut receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        // The agent has not noticed yet and connects later.
+        let (_second, _send, mut receive) = daemon.viewer(VERSION).await;
+        let reason = first.closed().await.to_string();
+        assert!(reason.contains("another viewer"), "{reason}");
+        let _agent = tokio::spawn(serve_pictures(daemon.agent().await, 1));
+        let welcome = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(welcome, ToViewer::Welcome { size: size() });
+    }
+
+    #[tokio::test]
+    async fn says_why_it_refuses() {
+        let goodbye = async |daemon: &Daemon, version| {
+            let (_connection, _send, mut receive) = daemon.viewer(version).await;
+            match mux::read(&mut receive).await.unwrap() {
+                ToViewer::Goodbye { reason } => reason,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Another user's agent does not count.
+        let daemon = Daemon::start("refuse", Some(u32::MAX));
+        let mut agent = daemon.agent().await;
+        assert!(mux::read::<ToAgent>(&mut agent).await.is_err());
+        let reason = goodbye(&daemon, VERSION).await;
+        assert!(reason.contains("nobody is logged in"), "{reason}");
+        let reason = goodbye(&daemon, VERSION + 1).await;
+        assert!(reason.contains("version"), "{reason}");
     }
 }

@@ -18,6 +18,8 @@ const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd keys FOLDER";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    /// How much to log.
+    log: String,
     tailnet: tailnet::Config,
     /// Holds host.key, host.pem and viewer.pem.
     keys: PathBuf,
@@ -27,7 +29,6 @@ struct Config {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    mux::start_logging();
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().context(USAGE)?;
     let path = PathBuf::from(arguments.next().context(USAGE)?);
@@ -39,6 +40,7 @@ async fn main() -> Result<()> {
 }
 
 async fn run(config: Config) -> Result<()> {
+    mux::start_logging(&config.log)?;
     let server = mux::host_config(Keys::load(&config.keys, Side::Host)?, &config.transport)?;
     let agents = agent::listen(&config.agent)?;
     let socket = tailnet::join(config.tailnet).await?;

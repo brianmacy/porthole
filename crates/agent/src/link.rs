@@ -1,6 +1,10 @@
 //! The connection to the daemon. Each one serves a single session.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use mac_sys::capture::{Capture, Captured, Event};
@@ -33,15 +37,17 @@ pub struct Config {
 pub async fn run(config: crate::Config) -> Result<()> {
     let screen = Screen::new(config.screen);
     loop {
+        let started = Instant::now();
         match connect(&config.daemon).await {
             Ok(stream) => match session(stream, &screen, config.report_seconds).await {
                 Ok(()) => info!("the session ended"),
                 Err(e) => info!("the session ended: {e:#}"),
             },
-            Err(e) => {
-                debug!("no daemon: {e:#}");
-                sleep(RETRY).await;
-            }
+            Err(e) => debug!("no daemon: {e:#}"),
+        }
+        // Be ready for the next viewer at once, unless nothing works.
+        if started.elapsed() < RETRY {
+            sleep(RETRY).await;
         }
     }
 }

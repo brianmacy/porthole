@@ -16,6 +16,8 @@ use tracing::{error, warn};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    /// How much to log.
+    log: String,
     daemon: link::Config,
     screen: screen::Config,
     /// How often to log speed and delay. 0 is never.
@@ -23,11 +25,11 @@ struct Config {
 }
 
 fn main() -> Result<()> {
-    mux::start_logging();
     let path = std::env::args()
         .nth(1)
         .context("usage: rd-agent CONFIG.yaml")?;
     let config: Config = mux::load(&PathBuf::from(path))?;
+    mux::start_logging(&config.log)?;
     if !mac_sys::capture::allowed() {
         warn!("allow this program under Screen & System Audio Recording in System Settings");
     }

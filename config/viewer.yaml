@@ -1,0 +1,9 @@
+# Settings of rd-viewer. Paths are relative to where it starts.
+log: warn,rd_viewer=info
+connection:
+  host: remote-desktop:4500         # the host's name or address on the tailnet
+  keys: keys                        # made with `rd-viewer keys keys`; add the host's host.pem
+  transport:
+    mtu: 1252                       # fits Tailscale's 1280-byte packets
+    idle_timeout_ms: 10000
+window: { width: 1280, height: 800 }  # in points; the host's screen gets the window's size
