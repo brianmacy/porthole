@@ -36,7 +36,7 @@ agent has the marker that lets it type at the login page.
 The same app is for both sides. Copy it to each Mac.
 
 The build fetches a fixed version of [our fork of tailscale-rs](adr/0003-tailscale-node-in-the-host.md#our-fork), such as
-`0.8.0+brianmacy.5`.
+`0.8.0+brianmacy.7`.
 
 ### The version
 
