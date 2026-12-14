@@ -15,8 +15,8 @@ use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
     NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowDelegate,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment, NSView,
+    NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -24,12 +24,14 @@ use objc2_foundation::{
     NSObjectProtocol, NSString, ns_string,
 };
 
-use crate::{porthole, window::new_window};
+use crate::{
+    porthole,
+    window::{label, new_window, picture},
+};
 
 const PICTURE: f64 = 120.0;
 const TILE: CGSize = CGSize::new(168.0, 188.0);
 const MARGIN: f64 = 20.0;
-const HINT: f64 = 52.0;
 
 /// One Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +73,6 @@ pub enum Choice {
     Forget(String),
     /// The button of [`Contents::Message`].
     Act,
-    /// The button of the hint at the bottom.
-    FollowHint,
     /// The window was closed.
     Closed,
 }
@@ -117,10 +117,6 @@ define_class!(
             (self.ivars().handler)(Choice::Act);
         }
 
-        #[unsafe(method(followHint:))]
-        fn follow_hint(&self, _: &NSButton) {
-            (self.ivars().handler)(Choice::FollowHint);
-        }
     }
 );
 
@@ -178,9 +174,7 @@ pub struct Devices(MainThreadBound<Parts>);
 struct Parts {
     window: Retained<NSWindow>,
     controller: Retained<Controller>,
-    /// Above the hint.
     body: Retained<NSView>,
-    hint: RefCell<Option<Retained<NSView>>>,
     shown: RefCell<Option<Contents>>,
 }
 
@@ -205,11 +199,6 @@ impl Devices {
         run_on_main(|main| self.0.get(main).show(main, contents));
     }
 
-    /// A line at the bottom with a button, or nothing.
-    pub fn set_hint(&self, hint: Option<(&str, &str)>) {
-        run_on_main(|main| self.0.get(main).set_hint(main, hint));
-    }
-
     /// Opens it again after it was closed, or puts it in front.
     pub fn bring_back(&self) {
         run_on_main(|main| {
@@ -218,12 +207,13 @@ impl Devices {
         });
     }
 
-    /// Tells the user something, or asks a question if there is an `action`. `answer` gets whether the user chose it.
+    /// Tells the user something, or asks a question if there are two `buttons`. `answer` gets whether the user chose the
+    /// first one.
     pub fn ask(
         &self,
         title: &str,
         text: &str,
-        action: Option<&str>,
+        buttons: Option<(&str, &str)>,
         answer: impl FnOnce(bool) + Send + 'static,
     ) {
         run_on_main(|main| {
@@ -232,11 +222,12 @@ impl Devices {
             let alert = NSAlert::new(main);
             alert.setMessageText(&NSString::from_str(title));
             alert.setInformativeText(&NSString::from_str(text));
-            alert.addButtonWithTitle(&NSString::from_str(action.unwrap_or("OK")));
-            if action.is_some() {
-                alert.addButtonWithTitle(ns_string!("Cancel"));
+            let (first, second) = buttons.unzip();
+            alert.addButtonWithTitle(&NSString::from_str(first.unwrap_or("OK")));
+            if let Some(second) = second {
+                alert.addButtonWithTitle(&NSString::from_str(second));
             }
-            let is_question = action.is_some();
+            let is_question = second.is_some();
             let answer = Cell::new(Some(answer));
             let done = RcBlock::new(move |button| {
                 if let Some(answer) = answer.take() {
@@ -249,27 +240,8 @@ impl Devices {
 
     /// What the window looks like, as a PNG. Needs no permission.
     pub fn picture(&self) -> Result<Vec<u8>> {
-        run_on_main(|main| {
-            let view = self.0.get(main).window.contentView();
-            let view = view.context("the window has no contents")?;
-            let bitmap = view.bitmapImageRepForCachingDisplayInRect(view.bounds());
-            let bitmap = bitmap.context("no memory for the picture")?;
-            view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
-            porthole::png(&bitmap)
-        })
+        run_on_main(|main| picture(&self.0.get(main).window))
     }
-}
-
-fn label(
-    main: MainThreadMarker,
-    text: &str,
-    font: &NSFont,
-    color: &NSColor,
-) -> Retained<NSTextField> {
-    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), main);
-    label.setFont(Some(font));
-    label.setTextColor(Some(color));
-    label
 }
 
 /// Two centered lines, the second one quieter.
@@ -326,7 +298,6 @@ impl Parts {
             window,
             controller,
             body,
-            hint: RefCell::default(),
             shown: RefCell::default(),
         })
     }
@@ -422,7 +393,7 @@ impl Parts {
     ) -> Retained<NSButton> {
         let target: &AnyObject = &self.controller;
         let title = NSString::from_str(title);
-        // SAFETY: only called with `act:` and `followHint:`, which the controller implements.
+        // SAFETY: only called with `act:`, which the controller implements.
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(&title, Some(target), Some(action), main)
         };
@@ -482,42 +453,6 @@ impl Parts {
                 | NSAutoresizingMaskOptions::ViewMaxYMargin,
         );
         block
-    }
-
-    fn set_hint(&self, main: MainThreadMarker, hint: Option<(&str, &str)>) {
-        let Some(all) = self.window.contentView() else {
-            return;
-        };
-        if let Some(old) = self.hint.take() {
-            old.removeFromSuperview();
-        }
-        let size = all.bounds().size;
-        let space = if hint.is_some() { HINT } else { 0.0 };
-        let above = CGSize::new(size.width, size.height - space);
-        self.body
-            .setFrame(CGRect::new(CGPoint::new(0.0, space), above));
-        let Some((text, action)) = hint else {
-            return;
-        };
-        let bar = CGRect::new(CGPoint::ZERO, CGSize::new(size.width, space));
-        let bar = NSView::initWithFrame(NSView::alloc(main), bar);
-        bar.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        let button = self.button(main, action, sel!(followHint:));
-        let taken = button.frame().size;
-        let left = size.width - MARGIN - taken.width;
-        button.setFrameOrigin(CGPoint::new(left, (space - taken.height) / 2.0));
-        button.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-        let small = NSFont::systemFontOfSize(12.0);
-        let text = label(main, text, &small, &NSColor::secondaryLabelColor());
-        let width = left - 2.0 * MARGIN;
-        let height = text.sizeThatFits(CGSize::new(width, 100.0)).height;
-        let corner = CGPoint::new(MARGIN, (space - height) / 2.0);
-        text.setFrame(CGRect::new(corner, CGSize::new(width, height)));
-        text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
-        bar.addSubview(&text);
-        bar.addSubview(&button);
-        all.addSubview(&bar);
-        self.hint.replace(Some(bar));
     }
 }
 

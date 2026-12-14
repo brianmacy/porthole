@@ -6,7 +6,8 @@ use anyhow::{Error, Result};
 use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
-    input,
+    input, keyboard,
+    settings::{self, Setting, Settings as SettingsWindow},
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
@@ -20,6 +21,7 @@ use crate::{
     Config,
     known::Known,
     session::{self, Session, Target},
+    settings::Settings,
     tailnet::{self, Host, Tailnet},
 };
 
@@ -29,9 +31,14 @@ const FAREWELL: Duration = Duration::from_secs(1);
 const ACCESSIBILITY: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
+const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
+
 pub enum Event {
     App(app::Event),
     Choice(Choice),
+    Setting(settings::Choice),
+    /// Whether macOS's own shortcuts shall go to the hosts.
+    Shortcuts(bool),
     Found(Result<Option<Tailnet>>),
     /// Which key a host has.
     Met(Host, Result<Identity>),
@@ -53,7 +60,9 @@ struct Desk {
     meeting: Vec<String>,
     sessions: HashMap<String, Session>,
     running: JoinSet<(String, Result<()>)>,
-    shortcuts: Option<bool>,
+    settings: Settings,
+    settings_window: SettingsWindow,
+    settings_open: bool,
 }
 
 /// Returns when the user quits.
@@ -69,9 +78,18 @@ pub async fn run(
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Choice(choice)))
     })?;
+    let action = "Open System Settings";
+    let settings_window = SettingsWindow::new(SHORTCUTS, action, {
+        let send = send.clone();
+        // Nobody listens only while the program ends.
+        move |choice| drop(send.send(Event::Setting(choice)))
+    })?;
     let mut ticks = interval(Duration::from_secs(config.search_seconds.max(1)));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut desk = Desk {
+        settings: Settings::load(data.join("settings.yaml"))?,
+        settings_window,
+        settings_open: false,
         known: Known::load(data.join("hosts.yaml"))?,
         config,
         keys,
@@ -83,12 +101,15 @@ pub async fn run(
         meeting: Vec::new(),
         sessions: HashMap::new(),
         running: JoinSet::new(),
-        shortcuts: None,
     };
     desk.show();
+    desk.offer_shortcuts();
     loop {
         tokio::select! {
-            _ = ticks.tick() => desk.look_around(),
+            _ = ticks.tick() => {
+                desk.look_around();
+                desk.show_settings();
+            }
             Some(ended) = desk.running.join_next() => desk.ended(ended?),
             Some(event) = events.recv() => {
                 if !desk.handle(event) {
@@ -96,7 +117,7 @@ pub async fn run(
                 }
             }
         }
-        if !desk.window_open && desk.sessions.is_empty() {
+        if !desk.window_open && !desk.settings_open && desk.sessions.is_empty() {
             break;
         }
     }
@@ -120,6 +141,18 @@ impl Desk {
                 self.window.bring_back();
                 self.look_around();
             }
+            // They may have been in System Settings.
+            Event::App(app::Event::Returned) => self.show_settings(),
+            Event::App(app::Event::Settings) => {
+                self.settings_open = true;
+                self.show_settings();
+                self.settings_window.bring_forward();
+            }
+            Event::Setting(settings::Choice::Switched(on)) | Event::Shortcuts(on) => {
+                self.use_shortcuts(on);
+            }
+            Event::Setting(settings::Choice::Act) => self.ask_macos(),
+            Event::Setting(settings::Choice::Closed) => self.settings_open = false,
             Event::Choice(Choice::Closed) => self.window_open = false,
             Event::Choice(Choice::Connect(id)) => self.connect(&id),
             Event::Choice(Choice::Forget(id)) => {
@@ -128,11 +161,6 @@ impl Desk {
                 }
             }
             Event::Choice(Choice::Act) => self.open("tailscale://"),
-            Event::Choice(Choice::FollowHint) => {
-                // Puts the app into the list that the page shows.
-                input::allowed();
-                self.open(ACCESSIBILITY);
-            }
             Event::Found(found) => {
                 self.searching = false;
                 if let Err(e) = &found {
@@ -167,14 +195,69 @@ impl Desk {
         self.window.ask(title, &format!("{error:#}."), None, |_| {});
     }
 
+    /// Asks the user when the app runs for the first time.
+    fn offer_shortcuts(&mut self) {
+        if let Some(on) = self.settings.shortcuts() {
+            return keyboard::take_shortcuts(on);
+        }
+        if input::is_allowed() {
+            // Whoever has allowed it already wants it.
+            return self.use_shortcuts(true);
+        }
+        let text = "They and other shortcuts of macOS would then work on the remote Mac while you use its window, instead \
+                    of here. macOS will ask you to turn on Porthole under Accessibility.\n\nYou can change this later in \
+                    Porthole’s settings.";
+        let send = self.send.clone();
+        // Nobody listens only while the program ends.
+        let answer = move |yes| drop(send.send(Event::Shortcuts(yes)));
+        let buttons = Some(("Send Them", "Keep Them Here"));
+        self.window
+            .ask(&format!("{SHORTCUTS}?"), text, buttons, answer);
+    }
+
+    fn use_shortcuts(&mut self, on: bool) {
+        match self.settings.set_shortcuts(on) {
+            Ok(()) => {
+                keyboard::take_shortcuts(on);
+                if on && !input::is_allowed() {
+                    self.ask_macos();
+                }
+            }
+            Err(e) => self.tell("The setting could not be saved", &e),
+        }
+        self.show_settings();
+    }
+
+    /// Only the user can allow it, in System Settings.
+    fn ask_macos(&self) {
+        // Puts the app into the list that the page shows.
+        input::allowed();
+        self.open(ACCESSIBILITY);
+    }
+
+    fn show_settings(&self) {
+        let on = self.settings.shortcuts() == Some(true);
+        let allowed = input::is_allowed();
+        let note = match (on, allowed) {
+            (false, _) => "They and other shortcuts of macOS stay on this Mac.",
+            (true, true) => {
+                "They and other shortcuts of macOS work on the remote Mac while you use its window."
+            }
+            (true, false) => {
+                "macOS does not allow this yet, so they stay on this Mac. Turn on Porthole in System Settings, under \
+                 Privacy & Security → Accessibility."
+            }
+        };
+        self.settings_window.show(Setting {
+            on,
+            note,
+            can_act: on && !allowed,
+        });
+    }
+
     fn look_around(&mut self) {
         if !self.window_open {
             return;
-        }
-        let allowed = input::is_allowed();
-        if self.shortcuts.replace(allowed) != Some(allowed) {
-            let text = "Command-Space and Command-Tab stay on this Mac until you allow Porthole to take them.";
-            self.window.set_hint((!allowed).then_some((text, "Allow")));
         }
         if !self.searching {
             self.searching = true;
@@ -241,7 +324,8 @@ impl Desk {
                 let title = format!("Is this {name}?");
                 let send = self.send.clone();
                 let answer = move |yes| drop(send.send(Event::Answered(host, key, yes)));
-                self.window.ask(&title, &text, Some("Connect"), answer);
+                self.window
+                    .ask(&title, &text, Some(("Connect", "Cancel")), answer);
             }
         }
     }

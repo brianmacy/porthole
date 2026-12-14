@@ -6,10 +6,11 @@ pub mod clipboard;
 pub mod devices;
 pub mod display;
 pub mod input;
-mod keyboard;
+pub mod keyboard;
 pub mod porthole;
 pub mod power;
 pub mod session;
+pub mod settings;
 pub mod window;
 
 use std::{sync::mpsc, time::Duration};

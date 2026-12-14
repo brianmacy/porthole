@@ -11,8 +11,8 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSTextField, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
@@ -26,7 +26,7 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
-use crate::keyboard;
+use crate::{keyboard, porthole};
 
 /// Blue, green, red, unused: the order in which the host captures.
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
@@ -253,6 +253,28 @@ pub(crate) fn new_window(
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str(title));
     window
+}
+
+/// The contents of a window as a PNG.
+pub(crate) fn picture(window: &NSWindow) -> Result<Vec<u8>> {
+    let view = window.contentView().context("the window has no contents")?;
+    let bitmap = view.bitmapImageRepForCachingDisplayInRect(view.bounds());
+    let bitmap = bitmap.context("no memory for the picture")?;
+    view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+    porthole::png(&bitmap)
+}
+
+/// Text that the user cannot change.
+pub(crate) fn label(
+    main: MainThreadMarker,
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
+) -> Retained<NSTextField> {
+    let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), main);
+    label.setFont(Some(font));
+    label.setTextColor(Some(color));
+    label
 }
 
 /// Passes on what the user types and clicks in the window, while it has the keyboard.

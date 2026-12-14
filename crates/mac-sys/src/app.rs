@@ -13,8 +13,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFString, CFUserNotification};
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSObject, NSObjectProtocol, NSString, NSURL,
-    ns_string,
+    NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSObject, NSObjectProtocol,
+    NSString, NSURL, ns_string,
 };
 use tracing::{info, warn};
 
@@ -107,6 +107,10 @@ pub enum Event {
     Quit,
     /// The user clicked the app in the Dock.
     Reopened,
+    /// The user comes back from another app.
+    Returned,
+    /// The user chose Settings in the menu.
+    Settings,
 }
 
 define_class!(
@@ -131,6 +135,18 @@ define_class!(
         fn reopened(&self, _: &NSApplication, _: bool) -> bool {
             self.ivars()(Event::Reopened);
             false
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn returned(&self, _: &NSNotification) {
+            self.ivars()(Event::Returned);
+        }
+    }
+
+    impl Delegate {
+        #[unsafe(method(showSettings:))]
+        fn show_settings(&self, _: &NSMenuItem) {
+            self.ivars()(Event::Settings);
         }
     }
 );
@@ -165,7 +181,7 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         let item = NSMenuItem::new(main);
         let menu = NSMenu::initWithTitle(NSMenu::alloc(main), title);
         for (title, action, key) in items {
-            // SAFETY: NSApplication and NSWindow implement these, and take any sender.
+            // SAFETY: NSApplication, its delegate and NSWindow implement these for a menu item.
             unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
         }
         item.setSubmenu(Some(&menu));
@@ -178,6 +194,11 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
                 ns_string!("About Porthole"),
                 sel!(orderFrontStandardAboutPanel:),
                 ns_string!(""),
+            ),
+            (
+                ns_string!("Settings…"),
+                sel!(showSettings:),
+                ns_string!(","),
             ),
             (ns_string!("Hide Porthole"), sel!(hide:), ns_string!("h")),
             (

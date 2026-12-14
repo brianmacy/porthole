@@ -2,12 +2,13 @@
 //! reach the host.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
 };
 
+use dispatch2::run_on_main;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
@@ -18,13 +19,24 @@ type Handler = Rc<dyn Fn(&NSEvent)>;
 thread_local! {
     /// Used only on the main thread. Stays until the program ends.
     static TAP: OnceCell<CFRetained<CFMachPort>> = const { OnceCell::new() };
+    /// Whether the user wants that.
+    static WANTED: Cell<bool> = const { Cell::new(false) };
     /// Who has the keyboard.
     static OWNER: RefCell<Option<Handler>> = const { RefCell::new(None) };
 }
 
-/// `handler` gets every key from now on. This needs the Accessibility permission. Without it, macOS keeps its own
-/// shortcuts and the window gets all other keys as usual.
+/// Whether macOS's own shortcuts go to our windows too, from the next time that one gets the keyboard. At first they do
+/// not. This needs the Accessibility permission.
+pub fn take_shortcuts(take: bool) {
+    run_on_main(|_| WANTED.set(take));
+}
+
+/// `handler` gets every key from now on, if the user wants that and macOS allows it. Otherwise macOS keeps its own
+/// shortcuts, and the window gets all other keys as usual.
 pub(crate) fn take(_: MainThreadMarker, handler: Handler) {
+    if !WANTED.get() {
+        return;
+    }
     OWNER.set(Some(handler));
     TAP.with(|cell| {
         if cell.get().is_none()

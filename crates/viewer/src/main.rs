@@ -4,6 +4,7 @@
 mod desk;
 mod known;
 mod session;
+mod settings;
 mod tailnet;
 
 use std::{env, path::PathBuf, process, thread};

@@ -74,8 +74,9 @@ lost connection locks it after `lock_after_seconds`, so a short interruption or 
 ## Keys and shortcuts
 
 While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Command-Space,
-Command-Tab and other shortcuts of macOS itself go there too if you allow Porthole under Accessibility on your own Mac. Click
-outside the window to get your keyboard back, and close it to quit.
+Command-Tab and other shortcuts of macOS itself go there too if you want that: Porthole asks when it first runs, and Porthole →
+Settings changes it later. macOS then wants you to turn on Porthole under Accessibility on your own Mac. Click outside the window
+to get your keyboard back, and close it to quit.
 
 The viewer does not see the host's wallpaper, because a moving one costs more than everything else together. `hidden_apps` in
 [config/agent.yaml](config/agent.yaml) decides that.

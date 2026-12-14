@@ -8,6 +8,7 @@ use mac_sys::{
     app,
     devices::{Contents, Devices, Item},
     porthole,
+    settings::{Setting, Settings},
 };
 
 fn main() -> Result<()> {
@@ -43,12 +44,7 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     };
     let one = item("mac-mini", "Ready", true);
     window.show(Contents::Items(vec![one.clone()]));
-    window.set_hint(Some((
-        "Command-Space and Command-Tab stay on this Mac until you allow Porthole to take them.",
-        "Allow",
-    )));
     save("one.png")?;
-    window.set_hint(None);
     window.show(Contents::Items(vec![
         one,
         item("office-mac-studio-with-a-long-name", "New", true),
@@ -67,5 +63,37 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         text: "Porthole reaches your Macs through the Tailscale app on this Mac.".to_owned(),
         button: Some("Open Tailscale".to_owned()),
     });
-    save("tailscale.png")
+    save("tailscale.png")?;
+
+    let settings = Settings::new(
+        "Send Command-Space and Command-Tab to the remote Mac",
+        "Open System Settings",
+        |_| {},
+    )?;
+    settings.bring_forward();
+    for (name, on, note, can_act) in [
+        (
+            "settings-off.png",
+            false,
+            "They and other shortcuts of macOS stay on this Mac.",
+            false,
+        ),
+        (
+            "settings-on.png",
+            true,
+            "They and other shortcuts of macOS work on the remote Mac while you use its window.",
+            false,
+        ),
+        (
+            "settings-asking.png",
+            true,
+            "macOS does not allow this yet, so they stay on this Mac. Turn on Porthole in System Settings, under Privacy & Security → Accessibility.",
+            true,
+        ),
+    ] {
+        settings.show(Setting { on, note, can_act });
+        thread::sleep(Duration::from_millis(500));
+        fs::write(folder.join(name), settings.picture()?)?;
+    }
+    Ok(())
 }
