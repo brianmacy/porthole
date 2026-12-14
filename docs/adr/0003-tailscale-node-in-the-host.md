@@ -74,8 +74,8 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Repeated post-quantum handshakes were not also sent through DERP | no connection over paths with small packets | fixed in `0.8.0+brianmacy.3` |
 | A busy or stopped part of the node made its registry crash ([kameo#307](https://github.com/tqwewe/kameo/issues/307)) | the node was dead while `rdd` went on: no connections until a restart. Happened once, on 2026-12-14 | fixed in `0.8.0+brianmacy.4`. `rdd` also ends with any crash now, and launchd starts it again |
 | Shutting down while the node reconnected caused a crash | only a crash report in the log, because the program was ending anyway | fixed in `0.8.0+brianmacy.5` |
-| A blocked way back to one peer stayed blocked as long as we sent to it, see [below](#through-the-relay-and-switching-networks) | 42 s through DERP after the viewer changed its network, although the direct path was there | fixed in `0.8.0+brianmacy.6`, not tried on the mini yet |
-| Pings through DERP were not answered | `tailscale ping` timed out without a direct path. Connections worked | fixed in `0.8.0+brianmacy.6`, not tried on the mini yet |
+| A blocked way back to one peer stayed blocked as long as we sent to it, see [below](#through-the-relay-and-switching-networks) | 42 s through DERP after the viewer changed its network, although the direct path was there | fixed in `0.8.0+brianmacy.6` |
+| Pings through DERP were not answered | `tailscale ping` timed out without a direct path. Connections worked | fixed in `0.8.0+brianmacy.6` |
 | Each address without a route was logged every 5 s | filled the log | fixed in `0.8.0+brianmacy.6` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
@@ -206,7 +206,8 @@ Before each release: merge upstream's `main`, run `cargo deny check`, and read n
 
 ## Not tested or not explained
 
-- The fix for the blocked way back, on the mini: after a switch, the direct path should be back within about 10 s.
+- The fix for the blocked way back, with real Macs. It runs on the mini since 2026-12-14, but macOS has not blocked the way back since.
+  When the viewer's Wi-Fi dropped for 6 s, the direct path was back within a second and the session survived.
 - DERP over a fast connection.
 - In the second network-drop run about 9 s of replies at the start are missing, before the network went down. The test
   did not report it then; it does now. Repeating the sequence twice did not reproduce it.
