@@ -21,7 +21,7 @@ The reasons behind the design are in [docs/adr](adr). The plan is in the [M1 pla
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
-| `clipboard` | copying text on one Mac and pasting it on the other. See [ADR 0010](adr/0010-clipboard.md) |
+| `clipboard` | copying text, pictures and files on one Mac and pasting them on the other. See [ADR 0010](adr/0010-clipboard.md) |
 | `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |

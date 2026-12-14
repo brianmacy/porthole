@@ -7,7 +7,7 @@ connections, and you still get to its login page, its desktop and its terminal.
 It is free, open source ([Apache 2.0](LICENSE)), and written in Rust for macOS 26 or newer on Apple silicon.
 
 **Status:** an early version, already used every day. There is no download yet, because the first public version is not out.
-You can log in at the login page, see and use the screen, and copy and paste text. See [what is not built](#what-is-not-built).
+You can log in at the login page, see and use the screen, and copy and paste text, pictures and files. See [what is not built](#what-is-not-built).
 
 ## What it is, and who it is for
 
@@ -92,7 +92,7 @@ have set it up again and want to compare its new code.
 ### Keys and shortcuts
 
 While the window has the keyboard, every key goes to the other Mac, shortcuts such as Command-Q included. Command-Space and
-Command-Tab go there too if you chose **Send Them**. You can change that later in **Porthole → Settings… → Keyboard**. macOS then
+Command-Tab go there too if you chose **Send Them**. You can change that later in **Porthole → Settings… → Keyboard & Clipboard**. macOS then
 wants you to turn on Porthole under **Privacy & Security → Accessibility** on your own Mac.
 
 To get your keyboard back, click outside the window. To end the session, close its window. Do that before you quit Porthole, because
@@ -116,10 +116,10 @@ the connection keeps breaking, so that it does not disturb the other Mac. Click 
 Whoever connects sees only the lock screen until they have typed the macOS password. Closing the window locks the other Mac at
 once. A lost connection locks it after 30 seconds, so a short interruption or a resized window changes nothing.
 
-### Copying and pasting text
+### Copying and pasting
 
-Copy on one Mac and paste on the other, in both directions, with the usual shortcuts. **Only text** works for now. See
-[what is not built](#what-is-not-built).
+Copy on one Mac and paste on the other, in both directions, with the usual shortcuts. It works for **text, pictures, and files and
+folders** that you copy in Finder.
 
 - **On your Mac:** copy, click into Porthole's window, and paste there. What you copied before you clicked into the window is
   known to the other Mac as soon as you do.
@@ -129,9 +129,16 @@ Copy on one Mac and paste on the other, in both directions, with the usual short
   first. After a paste, the password stays on the other Mac's clipboard until something else is copied there.
 - **Not at the login page or the lock screen.** The other Mac's clipboard is closed until you have logged in, so type the macOS
   password there.
-- Text goes only when somebody pastes it, and only while you are connected. Text that comes from the other Mac is not passed on to
-  your other Apple devices. At most 4 MiB.
-- The first time, macOS may ask whether Porthole, or **Porthole Host** on the other Mac, may paste from other apps. Choose **Allow**.
+- **Large files take a while.** The app where you paste waits, for at most two minutes, and the title of Porthole's window shows how
+  far it is. If it takes longer, the title says when to paste again. Do not close or resize the window until then.
+- Files arrive with their names and dates, but without Finder's tags and comments. macOS treats them like a download, so it checks a
+  program before it opens for the first time.
+- Nothing goes to the other Mac before somebody pastes it there, only what kind of thing you have copied, and only while you are
+  connected. What comes from the other Mac is not passed on to your other Apple devices. The limits are 4 MiB of text, 256 MiB for a
+  picture, and 1000 files or folders at a time.
+- **To switch it off,** turn off **Share the clipboard with the remote Mac** in **Porthole → Settings… → Keyboard & Clipboard**.
+- The first time, macOS may ask whether Porthole, or **Porthole Host** on the other Mac, may paste from other apps, or
+  read your Desktop, Documents or Downloads folder. Choose **Allow**.
   Until somebody answers, the paste gives nothing.
 
 ### Restarting the other Mac over SSH
@@ -196,21 +203,21 @@ Mac needs nothing more.
 | **Another Porthole has connected** | Somebody, maybe you on another Mac, took the screen. Click the window to take it back. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click the window to try again. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](#setting-up-the-mac-you-want-to-connect-to). |
-| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
+| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard & Clipboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Another user of that Mac may have set it up, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
 | `restart.sh` says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use `restart.sh` the next time. |
 
 The service writes its logs to `/Library/RemoteDesktop/log` on the other Mac (`rdd.log`, `agent.log`, `ssh.log`). They have sizes
-and directions, never the text that you copy or type.
+and directions and the names of copied files, never what you type or what is in the things that you copy.
 
 ## What is not built
 
 - **Video.** Pictures that change a lot, such as videos and dragging windows, work but stutter.
 - **Sound.** It stays on the other Mac.
 - **More than one screen.** You see one screen, in the size of your window.
-- **Copying images and files.** Only text goes through the clipboard.
+- **Dragging files** between the Macs. Copy and paste them instead.
 - **Other systems.** Only Macs, only macOS 26 or newer, only Apple silicon.
 
 Where the project is going: [M1 plan](docs/m1-plan.md).
