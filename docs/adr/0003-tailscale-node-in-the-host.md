@@ -38,6 +38,20 @@ upstream's workflows publish packages for tags that start with it. For a new rel
 raise the version there, tag it, and change the tag here. To try a change before that, build with
 `--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`.
 
+### Compared with Tailscale 1.106.5
+
+Checked on 2026-12-14 against Tailscale's security bulletins of 2025 and 2026 and its changelog from 1.96.2 on. Not checked: the
+changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messages.
+
+| Gap in the fork | What it means for us | Status |
+|---|---|---|
+| Nothing limits floods of WireGuard handshakes, which wireguard-go does with cookies and a limit per address | whoever can reach the node and knows its public key can keep its processor busy, but does not get in | open |
+| Invalid handshakes are logged as errors | the same flood fills the log | open |
+| Peers whose key has expired are kept | Tailscale's servers should already leave them out | open |
+| Tailnet Lock is not checked | matters only for a tailnet that uses it | open; the README should say so |
+
+The other bulletins concern parts that the fork or our host does not have, or are fixed in the fork.
+
 ## Results
 
 | Measurement | Result |
