@@ -1,0 +1,26 @@
+[package]
+name = "clipboard"
+description = "Lets the user copy text on one Mac and paste it on the other"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+mac-sys.workspace = true
+proto.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+mux.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+
+# macOS gives the clipboard to the main thread, which the usual tests do not have.
+[[test]]
+name = "two_macs"
+harness = false
+
+[lints]
+workspace = true

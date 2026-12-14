@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use mux::Identity;
-use proto::{FromAgent, FromViewer, Size, ToAgent, ToViewer, VERSION};
+use proto::{Clipboard, FromAgent, FromViewer, Size, ToAgent, ToViewer, VERSION};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -110,6 +110,15 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     result
 }
 
+/// Only how much was copied, never what.
+fn log_text(direction: &str, clipboard: &Clipboard) {
+    if let Clipboard::Text { text, .. } = clipboard
+        && !text.is_empty()
+    {
+        info!(direction, bytes = text.len(), "copied text");
+    }
+}
+
 async fn greet(from_viewer: &mut RecvStream) -> Result<Size> {
     match timeout(PATIENCE, mux::read(from_viewer)).await?? {
         FromViewer::Hello { version, size } => {
@@ -144,7 +153,7 @@ async fn pictures(
     let size = match timeout(AGENT_PATIENCE, mux::read(&mut from_agent)).await?? {
         FromAgent::Started { size } => size,
         FromAgent::Failed { reason } => bail!(reason),
-        FromAgent::Update(_) | FromAgent::Open => bail!("the agent started without saying so"),
+        _ => bail!("the agent sent something else before it started"),
     };
     info!(width = size.width(), height = size.height(), "showing");
     mux::write(to_viewer, &ToViewer::Welcome { size }).await?;
@@ -163,6 +172,13 @@ async fn pictures(
                             .pair(device, connection.remote_address().ip())?;
                     }
                 }
+                FromAgent::ClipboardReady => {
+                    mux::write(to_viewer, &ToViewer::ClipboardReady).await?;
+                }
+                FromAgent::Clipboard(clipboard) => {
+                    log_text("from the host", &clipboard);
+                    mux::write(to_viewer, &ToViewer::Clipboard(clipboard)).await?;
+                }
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
             }
@@ -176,6 +192,10 @@ async fn pictures(
                 }
                 FromViewer::Input(input) => {
                     mux::write(&mut to_agent, &ToAgent::Input(input)).await?;
+                }
+                FromViewer::Clipboard(clipboard) => {
+                    log_text("to the host", &clipboard);
+                    mux::write(&mut to_agent, &ToAgent::Clipboard(clipboard)).await?;
                 }
                 FromViewer::Hello { .. } => bail!("the viewer said hello twice"),
             }
@@ -381,6 +401,43 @@ mod tests {
         assert_eq!(session(true, 0).await, (true, false));
         assert_eq!(session(false, mux::LEFT).await, (false, true));
         assert_eq!(session(false, 0).await, (true, false));
+    }
+
+    #[tokio::test]
+    async fn passes_the_clipboard_on_in_both_directions() {
+        let daemon = Daemon::start("clipboard", None);
+        let mut agent = daemon.agent().await;
+        let (_connection, mut send, mut receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        let started = FromAgent::Started { size: size() };
+        mux::write(&mut agent, &started).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+
+        let ready = FromAgent::ClipboardReady;
+        mux::write(&mut agent, &ready).await.unwrap();
+        let ready = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(ready, ToViewer::ClipboardReady);
+        let text = "x".repeat(Clipboard::MAX_TEXT);
+        for message in [
+            Clipboard::Offer { number: 3 },
+            Clipboard::Fetch { number: 3 },
+            Clipboard::Text { number: 3, text },
+        ] {
+            let up = FromAgent::Clipboard(message.clone());
+            let (sent, there) = tokio::join!(
+                mux::write(&mut agent, &up),
+                mux::read::<ToViewer>(&mut receive)
+            );
+            sent.unwrap();
+            assert!(there.unwrap() == ToViewer::Clipboard(message.clone()));
+            let down = FromViewer::Clipboard(message.clone());
+            let (sent, there) = tokio::join!(
+                mux::write(&mut send, &down),
+                mux::read::<ToAgent>(&mut agent)
+            );
+            sent.unwrap();
+            assert!(there.unwrap() == ToAgent::Clipboard(message));
+        }
     }
 
     #[tokio::test]

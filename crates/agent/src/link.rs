@@ -1,15 +1,19 @@
 //! The connection to the daemon. Each one serves a single session.
 
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use clipboard::{Clipboard, Connection};
 use mac_sys::{
     capture::{Capture, Captured, Event},
+    clipboard::Clipboard as Board,
     power::Awake,
+    session::{self, State},
 };
 use proto::{FromAgent, Size, ToAgent, Update};
 use serde::Deserialize;
@@ -18,7 +22,7 @@ use tokio::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
-    sync::{mpsc::unbounded_channel, oneshot, watch},
+    sync::{Notify, mpsc::unbounded_channel, oneshot, watch},
     task::spawn_blocking,
     time::sleep,
 };
@@ -56,6 +60,7 @@ pub async fn run(config: crate::Config) -> Result<()> {
     };
     let running = version();
     let (deadline, deadlines) = watch::channel(None);
+    let clipboard = Clipboard::new(Board::general());
     tokio::spawn(guard::lock_when_left(deadlines, seat.clone()));
     while version() == running {
         if !seat.is_ours()? {
@@ -71,7 +76,7 @@ pub async fn run(config: crate::Config) -> Result<()> {
         match connect(&config.daemon).await {
             Ok(stream) => {
                 let seconds = config.report_seconds;
-                match session(stream, &screen, &seat, &deadline, seconds).await {
+                match session(stream, &screen, &seat, &clipboard, &deadline, seconds).await {
                     Ok(()) => info!("the session ended"),
                     Err(e) => info!("the session ended: {e:#}"),
                 }
@@ -102,6 +107,7 @@ async fn session(
     stream: UnixStream,
     screen: &Screen,
     seat: &Seat,
+    clipboard: &Arc<Clipboard>,
     deadline: &watch::Sender<Deadline>,
     report_seconds: u64,
 ) -> Result<()> {
@@ -123,8 +129,7 @@ async fn session(
     let result = show(
         size,
         guarded,
-        screen,
-        seat,
+        (screen, seat, clipboard),
         Pipeline::new(Report::new(report_seconds)),
         (&mut from_daemon, &mut to_daemon),
     )
@@ -156,8 +161,7 @@ enum End {
 async fn show(
     size: Size,
     guarded: bool,
-    screen: &Screen,
-    seat: &Seat,
+    (screen, seat, clipboard): (&Screen, &Seat, &Arc<Clipboard>),
     pipeline: Pipeline<Captured>,
     (from_daemon, to_daemon): (&mut OwnedReadHalf, &mut OwnedWriteHalf),
 ) -> Result<End> {
@@ -202,7 +206,14 @@ async fn show(
         std::future::pending::<Result<End>>().await
     };
     let mut player = Player::new(display, size);
-    let pictures = pictures(size, &pipeline, &mut player, open, from_daemon, to_daemon);
+    let pictures = pictures(
+        size,
+        &pipeline,
+        (&mut player, clipboard),
+        open,
+        from_daemon,
+        to_daemon,
+    );
     let result = tokio::select! {
         result = pictures => result,
         result = capture => result,
@@ -218,7 +229,7 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    player: &mut Player,
+    (player, clipboard): (&mut Player, &Arc<Clipboard>),
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
@@ -229,6 +240,8 @@ async fn pictures(
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
+    let (clipboard, mut copied) = clipboard.connect();
+    let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
     let outgoing = async {
         let mut open = Some(open);
         loop {
@@ -248,8 +261,11 @@ async fn pictures(
                     open = None;
                     // The capture failed, which ends the session too.
                     if result.is_err() { continue }
+                    visible.set(true);
                     FromAgent::Open
                 }
+                () = clipboard_ready.notified() => FromAgent::ClipboardReady,
+                Some(message) = copied.recv() => FromAgent::Clipboard(message),
             };
             mux::write(to_daemon, &message).await?;
         }
@@ -259,6 +275,7 @@ async fn pictures(
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence } => pipeline.shown(sequence),
                 ToAgent::Input(input) => player.play(input)?,
+                ToAgent::Clipboard(message) => clipboard.receive(message).await,
                 ToAgent::Lock => return Ok(End::Left),
                 ToAgent::Start { .. } => bail!("the daemon started twice"),
             }
@@ -267,7 +284,28 @@ async fn pictures(
     let result: Result<End> = tokio::select! {
         result = outgoing => result,
         result = incoming => result,
+        result = share(&clipboard, &visible, &clipboard_ready) => result,
     };
     pipeline.end(Ok(()));
     worker.await?.and(result)
+}
+
+/// Lets the viewer use the clipboard, but only while its user sees the desktop: not at the login page, and not while the
+/// screen is locked.
+async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> Result<End> {
+    let mut shared = false;
+    loop {
+        sleep(clipboard::POLL).await;
+        let may = visible.get() && session::state()? == State::Unlocked;
+        match (shared, may) {
+            (false, true) => {
+                clipboard.open(false).await;
+                ready.notify_one();
+            }
+            (true, true) => clipboard.look().await,
+            (true, false) => clipboard.close(),
+            (false, false) => {}
+        }
+        shared = may;
+    }
 }

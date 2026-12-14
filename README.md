@@ -19,6 +19,7 @@ goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
+| `clipboard` | copying text on one Mac and pasting it on the other. See [ADR 0010](docs/adr/0010-clipboard.md) |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
 

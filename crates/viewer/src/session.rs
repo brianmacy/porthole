@@ -1,14 +1,22 @@
 //! Connects to the host, again and again, and paints what arrives.
 
 use std::{
+    convert::Infallible,
     net::SocketAddr,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use clipboard::Clipboard;
 use engine::Receiver;
-use mac_sys::window::{Event, Painter, Window};
+use mac_sys::{
+    clipboard::Clipboard as Board,
+    window::{Event, Painter, Window},
+};
 use mux::{HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
 use quinn::{Connection, Endpoint, SendStream};
@@ -69,15 +77,22 @@ impl Session {
         endpoint.set_default_client_config(mux::viewer_config(keys, Some(target.key), &transport)?);
         let (changes, events) = watch::channel(Change::Resized);
         let (send_input, input) = mpsc::unbounded_channel();
+        let in_use = Arc::new(AtomicBool::new(false));
         let handler = {
-            let changes = changes.clone();
-            move |event| match event {
-                Event::Resized => change(&changes, Change::Resized),
-                Event::Closed => change(&changes, Change::Closed),
+            let (changes, in_use) = (changes.clone(), in_use.clone());
+            move |event| {
+                match event {
+                    Event::Resized => return change(&changes, Change::Resized),
+                    Event::Closed => return change(&changes, Change::Closed),
+                    Event::Entered => in_use.store(true, Ordering::Relaxed),
+                    Event::Left => in_use.store(false, Ordering::Relaxed),
+                    _ => {}
+                }
                 // Nobody listens only after the window was closed.
-                input => drop(send_input.send(input)),
+                let _ = send_input.send(event);
             }
         };
+        let clipboard = Clipboard::new(Board::general());
         let (window, painter) = Window::open(&target.name, size, handler)?;
         let window = Arc::new(window);
         let session = Self {
@@ -86,7 +101,14 @@ impl Session {
         };
         Ok((
             session,
-            run(target, endpoint, window, painter, events, input),
+            run(
+                target,
+                endpoint,
+                (window, painter),
+                (clipboard, in_use),
+                events,
+                input,
+            ),
         ))
     }
 
@@ -134,8 +156,8 @@ pub async fn meet(address: SocketAddr, keys: &Keys, transport: &Transport) -> Re
 async fn run(
     target: Target,
     endpoint: Endpoint,
-    window: Arc<Window>,
-    painter: Painter,
+    (window, painter): (Arc<Window>, Painter),
+    (clipboard, in_use): (Arc<Clipboard>, Arc<AtomicBool>),
     mut events: watch::Receiver<Change>,
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
@@ -151,10 +173,10 @@ async fn run(
             let result = show(
                 connection,
                 size,
-                &window,
+                (&window, &target.name),
                 &painter,
+                (&clipboard, &in_use),
                 &mut input,
-                &target.name,
             )
             .await;
             connection.close(0_u8.into(), b"");
@@ -238,10 +260,10 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
 async fn show(
     connection: &Connection,
     size: Size,
-    window: &Window,
+    (window, host): (&Window, &str),
     painter: &Arc<Mutex<Painter>>,
+    (clipboard, in_use): (&Arc<Clipboard>, &AtomicBool),
     input: &mut mpsc::UnboundedReceiver<Event>,
-    host: &str,
 ) -> Result<()> {
     let (mut to_host, mut from_host) = connection.open_bi().await?;
     let hello = FromViewer::Hello {
@@ -252,7 +274,7 @@ async fn show(
     let size = match mux::read(&mut from_host).await? {
         ToViewer::Welcome { size } => size,
         ToViewer::Goodbye { reason } => bail!(reason),
-        ToViewer::Update(_) => bail!("the host sent a picture too early"),
+        _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
     window.set_title(host);
@@ -265,6 +287,8 @@ async fn show(
         let painter = painter.clone();
         move || paint(size, &mut painter.blocking_lock(), updates, &shown)
     });
+    let (clipboard, copied) = clipboard.connect();
+    let clipboard = &clipboard;
     let incoming = async move {
         loop {
             match mux::read(&mut from_host).await? {
@@ -274,6 +298,9 @@ async fn show(
                         return Ok(());
                     }
                 }
+                // What the user copied before they logged in, too.
+                ToViewer::ClipboardReady => clipboard.open(true).await,
+                ToViewer::Clipboard(message) => clipboard.receive(message).await,
                 ToViewer::Goodbye { reason } => bail!(reason),
                 ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
             }
@@ -281,24 +308,47 @@ async fn show(
     };
     let result: Result<()> = tokio::select! {
         result = incoming => result,
-        result = report(&mut to_host, confirmations, input, size) => result,
+        result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
+        never = share(clipboard, in_use) => match never {},
     };
     painting.await?.and(result)
 }
 
-/// Sends what the user does and which updates are shown.
+/// Tells the host about text that the user copies, but only while they use its window.
+async fn share(clipboard: &clipboard::Connection, in_use: &AtomicBool) -> Infallible {
+    loop {
+        sleep(clipboard::POLL).await;
+        if in_use.load(Ordering::Relaxed) {
+            clipboard.look().await;
+        }
+    }
+}
+
+/// Sends what the user does and copies, and which updates are shown.
 async fn report(
     to_host: &mut SendStream,
     mut shown: mpsc::UnboundedReceiver<u64>,
     input: &mut mpsc::UnboundedReceiver<Event>,
+    (clipboard, mut copied): (
+        &clipboard::Connection,
+        mpsc::UnboundedReceiver<proto::Clipboard>,
+    ),
     size: Size,
 ) -> Result<()> {
     loop {
         let message = tokio::select! {
-            event = input.recv() => match event.and_then(|event| translate(event, size)) {
-                Some(input) => FromViewer::Input(input),
-                None => continue,
-            },
+            // The host has to know about new text before the user can paste it.
+            biased;
+            Some(message) = copied.recv() => FromViewer::Clipboard(message),
+            event = input.recv() => {
+                if event == Some(Event::Entered) {
+                    clipboard.look().await;
+                }
+                match event.and_then(|event| translate(event, size)) {
+                    Some(input) => FromViewer::Input(input),
+                    None => continue,
+                }
+            }
             sequence = shown.recv() => match sequence {
                 Some(sequence) => FromViewer::Shown { sequence },
                 // The painter has stopped and says why.
@@ -350,7 +400,7 @@ fn translate(event: Event, size: Size) -> Option<Input> {
             momentum,
         },
         Event::Left => Input::Release,
-        Event::Resized | Event::Closed => return None,
+        Event::Resized | Event::Closed | Event::Entered => return None,
     })
 }
 

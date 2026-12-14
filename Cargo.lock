@@ -27,6 +27,7 @@ name = "agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clipboard",
  "engine",
  "mac-sys",
  "mux",
@@ -400,6 +401,18 @@ dependencies = [
  "block-buffer 0.12.2",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+]
+
+[[package]]
+name = "clipboard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mac-sys",
+ "mux",
+ "proto",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -4093,6 +4106,7 @@ name = "viewer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clipboard",
  "engine",
  "mac-sys",
  "mux",

@@ -4,6 +4,7 @@
 starts at boot are installed; a restart has not been tested. Locking on connect works, and the
 mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the
 window changes its size, are not tested on the mini yet. Step 3b is installed on the mini: SSH works, restarting and the closed firewall are not tested. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
+Of step 4, copying text is built ([ADR 0010](adr/0010-clipboard.md)) and not tried on the mini yet.
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the

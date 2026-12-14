@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// Both sides must use the same version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -151,6 +151,45 @@ impl fmt::Debug for Input {
     }
 }
 
+/// Text on the clipboards of both Macs. Copying only tells the other side that there is text. The text itself travels when
+/// somebody pastes it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Clipboard {
+    /// There is new text to paste.
+    Offer {
+        /// Chosen by the sender.
+        number: u64,
+    },
+    /// Somebody pastes.
+    Fetch {
+        /// From the offer.
+        number: u64,
+    },
+    /// Answers [`Clipboard::Fetch`].
+    Text {
+        /// From the offer.
+        number: u64,
+        /// Empty if it cannot be pasted any more.
+        text: String,
+    },
+}
+
+impl Clipboard {
+    /// Longest text in bytes.
+    pub const MAX_TEXT: usize = 4 << 20;
+}
+
+/// Shows only the length, so that no log ever contains what somebody copied.
+impl fmt::Debug for Clipboard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Offer { number } => write!(f, "Offer({number})"),
+            Self::Fetch { number } => write!(f, "Fetch({number})"),
+            Self::Text { number, text } => write!(f, "Text({number}, {} bytes)", text.len()),
+        }
+    }
+}
+
 /// From the viewer to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromViewer {
@@ -168,6 +207,8 @@ pub enum FromViewer {
     },
     /// For the agent.
     Input(Input),
+    /// For the agent.
+    Clipboard(Clipboard),
 }
 
 /// From the daemon to the viewer.
@@ -180,6 +221,10 @@ pub enum ToViewer {
     },
     /// The picture changed.
     Update(Update),
+    /// The user has logged in, so the host's clipboard can be used from now on.
+    ClipboardReady,
+    /// From the agent.
+    Clipboard(Clipboard),
     /// The session ends, with a reason to show.
     Goodbye {
         /// For people.
@@ -208,6 +253,8 @@ pub enum ToAgent {
     },
     /// From the viewer.
     Input(Input),
+    /// From the viewer.
+    Clipboard(Clipboard),
 }
 
 /// From the agent to the daemon.
@@ -222,6 +269,10 @@ pub enum FromAgent {
     Open,
     /// The picture changed.
     Update(Update),
+    /// For the viewer.
+    ClipboardReady,
+    /// For the viewer.
+    Clipboard(Clipboard),
     /// The session cannot start or go on.
     Failed {
         /// For people.
@@ -266,6 +317,10 @@ const SCROLL: u8 = 11;
 const RELEASE: u8 = 12;
 const LOCK: u8 = 13;
 const OPEN: u8 = 14;
+const CLIPBOARD_READY: u8 = 15;
+const CLIPBOARD_OFFER: u8 = 16;
+const CLIPBOARD_FETCH: u8 = 17;
+const CLIPBOARD_TEXT: u8 = 18;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -444,12 +499,52 @@ impl Input {
     }
 }
 
+impl Clipboard {
+    fn limit(kind: u8) -> Option<usize> {
+        Some(match kind {
+            CLIPBOARD_OFFER | CLIPBOARD_FETCH => 8,
+            CLIPBOARD_TEXT => 8 + Self::MAX_TEXT,
+            _ => return None,
+        })
+    }
+
+    fn decode(kind: u8, mut contents: Vec<u8>) -> Result<Self, Error> {
+        let mut reader = Reader(&contents);
+        let message = match kind {
+            CLIPBOARD_OFFER => Self::Offer {
+                number: reader.u64()?,
+            },
+            CLIPBOARD_FETCH => Self::Fetch {
+                number: reader.u64()?,
+            },
+            CLIPBOARD_TEXT => {
+                let number = reader.u64()?;
+                contents.drain(..8);
+                let text = text(contents)?;
+                return Ok(Self::Text { number, text });
+            }
+            _ => return Err(Error::UnknownKind(kind)),
+        };
+        reader.finish(message)
+    }
+
+    fn write(&self) -> Writer {
+        match self {
+            Self::Offer { number } => Writer::new(CLIPBOARD_OFFER).put(&number.to_le_bytes()),
+            Self::Fetch { number } => Writer::new(CLIPBOARD_FETCH).put(&number.to_le_bytes()),
+            Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
+                .put(&number.to_le_bytes())
+                .put(text.as_bytes()),
+        }
+    }
+}
+
 impl Message for FromViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
             HELLO => Some(6),
             SHOWN => Some(8),
-            _ => Input::limit(kind),
+            _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
         }
     }
 
@@ -463,6 +558,9 @@ impl Message for FromViewer {
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
             },
+            _ if Clipboard::limit(kind).is_some() => {
+                return Clipboard::decode(kind, contents).map(Self::Clipboard);
+            }
             _ => return Input::decode(kind, &contents).map(Self::Input),
         };
         reader.finish(message)
@@ -475,6 +573,7 @@ impl Message for FromViewer {
             }
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
+            Self::Clipboard(clipboard) => clipboard.write(),
         }
         .finish()
     }
@@ -486,7 +585,8 @@ impl Message for ToViewer {
             WELCOME => Some(4),
             UPDATE => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
-            _ => None,
+            CLIPBOARD_READY => Some(0),
+            _ => Clipboard::limit(kind),
         }
     }
 
@@ -501,7 +601,8 @@ impl Message for ToViewer {
             GOODBYE => Ok(Self::Goodbye {
                 reason: text(contents)?,
             }),
-            _ => Err(Error::UnknownKind(kind)),
+            CLIPBOARD_READY => Reader(&contents).finish(Self::ClipboardReady),
+            _ => Clipboard::decode(kind, contents).map(Self::Clipboard),
         }
     }
 
@@ -509,6 +610,8 @@ impl Message for ToViewer {
         match self {
             Self::Welcome { size } => Writer::new(WELCOME).size(*size).finish(),
             Self::Update(update) => update.encode(),
+            Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
+            Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Goodbye { reason } => Writer::new(GOODBYE).text(reason).finish(),
         }
     }
@@ -520,7 +623,7 @@ impl Message for ToAgent {
             START => Some(7),
             LOCK => Some(0),
             SHOWN => Some(8),
-            _ => Input::limit(kind),
+            _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
         }
     }
 
@@ -536,6 +639,9 @@ impl Message for ToAgent {
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
             },
+            _ if Clipboard::limit(kind).is_some() => {
+                return Clipboard::decode(kind, contents).map(Self::Clipboard);
+            }
             _ => return Input::decode(kind, &contents).map(Self::Input),
         };
         reader.finish(message)
@@ -554,6 +660,7 @@ impl Message for ToAgent {
             Self::Lock => Writer::new(LOCK),
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
+            Self::Clipboard(clipboard) => clipboard.write(),
         }
         .finish()
     }
@@ -566,7 +673,8 @@ impl Message for FromAgent {
             OPEN => Some(0),
             UPDATE => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
-            _ => None,
+            CLIPBOARD_READY => Some(0),
+            _ => Clipboard::limit(kind),
         }
     }
 
@@ -584,7 +692,8 @@ impl Message for FromAgent {
             GOODBYE => Ok(Self::Failed {
                 reason: text(contents)?,
             }),
-            _ => Err(Error::UnknownKind(kind)),
+            CLIPBOARD_READY => Reader(&contents).finish(Self::ClipboardReady),
+            _ => Clipboard::decode(kind, contents).map(Self::Clipboard),
         }
     }
 
@@ -593,6 +702,8 @@ impl Message for FromAgent {
             Self::Started { size } => Writer::new(STARTED).size(*size).finish(),
             Self::Open => Writer::new(OPEN).finish(),
             Self::Update(update) => update.encode(),
+            Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
+            Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
         }
     }
@@ -669,6 +780,22 @@ mod tests {
             survives(FromViewer::Input(input));
             survives(ToAgent::Input(input));
         }
+        let clipboards = [
+            Clipboard::Offer { number: 5 },
+            Clipboard::Fetch { number: u64::MAX },
+            Clipboard::Text {
+                number: 5,
+                text: "é\n".into(),
+            },
+        ];
+        for clipboard in clipboards {
+            survives(FromViewer::Clipboard(clipboard.clone()));
+            survives(ToAgent::Clipboard(clipboard.clone()));
+            survives(FromAgent::Clipboard(clipboard.clone()));
+            survives(ToViewer::Clipboard(clipboard));
+        }
+        survives(FromAgent::ClipboardReady);
+        survives(ToViewer::ClipboardReady);
         survives(ToViewer::Welcome { size: size() });
         survives(ToViewer::Update(update()));
         survives(ToViewer::Goodbye {
@@ -713,10 +840,23 @@ mod tests {
             header::<FromViewer>(claim(UPDATE, 8)),
             Err(Error::UnknownKind(UPDATE))
         );
+        // Nor unlock the host's clipboard.
+        assert_eq!(
+            header::<ToAgent>(claim(CLIPBOARD_READY, 0)),
+            Err(Error::UnknownKind(CLIPBOARD_READY))
+        );
     }
 
     #[test]
-    fn logs_never_show_a_key() {
+    fn logs_never_show_a_key_or_what_was_copied() {
+        let text = Clipboard::Text {
+            number: 5,
+            text: "secret".into(),
+        };
+        assert_eq!(
+            format!("{:?}", ToViewer::Clipboard(text)),
+            "Clipboard(Text(5, 6 bytes))"
+        );
         let key = Input::Key {
             code: 36,
             down: true,

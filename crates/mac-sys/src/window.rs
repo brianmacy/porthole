@@ -38,6 +38,8 @@ pub enum Event {
     Resized,
     /// The user has closed it.
     Closed,
+    /// It gets the keyboard from now on.
+    Entered,
     /// It no longer gets the keyboard, so nothing is pressed any more.
     Left,
     /// A key with this code went up or down, or repeats.
@@ -100,6 +102,7 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn entered(&self, _: &NSNotification) {
             let handler = self.ivars().clone();
+            handler(Event::Entered);
             let keys = move |event: &NSEvent| {
                 if let Some(key) = key_event(event) {
                     handler(key);
