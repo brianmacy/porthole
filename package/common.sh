@@ -1,4 +1,5 @@
-# Shared names and steps for these scripts.
+# Shared names and steps for these scripts. They source this file and use what it sets.
+# shellcheck shell=bash disable=SC2034
 APP_NAME="Porthole Host"
 VIEWER_NAME=Porthole
 AGENT_ID=io.github.brianmacy.remote-desktop-agent
