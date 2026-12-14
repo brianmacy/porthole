@@ -201,7 +201,7 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Pass:** direct within 10 s in 9 of 10 starts; p95 within 3 ms of the Tailscale app's; under 0.5% loss at
   50 Mbit/s; correct user and node every time; a user not on the list and a tagged device are both refused;
   recovery within 30 s.
-- **DERP target, not a blocker:** 10 Mbit/s usable.
+- **DERP target, not a blocker:** 10 Mbit/s usable. Measured over a phone's hotspot: 1.4 to the mini, 4.0 from it.
 - **If it fails:** stop and review the transport before any other work.
 
 ### S2. Firewall

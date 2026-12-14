@@ -38,6 +38,9 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `derp-tolerate-frames` | skips unknown and short messages of a DERP server | |
 | `control-input-limits` | survives keys and names that move to another device, and refuses huge messages from Tailscale's server | |
 | `mirror-handshake-retries` | sends repeated post-quantum handshakes through DERP too | |
+| `rebind-blocked-socket` | opens a UDP socket again, on the same port, when macOS has closed it or blocks a peer | |
+| `derp-disco-pings` | answers pings that arrive through DERP, so that `tailscale ping` works without a direct path | |
+| `quiet-unreachable-endpoints` | does not warn about addresses of peers that can't be reached from here | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
@@ -71,16 +74,15 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Repeated post-quantum handshakes were not also sent through DERP | no connection over paths with small packets | fixed in `0.8.0+brianmacy.3` |
 | A busy or stopped part of the node made its registry crash ([kameo#307](https://github.com/tqwewe/kameo/issues/307)) | the node was dead while `rdd` went on: no connections until a restart. Happened once, on 2026-12-14 | fixed in `0.8.0+brianmacy.4`. `rdd` also ends with any crash now, and launchd starts it again |
 | Shutting down while the node reconnected caused a crash | only a crash report in the log, because the program was ending anyway | fixed in `0.8.0+brianmacy.5` |
+| A blocked way back to one peer stayed blocked as long as we sent to it, see [below](#through-the-relay-and-switching-networks) | 42 s through DERP after the viewer changed its network, although the direct path was there | fixed in `0.8.0+brianmacy.6`, not tried on the mini yet |
+| Pings through DERP were not answered | `tailscale ping` timed out without a direct path. Connections worked | fixed in `0.8.0+brianmacy.6`, not tried on the mini yet |
+| Each address without a route was logged every 5 s | filled the log | fixed in `0.8.0+brianmacy.6` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 
 Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. Each fix has tests that failed before
 it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up
 by mistake. Not tried with real devices: a path that dies, an expired device, and a path with small packets.
-
-With "Block all incoming connections", macOS 15 and later can also block the way back to a single peer, as Tailscale describes in
-tailscale/tailscale#23123 and #23124. The official client then reopens its socket again and again. The fork should go through DERP
-after 6.5 s. The firewall test of S2 has to show that.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:
@@ -121,6 +123,38 @@ The other bulletins concern parts that the fork or our host does not have, or ar
 | DERP connection reopened | no | yes |
 
 The host opened two UDP sockets on the Mac and no listening TCP port.
+
+### Through the relay, and switching networks
+
+Measured on 2026-12-14 with both Macs blocking all incoming connections, and the viewer's Mac on a phone's hotspot, where only DERP
+got through:
+
+| | Direct, at home | DERP, over the hotspot |
+|---|---|---|
+| Round trip, median | 8 to 9 ms | 90 to 100 ms |
+| Copying over SSH, to / from the mini | 39 / 45 Mbit/s | 1.4 / 4.0 Mbit/s |
+| Connecting / first picture | | 0.9 s / 3.5 s |
+
+That is below S1's target of 10 Mbit/s. The numbers include the phone's own connection, which was not measured alone.
+
+| Switch while connected | Nothing arrived for | |
+|---|---|---|
+| Home to hotspot, first time | 2.8 s, then 7.1 s | the session ended, and the viewer had it back 30 s after the switch |
+| Home to hotspot, second time | 6.4 s | the session survived |
+| Hotspot to home | 2.9 s | the session survived, but went through DERP for 42 s |
+
+The 42 s came from macOS's firewall, which tailscale/tailscale#23123 and #23124 also describe. If a packet from an address arrives
+before our socket has sent one there, macOS blocks that address for this socket in both directions: our own packets to it fail with
+"Broken pipe", while all other peers still work. Both Macs do this. Tried with a small script between them:
+
+| What the blocked side does | Result |
+|---|---|
+| keeps sending, or the other side does | still blocked after 75 s |
+| opens the socket again on the same port and sends at once | works in both directions, also while the other side sends 20 times per second |
+| opens a socket on another port | the other Mac's firewall blocks the unknown port |
+
+So the fork opens the socket again on the same port, at most every 5 s, as the official client does. Unlike that, it only does so
+while no peer is reached directly, because the new socket would be blocked for the others.
 
 ## Against the pass criteria
 
@@ -172,7 +206,8 @@ Before each release: merge upstream's `main`, run `cargo deny check`, and read n
 
 ## Not tested or not explained
 
-- Both Macs blocking incoming connections, and speed over DERP. Both belong to S2.
+- The fix for the blocked way back, on the mini: after a switch, the direct path should be back within about 10 s.
+- DERP over a fast connection.
 - In the second network-drop run about 9 s of replies at the start are missing, before the network went down. The test
   did not report it then; it does now. Repeating the sequence twice did not reproduce it.
 - The 1.9% loss at 20 Mbit/s happened once, right after a restart.

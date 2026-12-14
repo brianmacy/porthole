@@ -78,7 +78,8 @@ is still an Internet-Draft, so its code numbers could in theory change; we contr
 
 ## Not tested
 
-- QUIC over DERP, and while roaming between networks.
+- How QUIC over DERP does at high rates. It works, also while switching networks, see
+  [ADR 0003](0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks).
 - Connecting with lost packets on purpose. ML-DSA sends about four times as much as ECDSA while connecting.
 - Priorities between video, input and files. That belongs to the `mux` crate.
 

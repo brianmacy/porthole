@@ -3,7 +3,7 @@
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
 starts at boot are installed, and it survives a restart. Locking on connect works, and the
 mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the
-window changes its size, are not tested on the mini yet. Step 3b is installed on the mini: SSH and restarting over it work, the closed firewall is not tested. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
+window changes its size, are not tested on the mini yet. Step 3b is installed on the mini: SSH and restarting over it work, also with the firewall closed and through Tailscale's relay ([ADR 0003](adr/0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks)). Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 The app's settings can also let others connect to the Mac it runs on ([ADR 0011](adr/0011-one-app-for-both-macs.md)); the mini still has
 the installation from before that.
 Of step 4, copying text is built ([ADR 0010](adr/0010-clipboard.md)) and not tried on the mini yet.
