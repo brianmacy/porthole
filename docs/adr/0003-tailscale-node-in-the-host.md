@@ -29,6 +29,15 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `post-quantum-handshake` | WireGuard's post-quantum handshake as in Tailscale 1.106, see [ADR 0009](0009-post-quantum.md) | #498, #531, #532 |
 | `require-post-quantum` | a build feature that leaves the classical handshake out | |
 | `handshake-flood-protection` | limits floods of WireGuard handshakes, as wireguard-go does | #20, #336 |
+| `path-trust-timeout` | gives up a direct path 6.5 s after its last answer, and goes through DERP then | |
+| `disco-known-peers` | accepts disco messages only from peers, and survives malformed ones | |
+| `expired-peers` | cuts off devices whose key has expired, and no longer returns their user | |
+| `quiet-unauthenticated-packets` | does not log invalid packets as errors or with their content | |
+| `replay-window-size` | accepts packets that arrive up to 8128 packets late, as wireguard-go does | |
+| `request-tags` | asks Tailscale for the tags in the settings | |
+| `derp-tolerate-frames` | skips unknown and short messages of a DERP server | |
+| `control-input-limits` | survives keys and names that move to another device, and refuses huge messages from Tailscale's server | |
+| `mirror-handshake-retries` | sends repeated post-quantum handshakes through DERP too | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
@@ -50,23 +59,26 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 |---|---|---|
 | Nothing limited floods of WireGuard handshakes, which wireguard-go does with cookies and a limit per address | whoever could reach the node and knew its public key could keep its processor busy, but did not get in | fixed in `0.8.0+brianmacy.2` |
 | Invalid handshakes were logged as errors | the same flood filled the log | fixed in `0.8.0+brianmacy.2` |
-| A direct path that stops working is never given up, because of a bug in `path_discoverer.rs` | the connection stays dead instead of going through DERP. The firewall's "Block all incoming connections" may cause exactly that, see below | open, first |
-| A malformed disco message crashes the part that reads it (`disco.rs`) | whoever knows the node's disco key can trigger it | open, first |
-| Disco messages are accepted from anyone, with any number of addresses to contact | the node can be made to send packets to strangers | open, first |
-| Peers whose key has expired are kept, and still count as their user | an expired device passes our list of allowed users. Only macOS's login is left | open, first |
-| Junk that is not WireGuard is logged as an error, with its content | fills the log | open, first |
-| The replay window is 192 packets, in Go 8128 | packets that arrive out of order can be lost | open, first |
-| Requested tags are not sent | our `tags` setting does nothing, the auth key decides | open |
-| Repeated post-quantum handshakes are not also sent through DERP | no connection over paths with small packets | open |
+| A direct path that stopped working was never given up | the connection stayed dead instead of going through DERP | fixed in `0.8.0+brianmacy.3` |
+| A malformed disco message crashed the part that reads it | whoever knew the node's disco key could trigger it | fixed in `0.8.0+brianmacy.3` |
+| Disco messages were accepted from anyone | the node could be made to send packets to strangers | fixed in `0.8.0+brianmacy.3` |
+| Devices whose key has expired were kept, and still counted as their user | they passed our list of allowed users. Only macOS's login was left | fixed in `0.8.0+brianmacy.3` |
+| Junk that is not WireGuard was logged as an error, with its content | filled the log | fixed in `0.8.0+brianmacy.3` |
+| The replay window was 192 packets, in Go 8128 | packets that arrived out of order could be lost | fixed in `0.8.0+brianmacy.3` |
+| Requested tags were not sent | our `tags` setting did nothing, the auth key decided | fixed in `0.8.0+brianmacy.3` |
+| Unknown or short messages of a DERP server caused a reconnect or a crash | connections through DERP were interrupted | fixed in `0.8.0+brianmacy.3` |
+| A key that moved to another device caused a crash, and messages from Tailscale's server could take 4 GB of memory | only Tailscale's server could cause it | fixed in `0.8.0+brianmacy.3` |
+| Repeated post-quantum handshakes were not also sent through DERP | no connection over paths with small packets | fixed in `0.8.0+brianmacy.3` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
-| Tailnet Lock is not checked | matters only for a tailnet that uses it | open; the README should say so |
+| Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 
-Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. The ones marked "first" were then
-confirmed in the code, but not tried out.
+Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. Each fix has tests that failed before
+it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up
+by mistake. Not tried with real devices: a path that dies, an expired device, and a path with small packets.
 
 With "Block all incoming connections", macOS 15 and later can also block the way back to a single peer, as Tailscale describes in
-tailscale/tailscale#23123 and #23124. The official client then reopens its socket again and again. The fork only logs the error and
-keeps using that path, so the first gap has to be closed before the firewall test of S2.
+tailscale/tailscale#23123 and #23124. The official client then reopens its socket again and again. The fork should go through DERP
+after 6.5 s. The firewall test of S2 has to show that.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:
