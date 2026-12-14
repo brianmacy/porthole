@@ -6,6 +6,8 @@ AGENT_ID=io.github.brianmacy.remote-desktop-agent
 DAEMON_ID=io.github.brianmacy.rdd
 SSH_ID=io.github.brianmacy.rd-ssh
 ROOT=/Library/RemoteDesktop
+# Only the service runs as this user, which nobody can log in as.
+SERVICE_USER=_porthole
 AGENT_LOG=$ROOT/log/agent.log
 AGENT_PLIST=/Library/LaunchAgents/$AGENT_ID.plist
 DAEMON_PLIST=/Library/LaunchDaemons/$DAEMON_ID.plist
@@ -56,6 +58,40 @@ turn_off() {
     stop_all
     rm -f "${AGENT_PLIST:?}" "${DAEMON_PLIST:?}" "${SSH_PLIST:?}" "${SSH_HELPER:?}"
     allow_restarts
+}
+
+# macOS keeps 450 to 499 for users like this one.
+free_uid() {
+    local uid used
+    used=$(dscl . -list /Users UniqueID | awk '{ print $2 }')
+    for uid in {499..450}; do
+        if ! grep -qx "$uid" <<<"$used"; then echo "$uid"; return; fi
+    done
+    echo "no free user id for $SERVICE_USER" >&2
+    return 1
+}
+
+make_service_user() {
+    local user=/Users/$SERVICE_USER uid
+    if id -u "$SERVICE_USER" &>/dev/null; then return; fi
+    uid=$(free_uid)
+    dscl . -create "$user"
+    dscl . -create "$user" RealName "$VIEWER_NAME"
+    dscl . -create "$user" IsHidden 1
+    dscl . -create "$user" Password '*'
+    dscl . -create "$user" UserShell /usr/bin/false
+    dscl . -create "$user" NFSHomeDirectory /var/empty
+    # The group “nobody”, which has no files.
+    dscl . -create "$user" PrimaryGroupID -2
+    # Last, because the user does not count as made without it.
+    dscl . -create "$user" UniqueID "$uid"
+    # macOS may go on saying for a moment that there is no such user.
+    dscacheutil -flushcache
+    id -u "$SERVICE_USER" >/dev/null
+}
+
+remove_service_user() {
+    if dscl . -read "/Users/$SERVICE_USER" &>/dev/null; then dscl . -delete "/Users/$SERVICE_USER"; fi
 }
 
 # The login page starts agents only when it appears itself. Nobody is logged in there, so nothing is lost.

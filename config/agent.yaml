@@ -2,7 +2,7 @@
 log: warn,rd_agent=info,mac_sys::app=info,clipboard=info  # clipboard: the names of copied files
 daemon:
   socket: /Library/RemoteDesktop/state/agent.sock
-  uid: 501                          # the user that rdd runs as (`id -u`)
+  uid: 501                          # the user that rdd runs as; the installer puts it here
 console: /dev/console               # belongs to whoever is on the screen
 screen:
   name: Remote Desktop              # as shown in System Settings

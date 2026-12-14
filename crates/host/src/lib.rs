@@ -77,11 +77,11 @@ pub enum Phase {
 }
 
 impl Status {
-    /// Only for the service's own user.
+    /// Only for the service and the group of the folder, which are the administrators of this Mac.
     pub fn save(&self, file: &Path) -> Result<()> {
         mux::save(file, self)?;
         // As it was created, but this matters too much to depend on it.
-        fs::set_permissions(file, Permissions::from_mode(0o600))
+        fs::set_permissions(file, Permissions::from_mode(0o640))
             .with_context(|| file.display().to_string())
     }
 
@@ -149,7 +149,7 @@ mod tests {
             status.save(&status_file).unwrap();
             assert_eq!(Status::load(&status_file).unwrap(), status);
             let mode = fs::metadata(&status_file).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
+            assert_eq!(mode & 0o777, 0o640);
         }
         for file in [file, status_file] {
             fs::remove_file(file).unwrap();

@@ -9,8 +9,8 @@
         <string>run</string>
         <string>/Library/RemoteDesktop/daemon.yaml</string>
     </array>
-    <!-- The installer puts the installing admin here. The daemon never needs root. -->
-    <key>UserName</key><string>nobody</string>
+    <!-- Nobody can log in as this user, which the installer makes. The daemon never needs root. -->
+    <key>UserName</key><string>_porthole</string>
     <key>WorkingDirectory</key><string>/Library/RemoteDesktop</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
