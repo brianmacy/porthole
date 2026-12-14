@@ -3,12 +3,17 @@
 mod keys;
 mod session;
 
-use std::path::Path;
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use anyhow::{Context, Result};
-pub use keys::{Keys, Side, generate};
+pub use keys::{Identity, Keys, Side};
 use proto::{HEADER, Message, header};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 pub use session::{HOST_NAME, LEFT, Transport, host_config, viewer_config};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
@@ -31,8 +36,30 @@ pub async fn write(to: &mut (impl AsyncWrite + Unpin), message: &impl Message) -
 
 /// Reads a YAML settings file.
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
     serde_saphyr::from_str(&text).with_context(|| path.display().to_string())
+}
+
+/// Replaces a YAML file that only its owner may read, all at once.
+pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
+    let text = serde_saphyr::to_string(contents)?;
+    let new = path.with_extension("new");
+    let write = || -> Result<()> {
+        // Left over if the Mac went off at the wrong moment.
+        match fs::remove_file(&new) {
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(fs::rename(&new, path)?)
+    };
+    write().with_context(|| path.display().to_string())
 }
 
 /// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.

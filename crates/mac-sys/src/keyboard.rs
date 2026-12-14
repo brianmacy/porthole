@@ -1,75 +1,76 @@
-//! Takes the keyboard from macOS while our window has it, so that shortcuts such as Command-Space and Command-Tab reach
-//! the host.
+//! Takes the keyboard from macOS while one of our windows has it, so that shortcuts such as Command-Space and Command-Tab
+//! reach the host.
 
-use std::{cell::OnceCell, ffi::c_void, ptr::NonNull};
+use std::{
+    cell::{OnceCell, RefCell},
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+};
 
+use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{self as cg, CGEventType as Type};
 
-type Handler = Box<dyn Fn(&NSEvent)>;
+type Handler = Rc<dyn Fn(&NSEvent)>;
 
-/// Needs the Accessibility permission. Without it, macOS keeps its own shortcuts and the window gets all other keys as
-/// usual.
-pub(crate) struct Keyboard(&'static Grab);
-
-struct Grab {
-    handler: Handler,
-    tap: OnceCell<CFRetained<CFMachPort>>,
+thread_local! {
+    /// Used only on the main thread. Stays until the program ends.
+    static TAP: OnceCell<CFRetained<CFMachPort>> = const { OnceCell::new() };
+    /// Who has the keyboard.
+    static OWNER: RefCell<Option<Handler>> = const { RefCell::new(None) };
 }
 
-impl Keyboard {
-    /// `handler` gets every key while the keyboard is taken. Make only one, because it stays until the program ends.
-    pub(crate) fn new(handler: impl Fn(&NSEvent) + 'static) -> Self {
-        Self(Box::leak(Box::new(Grab {
-            handler: Box::new(handler),
-            tap: OnceCell::new(),
-        })))
-    }
-
-    /// Call on the main thread.
-    pub(crate) fn take(&self) {
-        if self.0.tap.get().is_none()
-            && let Some(tap) = self.tap()
+/// `handler` gets every key from now on. This needs the Accessibility permission. Without it, macOS keeps its own
+/// shortcuts and the window gets all other keys as usual.
+pub(crate) fn take(_: MainThreadMarker, handler: Handler) {
+    OWNER.set(Some(handler));
+    TAP.with(|cell| {
+        if cell.get().is_none()
+            && let Some(tap) = new_tap()
         {
-            // It was empty just now, and only the main thread comes here.
-            let _ = self.0.tap.set(tap);
+            // It was empty just now, and only this thread comes here.
+            let _ = cell.set(tap);
         }
-        self.enable(true);
-    }
+    });
+    enable(true);
+}
 
-    pub(crate) fn give_back(&self) {
-        self.enable(false);
-    }
+pub(crate) fn give_back(_: MainThreadMarker) {
+    enable(false);
+    OWNER.set(None);
+}
 
-    fn enable(&self, enable: bool) {
-        if let Some(tap) = self.0.tap.get() {
+fn enable(enable: bool) {
+    TAP.with(|cell| {
+        if let Some(tap) = cell.get() {
             cg::CGEvent::tap_enable(tap, enable);
         }
-    }
+    });
+}
 
-    /// `None` without the permission.
-    fn tap(&self) -> Option<CFRetained<CFMachPort>> {
-        let kinds = [Type::KeyDown, Type::KeyUp, Type::FlagsChanged];
-        let mask = kinds.iter().fold(0, |mask, kind| mask | 1_u64 << kind.0);
-        // SAFETY: the callback has the declared signature, and the context is never freed or changed except through its
-        // cell, on the main thread, where the callback runs too.
-        let tap = unsafe {
-            cg::CGEvent::tap_create(
-                cg::CGEventTapLocation::SessionEventTap,
-                cg::CGEventTapPlacement::HeadInsertEventTap,
-                cg::CGEventTapOptions::Default,
-                mask,
-                Some(on_key),
-                std::ptr::from_ref(self.0).cast_mut().cast(),
-            )
-        }?;
-        let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)?;
-        // SAFETY: an immutable constant.
-        let modes = unsafe { kCFRunLoopCommonModes };
-        CFRunLoop::main()?.add_source(Some(&source), modes);
-        Some(tap)
-    }
+/// `None` without the permission.
+fn new_tap() -> Option<CFRetained<CFMachPort>> {
+    let kinds = [Type::KeyDown, Type::KeyUp, Type::FlagsChanged];
+    let mask = kinds.iter().fold(0, |mask, kind| mask | 1_u64 << kind.0);
+    // SAFETY: the callback has the declared signature and ignores its context.
+    let tap = unsafe {
+        cg::CGEvent::tap_create(
+            cg::CGEventTapLocation::SessionEventTap,
+            cg::CGEventTapPlacement::HeadInsertEventTap,
+            cg::CGEventTapOptions::Default,
+            mask,
+            Some(on_key),
+            std::ptr::null_mut(),
+        )
+    }?;
+    let source = CFMachPort::new_run_loop_source(None, Some(&tap), 0)?;
+    // SAFETY: an immutable constant.
+    let modes = unsafe { kCFRunLoopCommonModes };
+    // So the callback runs on the main thread.
+    CFRunLoop::main()?.add_source(Some(&source), modes);
+    Some(tap)
 }
 
 /// Returns null for events that nobody else on this Mac may see.
@@ -77,15 +78,14 @@ unsafe extern "C-unwind" fn on_key(
     _: cg::CGEventTapProxy,
     kind: Type,
     event: NonNull<cg::CGEvent>,
-    grab: *mut c_void,
+    _: *mut c_void,
 ) -> *mut cg::CGEvent {
-    // SAFETY: this is the context from `tap`, which lives as long as the program.
-    let grab = unsafe { &*grab.cast::<Grab>() };
+    let Some(owner) = OWNER.with_borrow(Clone::clone) else {
+        return event.as_ptr();
+    };
     if kind == Type::TapDisabledByTimeout {
         // This program was busy for too long. macOS passed the keys on meanwhile.
-        if let Some(tap) = grab.tap.get() {
-            cg::CGEvent::tap_enable(tap, true);
-        }
+        enable(true);
         return event.as_ptr();
     }
     if ![Type::KeyDown, Type::KeyUp, Type::FlagsChanged].contains(&kind) {
@@ -95,6 +95,6 @@ unsafe extern "C-unwind" fn on_key(
     let Some(event) = NSEvent::eventWithCGEvent(unsafe { event.as_ref() }) else {
         return event.as_ptr();
     };
-    (grab.handler)(&event);
+    owner(&event);
     std::ptr::null_mut()
 }

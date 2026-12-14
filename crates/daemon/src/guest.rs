@@ -1,12 +1,13 @@
 //! Remembers for a while that the viewer's user has logged in to macOS, so that a resized window or a short interruption
 //! does not lock the screen.
-//!
-//! Only one viewer's key is pinned, so every connection is the same viewer.
 
 use std::time::{Duration, Instant};
 
+use mux::Identity;
+
 pub struct Guest {
     grace: Duration,
+    device: Option<Identity>,
     /// Counts connections.
     latest: u64,
     logged_in: bool,
@@ -17,6 +18,7 @@ impl Guest {
     pub fn new(grace: Duration) -> Self {
         Self {
             grace,
+            device: None,
             latest: 0,
             logged_in: false,
             left: None,
@@ -24,12 +26,14 @@ impl Guest {
     }
 
     /// A new connection, which replaces the one before. Returns its number.
-    pub fn arrive(&mut self) -> u64 {
+    pub fn arrive(&mut self, device: Identity) -> u64 {
         let in_time = self
             .left
             .take()
             .is_none_or(|left| left.elapsed() < self.grace);
-        self.logged_in &= in_time;
+        // Another device has to log in itself.
+        let same = self.device.replace(device) == Some(device);
+        self.logged_in &= in_time && same;
         self.latest += 1;
         self.latest
     }
@@ -56,30 +60,46 @@ impl Guest {
 mod tests {
     use super::*;
 
+    fn device(digit: &str) -> Identity {
+        Identity::try_from(digit.repeat(64)).unwrap()
+    }
+
+    #[test]
+    fn another_device_has_to_log_in_itself() {
+        let mut guest = Guest::new(Duration::from_secs(60));
+        let first = guest.arrive(device("1"));
+        guest.log_in(first);
+        guest.leave(first, false);
+        guest.arrive(device("2"));
+        assert!(guest.is_guarded());
+        guest.arrive(device("1"));
+        assert!(guest.is_guarded());
+    }
+
     #[test]
     fn a_short_interruption_changes_nothing() {
         let mut guest = Guest::new(Duration::from_secs(60));
-        let first = guest.arrive();
+        let first = guest.arrive(device("1"));
         assert!(guest.is_guarded());
         guest.log_in(first);
         guest.leave(first, false);
-        let second = guest.arrive();
+        let second = guest.arrive(device("1"));
         assert!(!guest.is_guarded());
         // The daemon notices the end of the first one late.
         guest.leave(first, true);
         assert!(!guest.is_guarded());
         guest.leave(second, true);
-        guest.arrive();
+        guest.arrive(device("1"));
         assert!(guest.is_guarded());
     }
 
     #[test]
     fn a_long_interruption_hides_the_desktop() {
         let mut guest = Guest::new(Duration::ZERO);
-        let first = guest.arrive();
+        let first = guest.arrive(device("1"));
         guest.log_in(first);
         guest.leave(first, false);
-        let second = guest.arrive();
+        let second = guest.arrive(device("1"));
         assert!(guest.is_guarded());
         // An agent that was slow to tell.
         guest.log_in(first);

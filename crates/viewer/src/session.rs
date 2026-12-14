@@ -1,24 +1,22 @@
 //! Connects to the host, again and again, and paints what arrives.
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use engine::Receiver;
 use mac_sys::window::{Event, Painter, Window};
-use mux::{HOST_NAME, Keys, Side, Transport};
+use mux::{HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
 use quinn::{Connection, Endpoint, SendStream};
-use serde::Deserialize;
 use tokio::{
-    net::lookup_host,
     sync::{Mutex, mpsc, watch},
     task::spawn_blocking,
     time::{sleep, timeout},
 };
 use tracing::{debug, enabled, info, warn};
 
-use crate::Change;
-
+/// For the first answer of a host.
+const PATIENCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
 /// The window counts as resized when its size has not changed for this long.
 const RESIZED: Duration = Duration::from_millis(300);
@@ -29,14 +27,18 @@ const WAITING: usize = 64;
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    /// Name or address, and port.
-    host: String,
-    /// Holds viewer.key, viewer.pem and host.pem.
-    keys: PathBuf,
-    transport: Transport,
+/// The host to show.
+pub struct Target {
+    pub name: String,
+    pub address: SocketAddr,
+    pub key: Identity,
+}
+
+/// What the user does with the window itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Resized,
+    Closed,
 }
 
 enum End {
@@ -44,31 +46,108 @@ enum End {
     Closed,
 }
 
-/// Returns when the user closes the window.
-pub async fn run(
-    config: Config,
-    window: Window,
+/// A host's window.
+pub struct Session {
+    window: Arc<Window>,
+    changes: watch::Sender<Change>,
+}
+
+impl Session {
+    /// Opens the window. The returned future connects, and ends when the user closes the window.
+    pub fn open(
+        target: Target,
+        keys: &Keys,
+        transport: Transport,
+        size: (f64, f64),
+    ) -> Result<(Self, impl Future<Output = Result<()>> + Send + use<>)> {
+        let mut endpoint = endpoint()?;
+        endpoint.set_default_client_config(mux::viewer_config(keys, Some(target.key), &transport)?);
+        let (changes, events) = watch::channel(Change::Resized);
+        let (send_input, input) = mpsc::unbounded_channel();
+        let handler = {
+            let changes = changes.clone();
+            move |event| match event {
+                Event::Resized => change(&changes, Change::Resized),
+                Event::Closed => change(&changes, Change::Closed),
+                // Nobody listens only after the window was closed.
+                input => drop(send_input.send(input)),
+            }
+        };
+        let (window, painter) = Window::open(&target.name, size, handler)?;
+        let window = Arc::new(window);
+        let session = Self {
+            window: window.clone(),
+            changes,
+        };
+        Ok((
+            session,
+            run(target, endpoint, window, painter, events, input),
+        ))
+    }
+
+    /// Puts the window in front.
+    pub fn show(&self) {
+        self.window.show();
+    }
+
+    /// As if the user had closed the window.
+    pub fn close(&self) {
+        change(&self.changes, Change::Closed);
+    }
+}
+
+/// Closing is final.
+fn change(changes: &watch::Sender<Change>, to: Change) {
+    changes.send_if_modified(|last| {
+        let open = *last != Change::Closed;
+        if open {
+            *last = to;
+        }
+        open
+    });
+}
+
+fn endpoint() -> Result<Endpoint> {
+    Ok(Endpoint::client(SocketAddr::from(([0, 0, 0, 0], 0)))?)
+}
+
+/// Asks the host only for its key. It neither shows anything nor locks its screen.
+pub async fn meet(address: SocketAddr, keys: &Keys, transport: &Transport) -> Result<Identity> {
+    let mut endpoint = endpoint()?;
+    endpoint.set_default_client_config(mux::viewer_config(keys, None, transport)?);
+    let connecting = endpoint.connect(address, HOST_NAME)?;
+    let connection = timeout(PATIENCE, connecting)
+        .await
+        .context("there was no answer")??;
+    let key = Identity::of_peer(&connection);
+    connection.close(0_u8.into(), b"only asking");
+    // The host notices by itself if this does not arrive.
+    let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
+    key
+}
+
+async fn run(
+    target: Target,
+    endpoint: Endpoint,
+    window: Arc<Window>,
     painter: Painter,
     mut events: watch::Receiver<Change>,
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
-    let keys = Keys::load(&config.keys, Side::Viewer)?;
-    let mut endpoint = Endpoint::client(SocketAddr::from(([0, 0, 0, 0], 0)))?;
-    endpoint.set_default_client_config(mux::viewer_config(keys, &config.transport)?);
     let painter = Arc::new(Mutex::new(painter));
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
-        window.set_title(&format!("{}: connecting", config.host));
+        window.set_title(&format!("{}: connecting", target.name));
         let session = async {
-            let connection = connect(&endpoint, &config.host).await?;
+            let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
             let result = show(
                 &connection,
                 size,
                 &window,
                 &painter,
                 &mut input,
-                &config.host,
+                &target.name,
             )
             .await;
             connection.close(0_u8.into(), b"");
@@ -90,7 +169,7 @@ pub async fn run(
             Ok(End::Closed) => break,
             Err(e) => {
                 warn!("{e:#}");
-                window.set_title(&format!("{}: {e}", config.host));
+                window.set_title(&format!("{}: {e}", target.name));
                 if *events.borrow() == Change::Closed {
                     break;
                 }
@@ -133,16 +212,6 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
             return End::Resized;
         }
     }
-}
-
-async fn connect(endpoint: &Endpoint, host: &str) -> Result<Connection> {
-    let address = lookup_host(host)
-        .await
-        .with_context(|| format!("cannot find {host}"))?
-        .find(SocketAddr::is_ipv4)
-        .context("the host has no IPv4 address")?;
-    let connection = endpoint.connect(address, HOST_NAME)?.await?;
-    Ok(connection)
 }
 
 async fn show(

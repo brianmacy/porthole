@@ -2,9 +2,11 @@
 
 pub mod app;
 pub mod capture;
+pub mod devices;
 pub mod display;
 pub mod input;
 mod keyboard;
+pub mod porthole;
 pub mod power;
 pub mod session;
 pub mod window;

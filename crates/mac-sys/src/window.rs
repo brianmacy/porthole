@@ -9,16 +9,14 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
     runtime::{AnyObject, ProtocolObject},
-    sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSMenu,
-    NSMenuItem, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
@@ -28,7 +26,7 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
-use crate::keyboard::Keyboard;
+use crate::keyboard;
 
 /// Blue, green, red, unused: the order in which the host captures.
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
@@ -38,7 +36,7 @@ const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 pub enum Event {
     /// It has another size. Repeated while the user drags an edge.
     Resized,
-    /// The user wants to quit. The program has to end itself.
+    /// The user has closed it.
     Closed,
     /// It no longer gets the keyboard, so nothing is pressed any more.
     Left,
@@ -81,7 +79,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = (Handler, Keyboard)]
+    #[ivars = Handler]
     struct Delegate;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -91,49 +89,65 @@ define_class!(
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowDidResize:))]
         fn resized(&self, _: &NSNotification) {
-            self.ivars().0(Event::Resized);
+            self.ivars()(Event::Resized);
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn moved_to_another_screen(&self, _: &NSNotification) {
-            self.ivars().0(Event::Resized);
+            self.ivars()(Event::Resized);
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn entered(&self, _: &NSNotification) {
-            self.ivars().1.take();
+            let handler = self.ivars().clone();
+            let keys = move |event: &NSEvent| {
+                if let Some(key) = key_event(event) {
+                    handler(key);
+                }
+            };
+            keyboard::take(self.mtm(), Rc::new(keys));
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn left(&self, _: &NSNotification) {
-            self.ivars().1.give_back();
-            self.ivars().0(Event::Left);
+            keyboard::give_back(self.mtm());
+            self.ivars()(Event::Left);
         }
 
         #[unsafe(method(windowWillClose:))]
         fn closing(&self, _: &NSNotification) {
-            self.ivars().0(Event::Closed);
-        }
-    }
-
-    // SAFETY: the signature matches NSApplicationDelegate.
-    unsafe impl NSApplicationDelegate for Delegate {
-        #[unsafe(method(applicationShouldTerminate:))]
-        fn quitting(&self, _: &NSApplication) -> NSApplicationTerminateReply {
-            self.ivars().0(Event::Closed);
-            NSApplicationTerminateReply::TerminateCancel
+            self.ivars()(Event::Closed);
         }
     }
 );
 
-/// The window, usable from any thread except the main one.
-pub struct Window(MainThreadBound<Retained<NSWindow>>);
+/// An open window, usable from any thread except the main one. Dropping it closes it.
+pub struct Window(MainThreadBound<Parts>);
+
+struct Parts {
+    window: Retained<NSWindow>,
+    /// The window does not keep it.
+    _delegate: Retained<Delegate>,
+    monitor: Retained<AnyObject>,
+}
 
 impl Window {
+    /// Opens a window with `size` in points. `handler` runs on the main thread.
+    pub fn open(
+        title: &str,
+        size: (f64, f64),
+        handler: impl Fn(Event) + Send + 'static,
+    ) -> Result<(Self, Painter)> {
+        run_on_main(|main| {
+            let (parts, painter) = Parts::new(main, title, size, Rc::new(handler))?;
+            Ok((Self(MainThreadBound::new(parts, main)), painter))
+        })
+    }
+
     /// Size of the contents in pixels.
     pub fn pixels(&self) -> (f64, f64) {
         run_on_main(|main| {
-            let Some(view) = self.0.get(main).contentView() else {
+            let Some(view) = self.0.get(main).window.contentView() else {
                 return (0.0, 0.0);
             };
             let size = view.convertRectToBacking(view.bounds()).size;
@@ -143,36 +157,80 @@ impl Window {
 
     /// Changes the title.
     pub fn set_title(&self, title: &str) {
-        run_on_main(|main| self.0.get(main).setTitle(&NSString::from_str(title)));
+        run_on_main(|main| {
+            let window = &self.0.get(main).window;
+            window.setTitle(&NSString::from_str(title));
+        });
+    }
+
+    /// Puts it in front of the others.
+    pub fn show(&self) {
+        run_on_main(|main| self.0.get(main).window.makeKeyAndOrderFront(None));
     }
 }
 
-/// Opens a window with `size` in points, hands it to `ready`, and handles events until the program ends.
-pub fn run(
+impl Drop for Window {
+    fn drop(&mut self) {
+        run_on_main(|main| {
+            let Parts {
+                window, monitor, ..
+            } = self.0.get(main);
+            if window.isKeyWindow() {
+                keyboard::give_back(main);
+            }
+            // SAFETY: this is the monitor that AppKit returned, and nobody else removes it.
+            unsafe { NSEvent::removeMonitor(monitor) };
+            window.setDelegate(None);
+            window.close();
+        });
+    }
+}
+
+impl Parts {
+    fn new(
+        main: MainThreadMarker,
+        title: &str,
+        size: (f64, f64),
+        handler: Handler,
+    ) -> Result<(Self, Painter)> {
+        let delegate = Delegate::alloc(main).set_ivars(handler.clone());
+        // SAFETY: plain NSObject init on a freshly allocated object.
+        let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
+        let window = new_window(main, title, size);
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+
+        let painter = Painter::new()?;
+        let view = window.contentView().context("the window has no contents")?;
+        painter.layer.setFrame(view.bounds());
+        painter.layer.setContentsScale(window.backingScaleFactor());
+        painter.layer.setAutoresizingMask(
+            CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable,
+        );
+        view.setWantsLayer(true);
+        view.layer()
+            .context("the window has no layer")?
+            .addSublayer(&painter.layer);
+        window.setAcceptsMouseMovedEvents(true);
+        window.setContentMinSize(CGSize::new(320.0, 200.0));
+        let monitor = watch_input(main, &window, handler)?;
+        window.center();
+        window.makeKeyAndOrderFront(None);
+        NSApplication::sharedApplication(main).activate();
+        let parts = Self {
+            window,
+            _delegate: delegate,
+            monitor,
+        };
+        Ok((parts, painter))
+    }
+}
+
+/// A window with a title bar, not on the screen yet.
+pub(crate) fn new_window(
+    main: MainThreadMarker,
     title: &str,
     size: (f64, f64),
-    handler: impl Fn(Event) + 'static,
-    ready: impl FnOnce(Window, Painter),
-) -> Result<()> {
-    let main = MainThreadMarker::new().context("windows belong to the main thread")?;
-    let app = NSApplication::sharedApplication(main);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    app.setMainMenu(Some(&menu(main)));
-
-    let handler: Handler = Rc::new(handler);
-    let keyboard = Keyboard::new({
-        let handler = handler.clone();
-        move |event| {
-            if let Some(key) = key_event(event) {
-                handler(key);
-            }
-        }
-    });
-    let delegate = Delegate::alloc(main).set_ivars((handler.clone(), keyboard));
-    // SAFETY: plain NSObject init on a freshly allocated object.
-    let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
-    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-
+) -> Retained<NSWindow> {
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
@@ -188,32 +246,10 @@ pub fn run(
             false,
         )
     };
-    // SAFETY: `window` keeps a reference of its own, so closing must not release it.
+    // SAFETY: we keep a reference of our own, so closing must not release it.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str(title));
-    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-
-    let painter = Painter::new()?;
-    let view = window.contentView().context("the window has no contents")?;
-    painter.layer.setFrame(view.bounds());
-    painter.layer.setContentsScale(window.backingScaleFactor());
-    painter.layer.setAutoresizingMask(
-        CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable,
-    );
-    view.setWantsLayer(true);
-    view.layer()
-        .context("the window has no layer")?
-        .addSublayer(&painter.layer);
-    window.setAcceptsMouseMovedEvents(true);
-    window.setContentMinSize(CGSize::new(320.0, 200.0));
-    let _monitor = watch_input(main, &window, handler)?;
-    window.center();
-    window.makeKeyAndOrderFront(None);
-    app.activate();
-
-    ready(Window(MainThreadBound::new(window, main)), painter);
-    app.run();
-    Ok(())
+    window
 }
 
 /// Passes on what the user types and clicks in the window, while it has the keyboard.
@@ -343,24 +379,6 @@ fn modifier(code: u16) -> Option<u64> {
         63 => 1 << 23, // fn
         _ => return None,
     })
-}
-
-/// Only what every app must have. No shortcuts, because those belong to the host.
-fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
-    let bar = NSMenu::new(main);
-    let item = NSMenuItem::new(main);
-    let app = NSMenu::new(main);
-    // SAFETY: NSApplication implements `terminate:`.
-    unsafe {
-        app.addItemWithTitle_action_keyEquivalent(
-            ns_string!("Quit"),
-            Some(sel!(terminate:)),
-            ns_string!(""),
-        );
-    }
-    item.setSubmenu(Some(&app));
-    bar.addItem(&item);
-    bar
 }
 
 /// Puts pictures into the window, without waiting for the main thread.

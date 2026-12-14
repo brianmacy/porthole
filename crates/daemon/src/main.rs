@@ -4,6 +4,7 @@
 //! login session does that and talks to the daemon over a Unix socket.
 
 mod agent;
+mod devices;
 mod guest;
 mod viewer;
 
@@ -13,8 +14,11 @@ use anyhow::{Context, Result, bail};
 use mux::{Keys, Side, Transport};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 use serde::Deserialize;
+use tracing::info;
 
-const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd keys FOLDER";
+use crate::devices::Devices;
+
+const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,8 +26,9 @@ struct Config {
     /// How much to log.
     log: String,
     tailnet: tailnet::Config,
-    /// Holds host.key, host.pem and viewer.pem.
+    /// Holds host.key and host.pem, which rdd makes itself.
     keys: PathBuf,
+    devices: devices::Config,
     transport: Transport,
     agent: agent::Config,
     /// Lock the screen when the viewer has been gone for this long.
@@ -37,14 +42,23 @@ async fn main() -> Result<()> {
     let path = PathBuf::from(arguments.next().context(USAGE)?);
     match command.as_str() {
         "run" => run(mux::load(&path)?).await,
-        "keys" => mux::generate(&path, Side::Host),
+        // For comparing it with what a new device shows.
+        "code" => {
+            let config: Config = mux::load(&path)?;
+            let keys = Keys::open(&config.keys, Side::Host)?;
+            println!("{}", keys.identity().code());
+            Ok(())
+        }
         _ => bail!(USAGE),
     }
 }
 
 async fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
-    let server = mux::host_config(Keys::load(&config.keys, Side::Host)?, &config.transport)?;
+    let keys = Keys::open(&config.keys, Side::Host)?;
+    info!(code = keys.identity().code(), "this Mac");
+    let devices = Devices::load(config.devices)?;
+    let server = mux::host_config(keys, &config.transport)?;
     let agents = agent::listen(&config.agent)?;
     let socket = tailnet::join(config.tailnet).await?;
     let endpoint = Endpoint::new_with_abstract_socket(
@@ -53,7 +67,7 @@ async fn run(config: Config) -> Result<()> {
         Arc::new(socket),
         Arc::new(TokioRuntime),
     )?;
-    viewer::serve(endpoint, agents, config.lock_after_seconds).await
+    viewer::serve(endpoint, agents, devices, config.lock_after_seconds).await
 }
 
 #[cfg(test)]

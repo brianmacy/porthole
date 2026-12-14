@@ -1,9 +1,14 @@
-# Settings of rd-viewer. Paths are relative to where it starts.
+# Settings of Porthole, the app that shows the hosts. This file is inside the app; start it with the path of another one
+# to use that instead.
 log: warn,rd_viewer=info
-connection:
-  host: remote-desktop:4500         # the host's name or address on the tailnet
-  keys: keys                        # made with `rd-viewer keys keys`; add the host's host.pem
-  transport:
-    mtu: 1252                       # fits Tailscale's 1280-byte packets
-    idle_timeout_ms: 10000
-window: { width: 1280, height: 800 }  # in points; the host's screen gets the window's size
+data: Library/Application Support/Porthole  # in your home folder: this Mac's own key, and the hosts it knows
+tailscale:                          # the first one that exists is used
+  - /Applications/Tailscale.app/Contents/MacOS/Tailscale
+  - /opt/homebrew/bin/tailscale
+  - /usr/local/bin/tailscale
+search_seconds: 10                  # looks for Macs this often while the list is open
+transport:
+  mtu: 1252                         # fits Tailscale's 1280-byte packets
+  idle_timeout_ms: 10000
+list: { width: 640, height: 420 }   # window sizes in points
+window: { width: 1280, height: 800 }  # the host's screen gets the window's size

@@ -1,0 +1,328 @@
+//! Everything outside the sessions: the list of Macs, and what happens before a screen is shown.
+
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::{Error, Result};
+use mac_sys::{
+    app,
+    devices::{Choice, Contents, Devices, Item},
+    input,
+};
+use mux::{Identity, Keys, Side};
+use tokio::{
+    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+    task::JoinSet,
+    time::{MissedTickBehavior, interval, timeout},
+};
+use tracing::{debug, info, warn};
+
+use crate::{
+    Config,
+    known::Known,
+    session::{self, Session, Target},
+    tailnet::{self, Host, Tailnet},
+};
+
+/// For the sessions to say goodbye when the user quits.
+const FAREWELL: Duration = Duration::from_secs(1);
+/// Where the user can allow it.
+const ACCESSIBILITY: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+pub enum Event {
+    App(app::Event),
+    Choice(Choice),
+    Found(Result<Option<Tailnet>>),
+    /// Which key a host has.
+    Met(Host, Result<Identity>),
+    /// Whether the user trusts the key of a new host.
+    Answered(Host, Identity, bool),
+}
+
+struct Desk {
+    config: Config,
+    keys: Arc<Keys>,
+    known: Known,
+    window: Devices,
+    window_open: bool,
+    send: UnboundedSender<Event>,
+    /// `None` before the first search has ended.
+    found: Option<Result<Option<Tailnet>>>,
+    searching: bool,
+    /// Ids of hosts that are asked for their key, or wait for the user's answer.
+    meeting: Vec<String>,
+    sessions: HashMap<String, Session>,
+    running: JoinSet<(String, Result<()>)>,
+    shortcuts: Option<bool>,
+}
+
+/// Returns when the user quits.
+pub async fn run(
+    config: Config,
+    data: PathBuf,
+    send: UnboundedSender<Event>,
+    mut events: UnboundedReceiver<Event>,
+) -> Result<()> {
+    let keys = Arc::new(Keys::open(&data.join("keys"), Side::Viewer)?);
+    let window = Devices::open("Porthole", config.list.into(), {
+        let send = send.clone();
+        // Nobody listens only while the program ends.
+        move |choice| drop(send.send(Event::Choice(choice)))
+    })?;
+    let mut ticks = interval(Duration::from_secs(config.search_seconds.max(1)));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut desk = Desk {
+        known: Known::load(data.join("hosts.yaml"))?,
+        config,
+        keys,
+        window,
+        window_open: true,
+        send,
+        found: None,
+        searching: false,
+        meeting: Vec::new(),
+        sessions: HashMap::new(),
+        running: JoinSet::new(),
+        shortcuts: None,
+    };
+    desk.show();
+    loop {
+        tokio::select! {
+            _ = ticks.tick() => desk.look_around(),
+            Some(ended) = desk.running.join_next() => desk.ended(ended?),
+            Some(event) = events.recv() => {
+                if !desk.handle(event) {
+                    break;
+                }
+            }
+        }
+        if !desk.window_open && desk.sessions.is_empty() {
+            break;
+        }
+    }
+    for session in desk.sessions.values() {
+        session.close();
+    }
+    let all = async { while desk.running.join_next().await.is_some() {} };
+    if timeout(FAREWELL, all).await.is_err() {
+        warn!("a session did not end in time");
+    }
+    Ok(())
+}
+
+impl Desk {
+    /// Returns whether to go on.
+    fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::App(app::Event::Quit) => return false,
+            Event::App(app::Event::Reopened) => {
+                self.window_open = true;
+                self.window.bring_back();
+                self.look_around();
+            }
+            Event::Choice(Choice::Closed) => self.window_open = false,
+            Event::Choice(Choice::Connect(id)) => self.connect(&id),
+            Event::Choice(Choice::Forget(id)) => {
+                if let Err(e) = self.known.forget(&id) {
+                    self.tell("This Mac could not be forgotten", &e);
+                }
+            }
+            Event::Choice(Choice::Act) => self.open("tailscale://"),
+            Event::Choice(Choice::FollowHint) => {
+                // Puts the app into the list that the page shows.
+                input::allowed();
+                self.open(ACCESSIBILITY);
+            }
+            Event::Found(found) => {
+                self.searching = false;
+                if let Err(e) = &found {
+                    warn!("{e:#}");
+                }
+                self.found = Some(found);
+            }
+            Event::Met(host, key) => self.met(host, key),
+            Event::Answered(host, key, trusted) => {
+                self.meeting.retain(|id| *id != host.id);
+                if trusted {
+                    let (id, name) = (host.id.clone(), host.name.clone());
+                    match self.known.add(id, name, key) {
+                        Ok(()) => self.start(host, key),
+                        Err(e) => self.tell("This Mac could not be remembered", &e),
+                    }
+                }
+            }
+        }
+        self.show();
+        true
+    }
+
+    fn open(&self, url: &str) {
+        if let Err(e) = app::open(url) {
+            self.tell("That did not open", &e);
+        }
+    }
+
+    fn tell(&self, title: &str, error: &Error) {
+        warn!("{title}: {error:#}");
+        self.window.ask(title, &format!("{error:#}."), None, |_| {});
+    }
+
+    fn look_around(&mut self) {
+        if !self.window_open {
+            return;
+        }
+        let allowed = input::is_allowed();
+        if self.shortcuts.replace(allowed) != Some(allowed) {
+            let text = "Command-Space and Command-Tab stay on this Mac until you allow Porthole to take them.";
+            self.window.set_hint((!allowed).then_some((text, "Allow")));
+        }
+        if !self.searching {
+            self.searching = true;
+            let (programs, send) = (self.config.tailscale.clone(), self.send.clone());
+            tokio::spawn(async move {
+                // Nobody listens only while the program ends.
+                let _ = send.send(Event::Found(tailnet::find(&programs).await));
+            });
+        }
+    }
+
+    fn connect(&mut self, id: &str) {
+        if let Some(session) = self.sessions.get(id) {
+            session.show();
+            return;
+        }
+        let Some(Ok(Some(tailnet))) = &self.found else {
+            return;
+        };
+        let host = tailnet.hosts.iter().find(|host| host.id == id).cloned();
+        let Some(host) = host.filter(|_| !self.meeting.iter().any(|busy| busy == id)) else {
+            return;
+        };
+        self.meeting.push(host.id.clone());
+        let (keys, transport) = (self.keys.clone(), self.config.transport.clone());
+        let send = self.send.clone();
+        tokio::spawn(async move {
+            let key = session::meet(host.address, &keys, &transport).await;
+            // Nobody listens only while the program ends.
+            let _ = send.send(Event::Met(host, key));
+        });
+    }
+
+    fn met(&mut self, host: Host, key: Result<Identity>) {
+        let name = &host.name;
+        let key = match key {
+            Ok(key) => key,
+            Err(e) => {
+                self.meeting.retain(|id| *id != host.id);
+                return self.tell(&format!("{name} doesn’t answer"), &e);
+            }
+        };
+        match self.known.key(&host.id) {
+            Some(known) if known == key => {
+                self.meeting.retain(|id| *id != host.id);
+                self.start(host, key);
+            }
+            Some(_) => {
+                self.meeting.retain(|id| *id != host.id);
+                warn!(name, "the host has another key than before");
+                let text = format!(
+                    "It has a different key than last time, so Porthole did not connect. If you have set up {name} \
+                     again, right-click it, choose Forget This Mac, and compare the new code."
+                );
+                let title = format!("This may not be {name}");
+                self.window.ask(&title, &text, None, |_| {});
+            }
+            None => {
+                let text = format!(
+                    "Compare this code with the one that {name} showed when you installed Porthole there:\n\n{}\n\nThen \
+                     log in with your macOS password on {name}. It will remember this Mac.",
+                    key.code()
+                );
+                let title = format!("Is this {name}?");
+                let send = self.send.clone();
+                let answer = move |yes| drop(send.send(Event::Answered(host, key, yes)));
+                self.window.ask(&title, &text, Some("Connect"), answer);
+            }
+        }
+    }
+
+    fn start(&mut self, host: Host, key: Identity) {
+        info!(name = host.name, "connecting");
+        let Host {
+            id, name, address, ..
+        } = host;
+        let target = Target { name, address, key };
+        let size = self.config.window.into();
+        let transport = self.config.transport.clone();
+        match Session::open(target, &self.keys, transport, size) {
+            Ok((session, run)) => {
+                self.sessions.insert(id.clone(), session);
+                self.running.spawn(async move { (id, run.await) });
+            }
+            Err(e) => self.tell("The window did not open", &e),
+        }
+    }
+
+    fn ended(&mut self, (id, result): (String, Result<()>)) {
+        debug!(id, "a session window was closed");
+        self.sessions.remove(&id);
+        if let Err(e) = result {
+            self.tell("The session ended", &e);
+        }
+        self.show();
+    }
+
+    fn show(&self) {
+        self.window.show(self.contents());
+    }
+
+    fn contents(&self) -> Contents {
+        let message = |title: &str, text: String, button: Option<&str>| Contents::Message {
+            title: title.to_owned(),
+            text,
+            button: button.map(str::to_owned),
+        };
+        let tailnet = match &self.found {
+            None => return message("Looking for your Macs", String::new(), None),
+            Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), None),
+            Some(Ok(None)) => {
+                let text = "Porthole reaches your Macs through the Tailscale app on this Mac.";
+                let button = Some("Open Tailscale");
+                return message("Tailscale isn’t connected", text.to_owned(), button);
+            }
+            Some(Ok(Some(tailnet))) => tailnet,
+        };
+        if tailnet.hosts.is_empty() {
+            let mut text = "Install Porthole on a Mac that you want to reach. It appears here by itself once it has \
+                            joined your tailnet."
+                .to_owned();
+            if !tailnet.others.is_empty() {
+                let names = tailnet.others.join(", ");
+                text += &format!("\n\nThese Macs don’t run it yet: {names}.");
+            }
+            return message("Set up your first Mac", text, None);
+        }
+        let items = tailnet.hosts.iter().map(|host| {
+            let known = self.known.key(&host.id).is_some();
+            let detail = if self.sessions.contains_key(&host.id) {
+                "Open"
+            } else if self.meeting.contains(&host.id) {
+                "Connecting…"
+            } else if !host.online {
+                "Offline"
+            } else if known {
+                "Ready"
+            } else {
+                "New"
+            };
+            Item {
+                id: host.id.clone(),
+                name: host.name.clone(),
+                detail: detail.to_owned(),
+                online: host.online,
+                known,
+            }
+        });
+        Contents::Items(items.collect())
+    }
+}

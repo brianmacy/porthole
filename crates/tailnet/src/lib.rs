@@ -53,7 +53,8 @@ pub async fn join(config: Config) -> Result<TailnetSocket> {
     // tailscale-rs creates it readable by everyone.
     fs::set_permissions(&config.state_file, Permissions::from_mode(0o600))?;
     // Every device on the tailnet sees this, so viewers can find hosts without any setup.
-    settings.client_name = Some(concat!("porthole ", env!("CARGO_PKG_VERSION")).to_owned());
+    let version = env!("CARGO_PKG_VERSION");
+    settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
     settings.requested_hostname = Some(config.hostname);
     settings.requested_tags = config.tags;
     settings.udp_buffer_size = config.udp_buffer_bytes;

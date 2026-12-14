@@ -1,101 +1,87 @@
-//! `rd-viewer` shows the host's screen in a window. It reaches the host through the Tailscale app on this Mac.
+//! Porthole, the app that lists the user's Macs and shows their screens. It reaches them through the Tailscale app on
+//! this Mac.
 
+mod desk;
+mod known;
 mod session;
+mod tailnet;
 
-use std::{path::PathBuf, process, thread};
+use std::{env, path::PathBuf, process, thread};
 
-use anyhow::{Context, Result, bail};
-use mac_sys::window::{self, Event};
-use mux::Side;
+use anyhow::{Context, Result};
+use mac_sys::app;
+use mux::Transport;
 use serde::Deserialize;
-use tokio::{
-    runtime::Runtime,
-    sync::{mpsc, watch},
-};
-use tracing::{error, warn};
+use tokio::{runtime::Runtime, sync::mpsc};
+use tracing::error;
 
-const USAGE: &str = "usage: rd-viewer run CONFIG.yaml | rd-viewer keys FOLDER";
+use crate::desk::Event;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     /// How much to log.
     log: String,
-    connection: session::Config,
+    /// For this Mac's own key and the hosts it knows, in the user's home folder.
+    data: PathBuf,
+    /// Where Tailscale's command may be. The first one that exists is used.
+    tailscale: Vec<PathBuf>,
+    /// Looks for Macs this often while the window is open.
+    search_seconds: u64,
+    transport: Transport,
+    /// The list of Macs.
+    list: WindowSize,
+    /// The screen of a host, at first.
     window: WindowSize,
 }
 
-/// What the user does with the window itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Change {
-    Resized,
-    Closed,
-}
-
 /// In points.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WindowSize {
     width: f64,
     height: f64,
 }
 
-fn main() -> Result<()> {
-    let mut arguments = std::env::args().skip(1);
-    let command = arguments.next().context(USAGE)?;
-    let path = PathBuf::from(arguments.next().context(USAGE)?);
-    match command.as_str() {
-        "run" => run(mux::load(&path)?),
-        "keys" => mux::generate(&path, Side::Viewer),
-        _ => bail!(USAGE),
+impl From<WindowSize> for (f64, f64) {
+    fn from(size: WindowSize) -> Self {
+        (size.width, size.height)
     }
 }
 
-fn run(config: Config) -> Result<()> {
+fn main() -> Result<()> {
+    let path = env::args_os()
+        .nth(1)
+        .map_or_else(bundled, |path| Ok(path.into()))?;
+    let config: Config = mux::load(&path)?;
     mux::start_logging(&config.log)?;
-    if !mac_sys::input::allowed() {
-        warn!(
-            "allow this app under Accessibility in System Settings, or shortcuts such as Command-Space stay on this Mac"
-        );
-    }
+    let home = env::home_dir().context("no home folder")?;
+    let data = home.join(&config.data);
     let runtime = Runtime::new()?;
-    let size = (config.window.width, config.window.height);
-    let (send, changes) = watch::channel(Change::Resized);
-    let (send_input, input) = mpsc::unbounded_channel();
-    let handler = move |event| {
-        let change = match event {
-            Event::Resized => Change::Resized,
-            Event::Closed => Change::Closed,
-            input => {
-                // Nobody listens only while the program ends.
-                let _ = send_input.send(input);
-                return;
-            }
-        };
-        // Closing is final.
-        send.send_if_modified(|last| {
-            let open = *last != Change::Closed;
-            if open {
-                *last = change;
-            }
-            open
-        });
+    let (send, events) = mpsc::unbounded_channel();
+    let handler = {
+        let send = send.clone();
+        // Nobody listens only while the program ends.
+        move |event| drop(send.send(Event::App(event)))
     };
-    window::run("Remote Desktop", size, handler, move |window, painter| {
+    app::run(handler, move || {
         thread::spawn(move || {
-            let result = runtime.block_on(session::run(
-                config.connection,
-                window,
-                painter,
-                changes,
-                input,
-            ));
+            let result = runtime.block_on(desk::run(config, data, send, events));
             if let Err(e) = &result {
                 error!("{e:#}");
             }
             process::exit(result.is_err().into());
         });
     })
+}
+
+/// The settings inside the app.
+fn bundled() -> Result<PathBuf> {
+    let program = env::current_exe()?;
+    let contents = program.parent().and_then(|folder| folder.parent());
+    Ok(contents
+        .context("this is not an app; which settings file?")?
+        .join("Resources/viewer.yaml"))
 }
 
 #[cfg(test)]
@@ -105,7 +91,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_example_config_loads() {
+    fn the_bundled_config_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/viewer.yaml");
         mux::load::<Config>(&path).unwrap();
     }

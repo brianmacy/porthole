@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>rd-viewer</string>
+    <key>CFBundleIconFile</key><string>Porthole</string>
     <key>CFBundleIdentifier</key><string>io.github.brianmacy.porthole</string>
     <key>CFBundleName</key><string>Porthole</string>
     <key>CFBundlePackageType</key><string>APPL</string>

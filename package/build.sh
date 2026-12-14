@@ -11,13 +11,19 @@ export MACOSX_DEPLOYMENT_TARGET=26.0
 
 cargo build --release --workspace
 rm -rf "$OUT"
-mkdir -p {"$APP","$VIEWER"}/Contents/MacOS
+mkdir -p {"$APP","$VIEWER"}/Contents/MacOS "$VIEWER/Contents/Resources"
 cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
 cp package/agent-Info.plist "$APP/Contents/Info.plist"
 cp target/release/rd-viewer "$VIEWER/Contents/MacOS/"
 cp package/viewer-Info.plist "$VIEWER/Contents/Info.plist"
+cp config/viewer.yaml "$VIEWER/Contents/Resources/"
+ICONS=target/Porthole.iconset
+rm -rf "$ICONS"
+mkdir "$ICONS"
+cargo run --release -q -p mac-sys --example icon -- "$ICONS"
+iconutil --convert icns --output "$VIEWER/Contents/Resources/Porthole.icns" "$ICONS"
 cp target/release/rdd package/{common,install,uninstall}.sh package/{agent,daemon}.plist "$OUT/"
 cp config/agent.yaml "$OUT/"
 plutil -lint -s "$OUT"/{agent,daemon}.plist {"$APP","$VIEWER"}/Contents/Info.plist

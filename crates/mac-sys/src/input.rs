@@ -4,7 +4,12 @@ use anyhow::{Context, Result};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{self as cg, CGEventField as Field, CGEventFlags as Flags};
 
-/// Whether this program may control the Mac. Asks the user the first time.
+/// Whether this program may control the Mac and take its keyboard.
+pub fn is_allowed() -> bool {
+    cg::CGPreflightPostEventAccess()
+}
+
+/// The same, but asks the user the first time.
 pub fn allowed() -> bool {
     cg::CGRequestPostEventAccess()
 }

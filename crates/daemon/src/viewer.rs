@@ -6,12 +6,13 @@ use std::{
 };
 
 use anyhow::{Result, bail, ensure};
+use mux::Identity;
 use proto::{FromAgent, FromViewer, Size, ToAgent, ToViewer, VERSION};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::time::timeout;
 use tracing::{info, warn};
 
-use crate::{agent::Agents, guest::Guest};
+use crate::{agent::Agents, devices::Devices, guest::Guest};
 
 /// For the viewer's first message, and for the last one to arrive there.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -20,35 +21,32 @@ const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 
 
 /// Serves viewers until the endpoint closes. A new viewer replaces the one before. The screen locks `lock_after` seconds
 /// after a viewer is lost.
-pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>, lock_after: u16) -> Result<()> {
+pub async fn serve(
+    endpoint: Endpoint,
+    agents: Arc<Agents>,
+    devices: Devices,
+    lock_after: u16,
+) -> Result<()> {
     let host = Arc::new(Host {
         agents,
+        devices,
         lock_after,
+        current: Mutex::default(),
         guest: Mutex::new(Guest::new(Duration::from_secs(lock_after.into()))),
     });
-    let current: Arc<Mutex<Option<Connection>>> = Arc::default();
     while let Some(incoming) = endpoint.accept().await {
         let from = incoming.remote_address();
-        let (host, current) = (host.clone(), current.clone());
+        let host = host.clone();
         tokio::spawn(async move {
             let connection = match incoming.await {
                 Ok(connection) => connection,
                 Err(e) => return warn!(%from, "a viewer did not get in: {e}"),
             };
             info!(%from, "a viewer connected");
-            let before = current
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .replace(connection.clone());
-            if let Some(before) = before {
-                before.close(1_u8.into(), b"another viewer connected");
-            }
-            let number = host.guest().arrive();
-            match session(&connection, &host, number).await {
+            match session(&connection, &host).await {
                 Ok(()) => info!(%from, "the session ended"),
                 Err(e) => info!(%from, "the session ended: {e:#}"),
             }
-            host.guest().leave(number, has_left(&connection));
             connection.close(0_u8.into(), b"the session ended");
         });
     }
@@ -57,6 +55,9 @@ pub async fn serve(endpoint: Endpoint, agents: Arc<Agents>, lock_after: u16) -> 
 
 struct Host {
     agents: Arc<Agents>,
+    devices: Devices,
+    /// The viewer that is shown something.
+    current: Mutex<Option<Connection>>,
     lock_after: u16,
     guest: Mutex<Guest>,
 }
@@ -66,6 +67,14 @@ impl Host {
         // Every change is complete before anything can panic.
         self.guest.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Makes room for `viewer`.
+    fn take_over(&self, viewer: &Connection) {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(before) = current.replace(viewer.clone()) {
+            before.close(1_u8.into(), b"another viewer connected");
+        }
+    }
 }
 
 /// Whether the viewer's user has closed the window.
@@ -74,12 +83,19 @@ fn has_left(connection: &Connection) -> bool {
         if reason.error_code == mux::LEFT.into())
 }
 
-async fn session(connection: &Connection, host: &Host, number: u64) -> Result<()> {
+async fn session(connection: &Connection, host: &Host) -> Result<()> {
+    let device = Identity::of_peer(connection)?;
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
-    let result = match greet(&mut from_viewer).await {
+    let hello = greet(&mut from_viewer).await;
+    let result = match hello.and_then(|size| host.devices.check(device).map(|()| size)) {
         Ok(size) => {
+            // Not before, because a new device connects once only to learn who we are.
+            host.take_over(connection);
+            let number = host.guest().arrive(device);
             let streams = (&mut to_viewer, &mut from_viewer);
-            pictures(connection, host, number, size, streams).await
+            let result = pictures(connection, host, (device, number), size, streams).await;
+            host.guest().leave(number, has_left(connection));
+            result
         }
         Err(e) => Err(e),
     };
@@ -110,13 +126,14 @@ async fn greet(from_viewer: &mut RecvStream) -> Result<Size> {
 async fn pictures(
     connection: &Connection,
     host: &Host,
-    number: u64,
+    (device, number): (Identity, u64),
     size: Size,
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
     let Ok(mut agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
+    let at_login_page = agent.peer_cred()?.uid() == 0;
     let (mut from_agent, mut to_agent) = agent.split();
     let start = ToAgent::Start {
         size,
@@ -138,7 +155,14 @@ async fn pictures(
                 FromAgent::Update(update) => {
                     mux::write(to_viewer, &ToViewer::Update(update)).await?;
                 }
-                FromAgent::Open => host.guest().log_in(number),
+                FromAgent::Open => {
+                    host.guest().log_in(number);
+                    // Everyone gets to see the login page, but only who knows the password gets to see a user's desktop.
+                    if !at_login_page {
+                        host.devices
+                            .pair(device, connection.remote_address().ip())?;
+                    }
+                }
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
             }
@@ -177,7 +201,7 @@ mod tests {
     use tokio::net::UnixStream;
 
     use super::*;
-    use crate::agent;
+    use crate::{agent, devices};
 
     /// A daemon on this Mac's own network, with keys for both sides.
     struct Daemon {
@@ -189,21 +213,25 @@ mod tests {
     impl Daemon {
         /// `console` belongs to whoever is on the screen, by default us.
         fn start(test: &str, console: Option<&str>) -> Self {
+            Self::with_devices(test, console, true)
+        }
+
+        fn with_devices(test: &str, console: Option<&str>, allow_new: bool) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
-            mux::generate(&folder, Side::Host).unwrap();
-            mux::generate(&folder, Side::Viewer).unwrap();
             let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
             let transport = mux::load::<crate::Config>(example.as_ref())
                 .unwrap()
                 .transport;
+            let keys = Keys::open(&folder, Side::Host).unwrap();
+            let file = folder.join("devices.yaml");
+            let devices = Devices::load(devices::tests::config(file, allow_new)).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
             let socket = folder.join("agent.sock");
             let agents = agent::listen(&agent::Config { socket, console }).unwrap();
-            let keys = Keys::load(&folder, Side::Host).unwrap();
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
             let address = endpoint.local_addr().unwrap();
-            tokio::spawn(serve(endpoint, agents, 30));
+            tokio::spawn(serve(endpoint, agents, devices, 30));
             Self {
                 folder,
                 address,
@@ -218,8 +246,10 @@ mod tests {
 
         async fn viewer(&self, version: u16) -> (Connection, SendStream, RecvStream) {
             let mut endpoint = Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
-            let keys = Keys::load(&self.folder, Side::Viewer).unwrap();
-            endpoint.set_default_client_config(mux::viewer_config(keys, &self.transport).unwrap());
+            let keys = Keys::open(&self.folder, Side::Viewer).unwrap();
+            let host = Keys::open(&self.folder, Side::Host).unwrap().identity();
+            let config = mux::viewer_config(&keys, Some(host), &self.transport).unwrap();
+            endpoint.set_default_client_config(config);
             let connection = endpoint.connect(self.address, HOST_NAME).unwrap();
             let connection = connection.await.unwrap();
             let (mut send, receive) = connection.open_bi().await.unwrap();
@@ -354,6 +384,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remembers_a_device_only_after_its_user_has_logged_in() {
+        let daemon = Daemon::start("pair", None);
+        let devices = daemon.folder.join("devices.yaml");
+        let mut agent = daemon.agent().await;
+        let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        let ToAgent::Start { size, .. } = mux::read(&mut agent).await.unwrap() else {
+            panic!("no start");
+        };
+        let started = FromAgent::Started { size };
+        mux::write(&mut agent, &started).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert!(!devices.exists());
+        mux::write(&mut agent, &FromAgent::Open).await.unwrap();
+        // Arrives after the daemon has handled what came before.
+        let body = Vec::new();
+        let update = FromAgent::Update(Update { sequence: 0, body });
+        mux::write(&mut agent, &update).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        let paired = fs::read_to_string(devices).unwrap();
+        let viewer = Keys::open(&daemon.folder, Side::Viewer).unwrap().identity();
+        assert!(paired.contains(&viewer.to_string()), "{paired}");
+    }
+
+    #[tokio::test]
     async fn says_why_it_refuses() {
         let goodbye = async |daemon: &Daemon, version| {
             let (_connection, _send, mut receive) = daemon.viewer(version).await;
@@ -370,5 +424,8 @@ mod tests {
         assert!(reason.contains("agent is not running"), "{reason}");
         let reason = goodbye(&daemon, VERSION + 1).await;
         assert!(reason.contains("version"), "{reason}");
+        let daemon = Daemon::with_devices("closed", None, false);
+        let reason = goodbye(&daemon, VERSION).await;
+        assert!(reason.contains("not paired"), "{reason}");
     }
 }

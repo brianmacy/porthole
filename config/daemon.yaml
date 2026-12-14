@@ -10,7 +10,12 @@ tailnet:
   udp_buffer_bytes: 1048576         # tailscale-rs's default of 4 KiB drops most of what viewers send quickly
   udp_buffer_datagrams: 1024
   socket_queue: 64
-keys: keys                          # made with `rdd keys keys`; add the viewer's viewer.pem
+keys: keys                          # the host's own key, which rdd makes when it first starts
+devices:
+  file: keys/devices.yaml           # written by rdd; remove a device's lines to forget it
+  # A new device of an allowed user sees the login page or the lock screen, and is remembered once its user has logged in.
+  # With `false`, only remembered devices get that far.
+  allow_new: true
 transport:
   mtu: 1252                         # fits Tailscale's 1280-byte packets
   idle_timeout_ms: 10000
