@@ -6,6 +6,7 @@ mod known;
 mod session;
 mod settings;
 mod tailnet;
+mod this_mac;
 
 use std::{env, path::PathBuf, process, thread};
 
@@ -34,6 +35,7 @@ struct Config {
     list: WindowSize,
     /// The screen of a host, at first.
     window: WindowSize,
+    this_mac: this_mac::Config,
 }
 
 /// In points.

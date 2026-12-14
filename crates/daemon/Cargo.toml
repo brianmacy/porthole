@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+host.workspace = true
 mux.workspace = true
 proto.workspace = true
 quinn.workspace = true

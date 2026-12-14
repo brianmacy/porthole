@@ -7,7 +7,7 @@ use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
     input, keyboard,
-    settings::{self, Setting, Settings as SettingsWindow},
+    settings::{self, Id, Row, Settings as SettingsWindow},
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
@@ -23,6 +23,7 @@ use crate::{
     session::{self, Name, Session, Target},
     settings::Settings,
     tailnet::{self, Host, Tailnet},
+    this_mac::{self, Change, ThisMac},
 };
 
 /// For the sessions to say goodbye when the user quits.
@@ -31,6 +32,11 @@ const FAREWELL: Duration = Duration::from_secs(1);
 const ACCESSIBILITY: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
+/// The settings window shows how this Mac is doing.
+const REFRESH: Duration = Duration::from_secs(1);
+
+const SEND_SHORTCUTS: Id = 1;
+const ASK_MACOS: Id = 2;
 const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
 
 pub enum Event {
@@ -46,6 +52,12 @@ pub enum Event {
     Met(Host, Result<Identity>),
     /// Whether the user trusts the key of a new host.
     Answered(Host, Identity, bool),
+    /// What this Mac does for others. `None` if this app cannot change it.
+    Looked(Result<Option<ThisMac>>),
+    /// The user knows what this change means.
+    Confirmed(Change),
+    /// Whether the user went through with the change.
+    Changed(Result<bool>),
 }
 
 struct Desk {
@@ -65,6 +77,8 @@ struct Desk {
     settings: Settings,
     settings_window: SettingsWindow,
     settings_open: bool,
+    /// `None` until the settings were opened.
+    this_mac: Option<ThisMac>,
 }
 
 /// Returns when the user quits.
@@ -80,18 +94,20 @@ pub async fn run(
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Choice(choice)))
     })?;
-    let action = "Open System Settings";
-    let settings_window = SettingsWindow::new(SHORTCUTS, action, {
+    let settings_window = SettingsWindow::new({
         let send = send.clone();
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Setting(choice)))
-    })?;
+    });
     let mut ticks = interval(Duration::from_secs(config.search_seconds.max(1)));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut refresh = interval(REFRESH);
+    refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut desk = Desk {
         settings: Settings::load(data.join("settings.yaml"))?,
         settings_window,
         settings_open: false,
+        this_mac: None,
         known: Known::load(data.join("hosts.yaml"))?,
         config,
         keys,
@@ -108,10 +124,8 @@ pub async fn run(
     desk.offer_shortcuts();
     loop {
         tokio::select! {
-            _ = ticks.tick() => {
-                desk.look_around();
-                desk.show_settings();
-            }
+            _ = ticks.tick() => desk.look_around(),
+            _ = refresh.tick(), if desk.settings_open => desk.show_settings(),
             Some(ended) = desk.running.join_next() => desk.ended(ended?),
             Some(event) = events.recv() => {
                 if !desk.handle(event) {
@@ -146,15 +160,24 @@ impl Desk {
             // They may have been in System Settings.
             Event::App(app::Event::Returned) => self.show_settings(),
             Event::App(app::Event::Settings) => {
-                self.settings_open = true;
+                if !self.settings_open {
+                    self.settings_open = true;
+                    self.look_at_this_mac();
+                }
                 self.show_settings();
                 self.settings_window.bring_forward();
             }
-            Event::Setting(settings::Choice::Switched(on)) | Event::Shortcuts(on) => {
-                self.use_shortcuts(on);
+            Event::Setting(choice) => self.set(choice),
+            Event::Shortcuts(on) => self.use_shortcuts(on),
+            Event::Looked(Ok(this_mac)) => {
+                self.this_mac = this_mac;
+                self.show_settings();
             }
-            Event::Setting(settings::Choice::Act) => self.ask_macos(),
-            Event::Setting(settings::Choice::Closed) => self.settings_open = false,
+            Event::Looked(Err(e)) => {
+                self.tell_in_settings("Porthole can’t tell how this Mac is set up", &e)
+            }
+            Event::Confirmed(change) => self.make(change),
+            Event::Changed(result) => self.changed(result),
             Event::Choice(Choice::Closed) => self.window_open = false,
             Event::Choice(Choice::Connect(id)) => self.connect(&id),
             Event::Choice(Choice::Forget(id)) => {
@@ -165,10 +188,17 @@ impl Desk {
             Event::Choice(Choice::Rename(id)) => self.ask_name(id),
             Event::Named(id, name) => self.rename(id, &name),
             Event::Choice(Choice::Act) => self.open("tailscale://"),
-            Event::Found(found) => {
+            Event::Found(mut found) => {
                 self.searching = false;
-                if let Err(e) = &found {
-                    warn!("{e:#}");
+                match &mut found {
+                    Err(e) => warn!("{e:#}"),
+                    // Nobody wants to connect to the Mac in front of them.
+                    Ok(Some(tailnet)) => {
+                        if let Some(own) = self.config.this_mac.address() {
+                            tailnet.hosts.retain(|host| host.address.ip() != own);
+                        }
+                    }
+                    Ok(None) => {}
                 }
                 self.found = Some(found);
             }
@@ -197,6 +227,100 @@ impl Desk {
     fn tell(&self, title: &str, error: &Error) {
         warn!("{title}: {error:#}");
         self.window.ask(title, &format!("{error:#}."), None, |_| {});
+    }
+
+    fn tell_in_settings(&self, title: &str, error: &Error) {
+        warn!("{title}: {error:#}");
+        self.settings_window
+            .ask(title, &format!("{error:#}."), None, |_| {});
+    }
+
+    /// Does what the user wants in the settings window.
+    fn set(&mut self, choice: settings::Choice) {
+        use settings::Choice::{Closed, Pressed, Switched, Typed};
+        let found = self.found.as_ref().and_then(|found| found.as_ref().ok());
+        let login = found.and_then(|tailnet| tailnet.as_ref()?.login.as_deref());
+        match (choice, &mut self.this_mac) {
+            (Closed, _) => return self.settings_open = false,
+            (Switched(SEND_SHORTCUTS, on), _) => return self.use_shortcuts(on),
+            (Pressed(ASK_MACOS), _) => return self.ask_macos(),
+            (Switched(id, on), Some(this_mac)) => this_mac.switch(id, on, login),
+            (Typed(this_mac::USERS, users), Some(this_mac)) => this_mac.set_users(users),
+            (Pressed(this_mac::SIGN_IN), Some(this_mac)) => {
+                if let Some(link) = this_mac::sign_in_link(this_mac.status()) {
+                    self.open(&link);
+                }
+            }
+            (Pressed(this_mac::APPLY), Some(_)) => self.apply(),
+            _ => {}
+        }
+        self.show_settings();
+    }
+
+    fn look_at_this_mac(&self) {
+        let (config, send) = (self.config.this_mac.clone(), self.send.clone());
+        tokio::spawn(async move {
+            // Nobody listens only while the program ends.
+            let _ = send.send(Event::Looked(config.look().await));
+        });
+    }
+
+    /// Changes this Mac as the settings say, unless that could lock the user out. Then they decide.
+    fn apply(&mut self) {
+        let Some(this_mac) = &self.this_mac else {
+            return;
+        };
+        // The button works only for a valid change.
+        let Ok(Some(change)) = this_mac.change() else {
+            return;
+        };
+        let Some(warning) = this_mac.warning(&change) else {
+            return self.make(change);
+        };
+        let send = self.send.clone();
+        let answer = move |yes| {
+            if yes {
+                // Nobody listens only while the program ends.
+                drop(send.send(Event::Confirmed(change)));
+            }
+        };
+        let buttons = Some(("Change It", "Cancel"));
+        self.settings_window
+            .ask("Could this lock you out?", &warning, buttons, answer);
+    }
+
+    fn make(&mut self, change: Change) {
+        if let Some(this_mac) = &mut self.this_mac {
+            this_mac.set_changing(true);
+        }
+        self.show_settings();
+        let send = self.send.clone();
+        tokio::spawn(async move {
+            // Nobody listens only while the program ends.
+            let _ = send.send(Event::Changed(change.make().await));
+        });
+    }
+
+    fn changed(&mut self, result: Result<bool>) {
+        let Some(this_mac) = &mut self.this_mac else {
+            return;
+        };
+        this_mac.set_changing(false);
+        let first_time = this_mac.is_first_time();
+        match result {
+            // They did not want to give the password, and may want to change something before they try again.
+            Ok(false) => return self.show_settings(),
+            Ok(true) if first_time => {
+                let text = "macOS asks whether “Porthole Host” may record the screen and control this Mac. Allow both in \
+                            System Settings, under Privacy & Security → Screen & System Audio Recording, and \
+                            Accessibility. Until then, others see no picture and can’t type or click.";
+                self.settings_window
+                    .ask("One more step", text, None, |_| {});
+            }
+            Ok(true) => {}
+            Err(e) => self.tell_in_settings("This Mac could not be changed", &e),
+        }
+        self.look_at_this_mac();
     }
 
     /// Asks the user when the app runs for the first time.
@@ -252,11 +376,29 @@ impl Desk {
                  Privacy & Security → Accessibility."
             }
         };
-        self.settings_window.show(Setting {
-            on,
-            note,
-            can_act: on && !allowed,
-        });
+        let mut rows = vec![
+            Row::Heading("Keyboard".to_owned()),
+            Row::Check {
+                id: SEND_SHORTCUTS,
+                title: SHORTCUTS.to_owned(),
+                on,
+                enabled: true,
+            },
+            Row::Note(note.to_owned()),
+        ];
+        if on && !allowed {
+            rows.push(Row::Button {
+                id: ASK_MACOS,
+                title: "Open System Settings".to_owned(),
+                enabled: true,
+            });
+        }
+        if let Some(this_mac) = &self.this_mac {
+            rows.extend(this_mac.rows(this_mac.status().as_ref()));
+        }
+        if let Err(e) = self.settings_window.show(rows) {
+            warn!("{e:#}");
+        }
     }
 
     fn look_around(&mut self) {

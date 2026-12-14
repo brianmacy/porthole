@@ -20,6 +20,7 @@ goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
 | `clipboard` | copying text on one Mac and pasting it on the other. See [ADR 0010](docs/adr/0010-clipboard.md) |
+| `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
 
@@ -27,15 +28,23 @@ The reasons behind the design are in [docs/adr](docs/adr).
 
 ## Set up
 
-1. `package/build.sh` builds and signs everything into `target/package`. It needs a Developer ID certificate.
-2. Host: adapt [config/daemon.yaml](config/daemon.yaml) and put it next to `install.sh`.
-3. Host: run `sudo ./install.sh`, also for every update. The service then starts with the Mac, shows the login page and follows
-   the screen when another user logs in. Allow `RemoteDesktopAgent` under Screen & System Audio Recording, and under
-   Accessibility. Note the code it shows; `./rdd code daemon.yaml` in `/Library/RemoteDesktop` shows it again.
-4. On your own Mac: open `Porthole.app`. It finds the host through the Tailscale app. Click the host, compare the code, and log in
-   with your macOS password. Both Macs then remember each other. See
+1. `package/build.sh` builds and signs `Porthole.app` in `target/package`. It needs a Developer ID certificate. The same app is for
+   both sides. Copy it to each Mac.
+2. Host: open it, choose Porthole → Settings, and turn on **Allow connections to this Mac**. Say who can connect, by their
+   Tailscale login names, then click Apply. macOS asks for an administrator's password. If the Mac is not on your tailnet yet,
+   the settings then show a button for signing in.
+3. Host: allow `Porthole Host` under Screen & System Audio Recording, and under Accessibility. The service now starts with the Mac,
+   without the app. It shows the login page, and follows the screen when another user logs in.
+4. On your own Mac: open `Porthole.app`. It finds the host through the Tailscale app. Click the host, compare the code with the one
+   in the host's settings, and log in with your macOS password. Both Macs then remember each other. See
    [ADR 0007](docs/adr/0007-finding-and-pairing.md). The pencil next to a host's name gives it a name that only you see. If you
    have set up the host again, right-click it, choose Forget Its Code, and compare the new one.
+
+For an update, open the new app on the host. Its settings then offer Update.
+
+Without the app's window, over SSH: adapt [config/choices.yaml](config/choices.yaml), go to
+`Porthole.app/Contents/Resources/host`, and run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh`
+turns the service off, and `sudo ./uninstall.sh` also removes its keys. See [ADR 0011](docs/adr/0011-one-app-for-both-macs.md).
 
 Every device that connects needs Tailscale 1.106 or newer, because the host refuses connections without post-quantum encryption. See
 [ADR 0009](docs/adr/0009-post-quantum.md).
@@ -45,15 +54,13 @@ The host does not check Tailnet Lock. If your tailnet uses it, the host also acc
 The build fetches a fixed version of [our fork of tailscale-rs](docs/adr/0003-tailscale-node-in-the-host.md#our-fork), such as
 `0.8.0+brianmacy.4`.
 
-This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
-write files as that admin can therefore also run programs as root.
-
-`sudo ./uninstall.sh` removes everything, including the keys.
+The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
+root at the login page, so whoever can write files as you can then also run programs as root.
 
 ## SSH and restarts
 
-`ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. Only the Tailscale users on your list get through
-to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
+`ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. If the host's settings allow Tailscale SSH, the Tailscale users on your list get
+through to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
 
 **Restart the host only like this**, over SSH:
 
@@ -62,7 +69,7 @@ to it, and then macOS asks for your key or password as always. Nothing listens o
 ```
 
 With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it. This one
-skips that once. To keep you from locking yourself out, the installer turns off Restart, Shut Down and Sleep at the login page,
+skips that once. To keep you from locking yourself out, **Block ordinary restarts** in the host's settings turns off Restart, Shut Down and Sleep at the login page,
 and Restart and Shut Down in the Apple menu. After a power failure, somebody still has to unlock the disk at the Mac. Turn off
 automatic macOS updates, because they may restart it too. See [ADR 0008](docs/adr/0008-ssh-and-restarts.md).
 
@@ -89,7 +96,7 @@ The viewer does not see the host's wallpaper, because a moving one costs more th
 ## Checks
 
 ```bash
-cargo fmt --check -p proto -p engine -p mux -p tailnet -p mac-sys -p daemon -p agent -p viewer -p ssh
+cargo fmt --check -p proto -p engine -p mux -p clipboard -p host -p tailnet -p mac-sys -p daemon -p agent -p viewer -p ssh
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo deny check licenses bans sources

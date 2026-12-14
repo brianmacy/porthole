@@ -8,7 +8,7 @@
    every device that may see the node receives. The viewer asks the Tailscale app on its own Mac (`tailscale status` and
    `tailscale whois`) and lists the devices with that announcement. No tags or names are needed.
 2. **The host's key.** On the first connection the viewer shows an 80-bit code made from the host's key, to compare with the one
-   that the installer showed. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
+   that the host's settings show. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
    not a question.
 3. **The viewer's key.** The host lets in any device of an allowed Tailscale user that proves an ML-DSA-65 key, and shows it the
    login page or the lock screen. It remembers the device once its user has reached a user's desktop, which takes the macOS

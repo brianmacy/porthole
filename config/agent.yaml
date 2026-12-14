@@ -3,6 +3,7 @@ log: warn,rd_agent=info,mac_sys::app=info
 daemon:
   socket: /Library/RemoteDesktop/run/agent.sock
   uid: 501                          # the user that rdd runs as (`id -u`)
+choices: /Library/RemoteDesktop/choices.yaml
 console: /dev/console               # belongs to whoever is on the screen
 screen:
   name: Remote Desktop              # as shown in System Settings
@@ -11,7 +12,7 @@ screen:
   hidden_apps: [com.apple.wallpaper.agent]
 report_seconds: 10                  # log speed and delay this often; 0 is never
 # After an ordinary restart the Mac waits for the disk password, and nobody can reach it. So macOS gets this answer when it
-# wants to restart or shut down while somebody is logged in. Leave it out to allow it.
+# wants to restart or shut down while somebody is logged in, if `block_restarts` is among the choices.
 no_restart: >-
   After a normal restart, nobody could reach this Mac until someone types the disk password on its own keyboard.
   Connect with SSH instead and run /Library/RemoteDesktop/restart.sh

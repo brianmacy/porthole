@@ -10,6 +10,7 @@ license.workspace = true
 anyhow.workspace = true
 clipboard.workspace = true
 engine.workspace = true
+host.workspace = true
 mac-sys.workspace = true
 mux.workspace = true
 proto.workspace = true

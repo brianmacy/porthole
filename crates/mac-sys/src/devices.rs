@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 
 use anyhow::{Context, Result};
-use block2::RcBlock;
 use dispatch2::{MainThreadBound, run_on_main};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
@@ -12,12 +11,11 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication,
-    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSButton, NSCellImagePosition,
-    NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowDelegate,
+    NSAccessibility, NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions,
+    NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu,
+    NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
+    NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -27,7 +25,7 @@ use objc2_foundation::{
 
 use crate::{
     porthole,
-    window::{label, new_window, picture},
+    window::{alert, label, new_window, picture, show_alert},
 };
 
 const PICTURE: f64 = 120.0;
@@ -265,34 +263,6 @@ impl Devices {
     pub fn picture(&self) -> Result<Vec<u8>> {
         run_on_main(|main| picture(&self.0.get(main).window))
     }
-}
-
-fn alert(
-    main: MainThreadMarker,
-    title: &str,
-    text: &str,
-    buttons: Option<(&str, &str)>,
-) -> Retained<NSAlert> {
-    let alert = NSAlert::new(main);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(text));
-    let (first, second) = buttons.unzip();
-    for button in [Some(first.unwrap_or("OK")), second].into_iter().flatten() {
-        alert.addButtonWithTitle(&NSString::from_str(button));
-    }
-    alert
-}
-
-/// `answer` gets whether the user chose the first button.
-fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce(bool) + 'static) {
-    window.makeKeyAndOrderFront(None);
-    let answer = Cell::new(Some(answer));
-    let done = RcBlock::new(move |button| {
-        if let Some(answer) = answer.take() {
-            answer(button == NSAlertFirstButtonReturn);
-        }
-    });
-    alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
 }
 
 /// Centered lines, all but the first one quieter. Leaves room for the pencil next to the first one, and says how big that

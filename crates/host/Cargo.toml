@@ -1,0 +1,15 @@
+[package]
+name = "host"
+description = "What the app and the service of one Mac tell each other"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+mux.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

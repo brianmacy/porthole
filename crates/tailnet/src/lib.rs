@@ -4,9 +4,15 @@ mod gate;
 mod listener;
 mod socket;
 
-use std::{fs, io::ErrorKind, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    io::ErrorKind,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use tailscale::{AuthState, Device};
 use tracing::info;
@@ -14,7 +20,7 @@ use tracing::info;
 use crate::gate::Gate;
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
 
-/// How to join the tailnet and whom to answer.
+/// How to join the tailnet.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -22,10 +28,6 @@ pub struct Config {
     auth_key_file: Option<PathBuf>,
     /// The node's own keys. Keep it private.
     state_file: PathBuf,
-    /// Tailscale login names. Everyone else is ignored.
-    allowed_users: Vec<String>,
-    hostname: String,
-    tags: Vec<String>,
     port: u16,
     udp_buffer_bytes: usize,
     udp_buffer_datagrams: usize,
@@ -33,14 +35,33 @@ pub struct Config {
     socket_queue: usize,
 }
 
+/// Who our node is and whom it answers.
+#[derive(Debug)]
+pub struct Identity {
+    /// What the others call it.
+    pub name: String,
+    /// For the rules of the tailnet.
+    pub tags: Vec<String>,
+    /// Tailscale login names. Everyone else is ignored.
+    pub allowed_users: Vec<String>,
+    /// For `tailscale ssh` to check.
+    pub ssh_host_keys: Vec<String>,
+}
+
 /// Our node on the tailnet.
 pub struct Tailnet {
     device: Arc<Device>,
     config: Config,
+    allowed_users: Vec<String>,
 }
 
-/// Joins the tailnet. Announces `ssh_host_keys`, so that `tailscale ssh` can check them.
-pub async fn join(config: Config, ssh_host_keys: Vec<String>) -> Result<Tailnet> {
+/// Joins the tailnet. If somebody has to sign in first, `sign_in` gets the link that they have to open, and this waits until
+/// they have done it.
+pub async fn join(
+    config: Config,
+    identity: Identity,
+    sign_in: impl FnOnce(String) -> Result<()>,
+) -> Result<Tailnet> {
     let auth_key = match &config.auth_key_file {
         None => None,
         Some(file) => match fs::read_to_string(file) {
@@ -53,39 +74,52 @@ pub async fn join(config: Config, ssh_host_keys: Vec<String>) -> Result<Tailnet>
     // Every device on the tailnet sees this, so viewers can find hosts without any setup.
     let version = env!("CARGO_PKG_VERSION");
     settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
-    settings.ssh_host_keys = ssh_host_keys;
-    settings.requested_hostname = Some(config.hostname.clone());
-    settings.requested_tags = config.tags.clone();
+    settings.ssh_host_keys = identity.ssh_host_keys;
+    settings.requested_hostname = Some(identity.name);
+    settings.requested_tags = identity.tags;
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 
     info!(auth_key = auth_key.is_some(), "joining the tailnet");
     let device = Arc::new(Device::new(&settings, auth_key).await?);
-    if let AuthState::NotAuthorized(_) = device.is_authorized().await? {
-        bail!("not authorized: the auth key is missing, used up or expired");
+    if let AuthState::NotAuthorized(link) = device.is_authorized().await? {
+        info!("somebody has to sign in");
+        sign_in(link.into())?;
+        // The node has an address only once it has joined.
+        device.ipv4_addr().await?;
     }
-    Ok(Tailnet { device, config })
+    info!("joined");
+    Ok(Tailnet {
+        device,
+        config,
+        allowed_users: identity.allowed_users,
+    })
 }
 
 impl Tailnet {
+    /// Where the others reach this node.
+    pub async fn address(&self) -> Result<Ipv4Addr> {
+        Ok(self.device.ipv4_addr().await?)
+    }
+
     /// For QUIC, on the configured port.
     pub async fn datagrams(&self) -> Result<TailnetSocket> {
-        let address = SocketAddr::from((self.device.ipv4_addr().await?, self.config.port));
+        let address = SocketAddr::from((self.address().await?, self.config.port));
         let socket = self.device.udp_bind(address).await?;
-        info!(%address, users = self.config.allowed_users.len(), "listening");
+        info!(%address, users = self.allowed_users.len(), "listening");
         let queue = self.config.socket_queue;
         Ok(TailnetSocket::new(socket, self.gate(), queue))
     }
 
     /// TCP connections to `port`.
     pub async fn connections(&self, port: u16) -> Result<TailnetListener> {
-        let address = SocketAddr::from((self.device.ipv4_addr().await?, port));
+        let address = SocketAddr::from((self.address().await?, port));
         let listener = self.device.tcp_listen(address).await?;
         info!(%address, "accepting connections");
         Ok(TailnetListener::new(listener, self.gate()))
     }
 
     fn gate(&self) -> Gate {
-        Gate::new(self.device.clone(), self.config.allowed_users.clone())
+        Gate::new(self.device.clone(), self.allowed_users.clone())
     }
 }

@@ -30,7 +30,7 @@
 - A pasted password stays on the host's clipboard until something else is copied, even if the password manager clears yours.
 - At most 4 MiB. More cannot be pasted, and the log says so.
 - Once the connection has ended, text that was copied on the other side can no longer be pasted.
-- macOS may ask whether Porthole, or `RemoteDesktopAgent` on the host, may paste from other apps. Until somebody answers, the paste
+- macOS may ask whether Porthole, or `Porthole Host` on the host, may paste from other apps. Until somebody answers, the paste
   gives nothing after 5 s. Choosing *Allow* in System Settings, under Privacy & Security, ends the questions.
 
 ## Checked

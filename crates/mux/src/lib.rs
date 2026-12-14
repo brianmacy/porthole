@@ -40,9 +40,14 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
     serde_saphyr::from_str(&text).with_context(|| path.display().to_string())
 }
 
+/// `contents` as YAML.
+pub fn to_text(contents: &impl Serialize) -> Result<String> {
+    Ok(serde_saphyr::to_string(contents)?)
+}
+
 /// Replaces a YAML file that only its owner may read, all at once.
 pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
-    let text = serde_saphyr::to_string(contents)?;
+    let text = to_text(contents)?;
     let new = path.with_extension("new");
     let write = || -> Result<()> {
         // Left over if the Mac went off at the wrong moment.

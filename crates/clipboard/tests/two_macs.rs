@@ -56,7 +56,7 @@ fn side(name: String, open: bool, shares_private: bool) -> Result<()> {
         // The other side is gone, which is how every test ends.
         process::exit(result.is_ok().into());
     });
-    app::run_in_background(None)
+    app::run_in_background(|| None)
 }
 
 async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Result<()> {

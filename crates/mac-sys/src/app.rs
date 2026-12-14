@@ -21,14 +21,14 @@ use tracing::{info, warn};
 /// Handles macOS events until the program ends. Everything else belongs on other threads. Without this macOS neither
 /// creates virtual displays nor notices changes to displays.
 ///
-/// With `no_restart`, macOS cannot restart or shut down in the usual way while this runs, and shows this text instead.
+/// While `no_restart` returns a text, macOS cannot restart or shut down in the usual way, and shows that text instead.
 /// Logging out still works, and so does `shutdown`.
-pub fn run_in_background(no_restart: Option<String>) -> Result<()> {
+pub fn run_in_background(no_restart: impl Fn() -> Option<String> + 'static) -> Result<()> {
     let main = MainThreadMarker::new().context("only the main thread can handle events")?;
     let app = NSApplication::sharedApplication(main);
     // No Dock icon and no menus.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let guard = Guard::alloc(main).set_ivars(no_restart);
+    let guard = Guard::alloc(main).set_ivars(Box::new(no_restart));
     // SAFETY: plain NSObject init on a freshly allocated object.
     let guard: Retained<Guard> = unsafe { msg_send![super(guard), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*guard)));
@@ -40,7 +40,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Guard does not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Option<String>]
+    #[ivars = Box<dyn Fn() -> Option<String>>]
     struct Guard;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -53,9 +53,9 @@ define_class!(
             let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
             let reason = event.as_deref().and_then(quit_reason);
             info!(reason = %reason.map_or("none".into(), name), "macOS wants this program to quit");
-            match self.ivars() {
+            match self.ivars()() {
                 Some(text) if reason.is_some_and(is_restart) => {
-                    notify("This Mac did not restart", text);
+                    notify("This Mac did not restart", &text);
                     NSApplicationTerminateReply::TerminateCancel
                 }
                 _ => NSApplicationTerminateReply::TerminateNow,

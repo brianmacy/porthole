@@ -30,6 +30,8 @@ pub struct Host {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Tailnet {
+    /// The login name of whoever uses this Mac.
+    pub login: Option<String>,
     pub hosts: Vec<Host>,
     /// Other Macs of this user, which do not run Porthole.
     pub others: Vec<String>,
@@ -43,6 +45,13 @@ struct Status {
     this: Option<Peer>,
     // Null on an empty tailnet.
     peer: Option<BTreeMap<String, Peer>>,
+    user: Option<BTreeMap<String, User>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct User {
+    login_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,7 +120,11 @@ pub async fn find(programs: &[PathBuf]) -> Result<Option<Tailnet>> {
     let user = status.this.map(|this| this.user);
     let mut waiting = status.peer.unwrap_or_default().into_values();
     let mut asking = JoinSet::new();
-    let mut tailnet = Tailnet::default();
+    let login = user.and_then(|id| status.user.unwrap_or_default().remove(&id.to_string()));
+    let mut tailnet = Tailnet {
+        login: login.map(|user| user.login_name),
+        ..Tailnet::default()
+    };
     loop {
         while asking.len() < AT_ONCE
             && let Some(peer) = waiting.next()

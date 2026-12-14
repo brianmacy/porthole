@@ -12,28 +12,34 @@ mod viewer;
 use std::{panic, path::PathBuf, process, sync::Arc};
 
 use anyhow::{Context, Result, bail};
+use host::{Choices, Phase, Status};
 use mux::{Keys, Side, Transport};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 use serde::Deserialize;
+use tailnet::Identity;
 use tracing::info;
 
 use crate::devices::Devices;
 
-const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml";
+const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml | rdd check CHOICES.yaml";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     /// How much to log.
     log: String,
+    /// Who may connect, and how.
+    choices: PathBuf,
+    /// For the app on this Mac.
+    status: PathBuf,
     tailnet: tailnet::Config,
     /// Holds host.key and host.pem, which rdd makes itself.
     keys: PathBuf,
     devices: devices::Config,
     transport: Transport,
     agent: agent::Config,
-    /// Without it, there is no SSH.
-    ssh: Option<ssh::Config>,
+    /// Used only if the user wants SSH.
+    ssh: ssh::Config,
     /// Lock the screen when the viewer has been gone for this long.
     lock_after_seconds: u16,
 }
@@ -45,6 +51,7 @@ async fn main() -> Result<()> {
     let path = PathBuf::from(arguments.next().context(USAGE)?);
     match command.as_str() {
         "run" => run(mux::load(&path)?).await,
+        "check" => Choices::load(&path).map(drop),
         // For comparing it with what a new device shows.
         "code" => {
             let config: Config = mux::load(&path)?;
@@ -70,20 +77,35 @@ async fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
     end_with_any_panic();
     let keys = Keys::open(&config.keys, Side::Host)?;
-    info!(code = keys.identity().code(), "this Mac");
+    let code = keys.identity().code();
+    info!(code, "this Mac");
+    let status = |phase| {
+        let code = code.clone();
+        Status { code, phase }.save(&config.status)
+    };
+    status(Phase::Joining)?;
+    let choices = Choices::load(&config.choices)?;
     let devices = Devices::load(config.devices)?;
     let server = mux::host_config(keys, &config.transport)?;
     let agents = agent::listen(&config.agent)?;
-    let ssh_host_keys = config.ssh.as_ref().map_or(Ok(Vec::new()), ssh::host_keys)?;
-    let tailnet = tailnet::join(config.tailnet, ssh_host_keys).await?;
+    let ssh = choices.ssh.then_some(config.ssh);
+    let identity = Identity {
+        name: choices.name,
+        tags: choices.tags,
+        allowed_users: choices.users,
+        ssh_host_keys: ssh.as_ref().map_or(Ok(Vec::new()), ssh::host_keys)?,
+    };
+    let sign_in = |link| status(Phase::SignIn(link));
+    let tailnet = tailnet::join(config.tailnet, identity, sign_in).await?;
     let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),
         Some(server),
         Arc::new(tailnet.datagrams().await?),
         Arc::new(TokioRuntime),
     )?;
+    status(Phase::Ready(tailnet.address().await?))?;
     let viewers = viewer::serve(endpoint, agents, devices, config.lock_after_seconds);
-    let Some(ssh) = config.ssh else {
+    let Some(ssh) = ssh else {
         return viewers.await;
     };
     let connections = tailnet.connections(ssh.port).await?;
@@ -102,8 +124,9 @@ mod tests {
 
     #[test]
     fn the_example_config_loads() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/daemon.yaml");
-        mux::load::<Config>(&path).unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+        let config: Config = mux::load(&folder.join("daemon.yaml")).unwrap();
+        Choices::load(&folder.join(config.choices)).unwrap();
     }
     #[test]
     fn a_crash_in_any_task_ends_the_program() {

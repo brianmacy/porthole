@@ -5,7 +5,7 @@
     <key>Label</key><string>io.github.brianmacy.remote-desktop-agent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Library/RemoteDesktop/RemoteDesktopAgent.app/Contents/MacOS/rd-agent</string>
+        <string>/Library/RemoteDesktop/Porthole Host.app/Contents/MacOS/rd-agent</string>
         <string>/Library/RemoteDesktop/agent.yaml</string>
     </array>
     <key>LimitLoadToSessionType</key>

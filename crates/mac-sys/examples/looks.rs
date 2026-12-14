@@ -8,7 +8,7 @@ use mac_sys::{
     app,
     devices::{Contents, Devices, Item},
     porthole,
-    settings::{Setting, Settings},
+    settings::{Row, Settings},
 };
 
 fn main() -> Result<()> {
@@ -69,33 +69,48 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     });
     save("tailscale.png")?;
 
-    let settings = Settings::new(
-        "Send Command-Space and Command-Tab to the remote Mac",
-        "Open System Settings",
-        |_| {},
-    )?;
+    let settings = Settings::new(|_| {});
     settings.bring_forward();
-    for (name, on, note, can_act) in [
-        (
-            "settings-off.png",
-            false,
-            "They and other shortcuts of macOS stay on this Mac.",
-            false,
+    let heading = |text: &str| Row::Heading(text.to_owned());
+    let note = |text: &str| Row::Note(text.to_owned());
+    let check = |title: &str, on| Row::Check {
+        id: 0,
+        title: title.to_owned(),
+        on,
+        enabled: true,
+    };
+    let button = |title: &str, enabled| Row::Button {
+        id: 0,
+        title: title.to_owned(),
+        enabled,
+    };
+    let keyboard = [
+        heading("Keyboard"),
+        check("Send Command-Space and Command-Tab to the remote Mac", true),
+        note("macOS does not allow this yet, so they stay on this Mac."),
+        button("Open System Settings", true),
+    ];
+    let host = [
+        heading("This Mac"),
+        check("Allow connections to this Mac", true),
+        note("It’s on."),
+        Row::Field {
+            id: 0,
+            title: "Who can connect".to_owned(),
+            value: "alice@example.com, bob@github".to_owned(),
+            enabled: true,
+        },
+        check("Allow Tailscale SSH", false),
+        note(
+            "A longer explanation that does not fit into a single line of this window, so it goes on in a second one.",
         ),
-        (
-            "settings-on.png",
-            true,
-            "They and other shortcuts of macOS work on the remote Mac while you use its window.",
-            false,
-        ),
-        (
-            "settings-asking.png",
-            true,
-            "macOS does not allow this yet, so they stay on this Mac. Turn on Porthole in System Settings, under Privacy & Security → Accessibility.",
-            true,
-        ),
+        button("Apply…", false),
+    ];
+    for (name, rows) in [
+        ("settings-keyboard.png", keyboard.to_vec()),
+        ("settings-all.png", [&keyboard[..3], &host].concat()),
     ] {
-        settings.show(Setting { on, note, can_act });
+        settings.show(rows)?;
         thread::sleep(Duration::from_millis(500));
         fs::write(folder.join(name), settings.picture()?)?;
     }

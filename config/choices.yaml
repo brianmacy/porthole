@@ -1,0 +1,6 @@
+# Who may connect to this Mac, and how. Porthole's settings write this file; for `install.sh` without the app, adapt it.
+name: my-mac                        # on the tailnet
+users: [alice@example.com]          # Tailscale login names; everyone else is ignored
+ssh: true                           # for the same users, by macOS's own sshd, which still asks for a key or a password
+block_restarts: true                # a restart would wait for the disk password, see the README
+tags: []                            # for the rules of your tailnet, such as ["tag:server"]

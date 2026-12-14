@@ -21,6 +21,7 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 clipboard = { version = "0.1.0", path = "crates/clipboard" }
 engine = { version = "0.1.0", path = "crates/engine" }
+host = { version = "0.1.0", path = "crates/host" }
 mac-sys = { version = "0.1.0", path = "crates/mac-sys" }
 mux = { version = "0.1.0", path = "crates/mux" }
 proto = { version = "0.1.0", path = "crates/proto" }

@@ -11,8 +11,8 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
-    NSTextField, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSColor, NSEvent,
+    NSEventMask, NSEventType, NSFont, NSTextField, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
@@ -275,6 +275,35 @@ pub(crate) fn label(
     label.setFont(Some(font));
     label.setTextColor(Some(color));
     label
+}
+
+/// A question with the first button as the usual answer, or a message.
+pub(crate) fn alert(
+    main: MainThreadMarker,
+    title: &str,
+    text: &str,
+    buttons: Option<(&str, &str)>,
+) -> Retained<NSAlert> {
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    let (first, second) = buttons.unzip();
+    for button in [Some(first.unwrap_or("OK")), second].into_iter().flatten() {
+        alert.addButtonWithTitle(&NSString::from_str(button));
+    }
+    alert
+}
+
+/// `answer` gets whether the user chose the first button.
+pub(crate) fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce(bool) + 'static) {
+    window.makeKeyAndOrderFront(None);
+    let answer = Cell::new(Some(answer));
+    let done = RcBlock::new(move |button| {
+        if let Some(answer) = answer.take() {
+            answer(button == NSAlertFirstButtonReturn);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
 }
 
 /// Passes on what the user types and clicks in the window, while it has the keyboard.
