@@ -12,8 +12,8 @@
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
    users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
-4. The fork carries six patches on top of upstream's commit `a2a56c4`, in
-   [patches/tailscale-rs](../../patches/tailscale-rs): peer users (#478), UDP buffer sizes (#489), reconnecting after a
+4. The [fork](https://github.com/brianmacy/tailscale-rs/tree/porthole) carries six patches on top of upstream's commit
+   `a2a56c4`, with a copy in [patches/tailscale-rs](../../patches/tailscale-rs): peer users (#478), UDP buffer sizes (#489), reconnecting after a
    network loss (#439), ignoring repeated handshakes (#441), not trusting a certificate authority whose keys leaked
    (TS-2026-013), and announcing SSH host keys ([ADR 0008](0008-ssh-and-restarts.md)).
 

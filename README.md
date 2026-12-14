@@ -19,7 +19,7 @@ goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
-| `tailnet` | the Tailscale node and the allowlist. Uses our [patched tailscale-rs](patches/tailscale-rs) in `forks/` |
+| `tailnet` | the Tailscale node and the allowlist. Uses our [patched tailscale-rs](https://github.com/brianmacy/tailscale-rs/tree/porthole) in `forks/` |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
 
 The reasons behind the design are in [docs/adr](docs/adr).
@@ -35,12 +35,10 @@ The reasons behind the design are in [docs/adr](docs/adr).
    with your macOS password. Both Macs then remember each other. See
    [ADR 0007](docs/adr/0007-finding-and-pairing.md).
 
-The patched tailscale-rs is upstream's commit `a2a56c4` with our patches:
+Building needs our fork of tailscale-rs, whose branch `porthole` is upstream's commit `a2a56c4` with our patches:
 
 ```bash
-git clone https://github.com/tailscale/tailscale-rs forks/tailscale-rs
-git -C forks/tailscale-rs checkout -b patched a2a56c4
-git -C forks/tailscale-rs am "$PWD"/patches/tailscale-rs/*.patch
+git clone -b porthole https://github.com/brianmacy/tailscale-rs forks/tailscale-rs
 ```
 
 This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
