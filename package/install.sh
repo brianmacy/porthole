@@ -5,6 +5,8 @@
 # --mine is for testing: you own the programs, so later builds need no sudo. At the login page the agent runs as root, so
 # whoever can write as you can then also run programs as root.
 set -euo pipefail
+# The service and the agents of all users have to read what this writes.
+umask 022
 CHOICES_FROM=$PWD
 MINE=
 if [[ ${1:-} == --mine ]]; then
@@ -43,8 +45,8 @@ fi
 
 stop_all
 mkdir -p "$ROOT"/{keys,state,run,log}
-# The second one is its name from before.
-rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build}
+# New files, because an old one would keep its permissions. The second app is its name from before.
+rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build,common.sh,restart.sh,agent.yaml,daemon.yaml}
 ditto --noqtn "$APP_NAME.app" "$ROOT/$APP_NAME.app"
 ditto --noqtn rdd "$ROOT/rdd"
 cp daemon.yaml common.sh restart.sh "$ROOT/"
