@@ -127,17 +127,25 @@ jobs:
         run: |
           cd target/release-files
           SHA=$(cut -d ' ' -f 1 "$DMG.sha256")
-          printf 'Porthole %s for Apple silicon Macs with macOS 26 or newer.\n\nSHA-256 of %s: `%s`\n' "$VERSION" "$DMG" "$SHA" > notes.txt
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            # A run that is repeated replaces the files. Only a draft may change.
-            [[ $(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]] ||
-              { echo "$GITHUB_REF_NAME is published already, and a published release does not change" >&2; exit 1; }
-            gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$GITHUB_REF_NAME" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --draft --verify-tag \
-              --title "Porthole $VERSION" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
-          fi
+          printf 'Porthole %s for Apple silicon Macs with macOS 26 or newer.\n\nSHA-256 of %s: %s\n' "$VERSION" "$DMG" "$SHA" > notes.txt
+          # Empty if this tag has no release yet. A failing gh stops the step, so that nothing is mistaken for "none".
+          STATE=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft \
+            --jq 'map(select(.tagName == env.GITHUB_REF_NAME)) | first // empty | if .isDraft then "draft" else "published" end')
+          case $STATE in
+            "")
+              gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --draft --verify-tag \
+                --title "Porthole $VERSION" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+              ;;
+            draft)
+              # A run that is repeated replaces the files.
+              gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+              ;;
+            *)
+              echo "$GITHUB_REF_NAME is published already, and a published release does not change" >&2
+              exit 1
+              ;;
+          esac
 
       # Also after a failure or a cancelled run. The runner is thrown away afterwards, but this does not rely on that.
       - name: Remove the keychain and the keys

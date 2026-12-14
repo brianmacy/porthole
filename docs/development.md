@@ -103,7 +103,7 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 |---|---|---|
 | `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
 | `crashes_in_a_task` in `daemon` | nothing; it ends the whole program, so another test starts it | run by that test |
-| `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | CI_TESTS_NOTE |
+| `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
 
 Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the two that are ignored are marked
 with their reason in the code, and the table above is the list.
@@ -172,8 +172,8 @@ minutes are used up that way. In a public repository, standard runners cost noth
 
 | Run | When | macOS minutes, about |
 |---|---|---|
-| Check | every push to a pull request, and to `main` | RUN_COST_CHECK. The rules job runs on Linux and costs a tenth of that per minute |
-| Release | once for each version | RUN_COST_RELEASE, most of it compiling and waiting for Apple's notary, twice |
+| Check | every push to a pull request, and to `main` | about 1 minute with a warm cache and about 3 when it is cold, so about 10 to 30 minutes of the plan. The rules job runs on Linux and counts once |
+| Release | once for each version | an estimate, not measured: 20 to 40 minutes, most of it compiling without a cache and waiting for Apple's notary twice, so 200 to 400 minutes of the plan |
 
 To keep it low, the check workflow cancels a run that a newer push makes obsolete, caches what Cargo built, and does everything
 that does not need macOS on Linux. Push a pull request's commits together, not one by one.
