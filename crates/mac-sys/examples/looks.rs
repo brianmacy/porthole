@@ -45,11 +45,18 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         known: online,
     };
     let one = Item {
-        real_name: Some("remote-desktop-s1".to_owned()),
+        real_name: Some("basement-mini".to_owned()),
         ..item("Basement mini", "Ready", true)
     };
     window.show(Contents::Items(vec![one.clone()]));
     save("one.png")?;
+    // For the README.
+    window.show(Contents::Items(vec![
+        one.clone(),
+        item("office-studio", "New", true),
+        item("garage-mini", "Offline", false),
+    ]));
+    save("readme.png")?;
     window.show(Contents::Items(vec![
         one,
         item("office-mac-studio-with-a-long-name", "New", true),
@@ -123,35 +130,48 @@ fn draw(folder: &std::path::Path) -> Result<()> {
             switch(true),
         )],
     );
-    let host = group(
-        "This Mac",
+    let connections = group(
+        "Connections",
         vec![
-            row("Allow connections to this Mac", "", switch(true)),
+            row(
+                "Allow connections to this Mac",
+                "The people below can see and control it from their own Macs.",
+                switch(true),
+            ),
             Row {
                 mark: Some(Mark::Good),
-                ..row("Ready", "Your other Macs show it.", Control::None)
+                ..row(
+                    "Ready",
+                    "Your other Macs show it as basement-mini-porthole, with this code.",
+                    Control::Value {
+                        name: "Code of this Mac".to_owned(),
+                        text: "K7QM 4XRB 9TGD H2WN".to_owned(),
+                    },
+                )
             },
-            row(
-                "Code",
-                "",
-                Control::Value {
-                    name: "Code".to_owned(),
-                    text: "ABCD 1234".to_owned(),
-                },
-            ),
+        ],
+    );
+    let access = group(
+        "Access",
+        vec![
             row(
                 "People who can connect",
-                "A longer explanation that does not fit into a single line of this window, so it goes on in a second one.",
+                "Their Tailscale login names, separated by commas. They also need the password of a user of this Mac.",
                 Control::Field {
                     id: 0,
                     value: "alice@example.com, bob@github".to_owned(),
                     enabled: true,
                 },
             ),
+            row(
+                "Allow Tailscale SSH",
+                "For the same people. macOS still asks for a key or a password.",
+                switch(true),
+            ),
         ],
     );
     let only_keyboard = Page {
-        groups: vec![keyboard.clone(), clipboard.clone()],
+        groups: vec![keyboard, clipboard],
         ..Page::default()
     };
     let pane = |id, title: &str, symbol: &str| Pane {
@@ -165,13 +185,13 @@ fn draw(folder: &std::path::Path) -> Result<()> {
             pane(2, "This Mac", "desktopcomputer"),
         ],
         pane: 2,
-        groups: vec![keyboard, clipboard, host],
-        note: "Your changes are not applied yet.".to_owned(),
-        buttons: vec![button("Revert", true), button("Apply Settings…", true)],
+        groups: vec![connections, access],
+        note: "Nothing to apply.".to_owned(),
+        buttons: vec![button("Revert", false), button("Apply Settings…", false)],
     };
     for (name, page) in [
         ("settings-keyboard.png", only_keyboard),
-        ("settings-all.png", all),
+        ("settings-this-mac.png", all),
     ] {
         settings.show(page)?;
         thread::sleep(Duration::from_millis(500));

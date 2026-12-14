@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod cursor;
 pub mod devices;
 pub mod display;
+pub mod drag;
 pub mod input;
 pub mod keyboard;
 pub mod porthole;

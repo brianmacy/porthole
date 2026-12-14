@@ -47,6 +47,7 @@ if is_loaded "system/$DAEMON_ID" && cmp -s build "$ROOT/build"; then
 fi
 
 stop_all
+unlock_log
 # launchd makes the folder for the SSH socket anew, as after an update of macOS that removed it.
 rm -rf "$ROOT/run"
 mkdir -p "$ROOT"/{keys,state,log}
@@ -64,10 +65,13 @@ chmod 700 "$ROOT/keys"
 chmod 711 "$ROOT/state"
 find "$ROOT/state" -type f -exec chmod 600 {} +
 touch "$ROOT"/log/{agent,rdd,ssh}.log
-chown root:wheel "$ROOT/log" "$ROOT"/log/{agent,ssh}.log
+chown root:wheel "$ROOT/log" "$ROOT/log/ssh.log"
 chown "$SERVICE_UID":wheel "$ROOT/log/rdd.log"
-# Agents of all users write here, but only root may replace the file.
-chmod 666 "$ROOT/log/agent.log"
+# Agents of all users add to it, but nobody can change or remove what is there. Only administrators read it, because it has
+# the names of copied files.
+chown root:admin "$AGENT_LOG"
+chmod 662 "$AGENT_LOG"
+chflags uappnd "$AGENT_LOG"
 
 install -o root -g wheel -m 644 agent.plist "$AGENT_PLIST"
 install -o root -g wheel -m 644 daemon.plist "$DAEMON_PLIST"

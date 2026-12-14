@@ -6,6 +6,7 @@ AGENT_ID=io.github.brianmacy.remote-desktop-agent
 DAEMON_ID=io.github.brianmacy.rdd
 SSH_ID=io.github.brianmacy.rd-ssh
 ROOT=/Library/RemoteDesktop
+AGENT_LOG=$ROOT/log/agent.log
 AGENT_PLIST=/Library/LaunchAgents/$AGENT_ID.plist
 DAEMON_PLIST=/Library/LaunchDaemons/$DAEMON_ID.plist
 SSH_PLIST=/Library/LaunchDaemons/$SSH_ID.plist
@@ -30,6 +31,9 @@ stop_all() {
         fi
     done
 }
+
+# Nothing can be done with the log but add to it, until this.
+unlock_log() { if [[ -e $AGENT_LOG ]]; then chflags nouappnd "$AGENT_LOG"; fi; }
 
 allow_restarts() {
     local setting

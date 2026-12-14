@@ -10,9 +10,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardContentsOptions,
-    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardTypeFileURL,
-    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSPasteboardWriting,
+    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardNameDrag, NSPasteboardType,
+    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
@@ -27,6 +27,11 @@ fn private_kinds() -> [&'static NSString; 2] {
         ns_string!("org.nspasteboard.ConcealedType"),
         ns_string!("org.nspasteboard.TransientType"),
     ]
+}
+
+/// What Universal Clipboard adds to something from another device of the user.
+fn elsewhere_kind() -> &'static NSString {
+    ns_string!("com.apple.is-remote-clipboard")
 }
 
 fn text_kind() -> &'static NSPasteboardType {
@@ -65,6 +70,8 @@ pub struct Contents {
     pub files: usize,
     /// A program has marked all of it as private.
     pub private: bool,
+    /// Apple's Universal Clipboard has brought it from another device.
+    pub elsewhere: bool,
 }
 
 /// `None` if there is nothing that can be pasted on another Mac.
@@ -72,6 +79,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
     let kinds = board.types().unwrap_or_default();
     let has = |kind: &NSPasteboardType| kinds.containsObject(kind);
     let private = private_kinds().into_iter().any(has);
+    let elsewhere = has(elsewhere_kind());
     if has(file_kind()) {
         let items = board.pasteboardItems().unwrap_or_default();
         let files = items
@@ -81,6 +89,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
         return (files > 0).then_some(Contents {
             files,
             private,
+            elsewhere,
             ..Contents::default()
         });
     }
@@ -93,6 +102,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
         image,
         files: 0,
         private,
+        elsewhere,
     })
 }
 
@@ -109,7 +119,8 @@ fn png(board: &NSPasteboard) -> Option<Vec<u8>> {
     Some(png?.to_vec())
 }
 
-fn files(board: &NSPasteboard) -> Vec<PathBuf> {
+/// Where the files and folders are.
+pub(crate) fn files(board: &NSPasteboard) -> Vec<PathBuf> {
     let items = board.pasteboardItems().unwrap_or_default();
     items
         .iter()
@@ -213,6 +224,12 @@ impl Clipboard {
     /// Another one, which only programs that know its name use.
     pub fn named(name: &str) -> Self {
         Self::new(Some(name.into()))
+    }
+
+    /// The one with what the user drags. macOS lets every program read it.
+    pub fn dragged() -> Self {
+        // SAFETY: an immutable string constant exported by AppKit.
+        Self::named(&unsafe { NSPasteboardNameDrag }.to_string())
     }
 
     fn new(name: Option<String>) -> Self {
@@ -345,6 +362,16 @@ impl Clipboard {
                 let [concealed, _] = private_kinds();
                 written &= board.setString_forType(ns_string!(""), concealed);
             }
+            ensure!(written, "macOS does not let us copy");
+            Ok(())
+        })
+    }
+
+    /// Puts text there, as if Universal Clipboard had brought it from another device.
+    pub fn copy_from_elsewhere(&self, text: &str) -> Result<()> {
+        self.copy(text, false)?;
+        self.with(|_, board| {
+            let written = board.setString_forType(ns_string!(""), elsewhere_kind());
             ensure!(written, "macOS does not let us copy");
             Ok(())
         })

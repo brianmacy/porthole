@@ -36,7 +36,7 @@ to this Mac*. The earlier plan ([M1 plan](../m1-plan.md)) wanted a `.pkg` becaus
   notarized app later, without changing anything else.
 - **Two notarizations** cost a few more minutes on a runner that is billed ten times over while the repository is private, see
   [development.md](../development.md#what-it-costs).
-- **People can run the app from the image** without copying it. It works, but they should copy it first. The README says so.
+- **People can run the app from the image** without copying it. It works, but they should copy it first. The README tells them to.
 
 ## Not chosen
 

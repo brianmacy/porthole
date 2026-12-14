@@ -1,6 +1,6 @@
 # Developing Porthole
 
-This is for people who build, test or release Porthole. If you only want to use it, read the [README](../README.md).
+This is for people who build, test or release Porthole. If you only want to use it, read the [README](../README.md) and the [user guide](user-guide.md).
 
 The reasons behind the design are in [docs/adr](adr). The plan is in the [M1 plan](m1-plan.md).
 
@@ -21,7 +21,7 @@ The reasons behind the design are in [docs/adr](adr). The plan is in the [M1 pla
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
-| `clipboard` | copying text, pictures and files on one Mac and pasting them on the other. See [ADR 0010](adr/0010-clipboard.md) |
+| `clipboard` | copying text, pictures and files on one Mac and pasting them on the other, and [dragging files](adr/0013-dragging-files.md). See [ADR 0010](adr/0010-clipboard.md) |
 | `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
@@ -56,7 +56,7 @@ root at the login page, so whoever can write files as you can then also run prog
 
 `restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md).
 
-## Settings that the README only describes
+## Settings that the user guide only describes
 
 | What | Where |
 |---|---|
@@ -91,8 +91,9 @@ cargo fuzz run messages -- -max_total_time=60
 cargo fuzz run update -- -max_total_time=60
 ```
 
-`cargo run -p mac-sys --example looks -- FOLDER` writes pictures of the app's window in its different states, for reviewing the
-design.
+`cargo run -p mac-sys --example looks -- FOLDER` writes pictures of the app's windows in their different states, for reviewing the
+design. Add `-NSRequiresAquaSystemAppearance YES` for light ones. `readme.png` and `settings-this-mac.png` of them, in a drawn window
+frame, are the pictures in the README.
 
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.

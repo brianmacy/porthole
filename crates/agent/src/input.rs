@@ -46,8 +46,7 @@ impl Player {
                     origin.0 + point(x, self.size.width()),
                     origin.1 + point(y, self.size.height()),
                 );
-                let what = self.held.button().map_or(Mouse::Move, Mouse::Drag);
-                input::mouse(what, self.pointer, 0, self.held.modifiers())
+                self.stay()
             }
             Input::Button {
                 button,
@@ -64,7 +63,30 @@ impl Player {
         }
     }
 
-    fn button(&mut self, button: u8, down: bool, clicks: u8) -> Result<()> {
+    /// Where the mouse is, in points on all displays together.
+    pub fn pointer(&self) -> (f64, f64) {
+        self.pointer
+    }
+
+    /// Whether this button is pressed.
+    pub fn holds(&self, button: u8) -> bool {
+        self.held.buttons.contains(&button)
+    }
+
+    /// Moves the mouse to where it is, so that apps look at it once more.
+    pub fn stay(&self) -> Result<()> {
+        let what = self.held.button().map_or(Mouse::Move, Mouse::Drag);
+        input::mouse(what, self.pointer, 0, self.held.modifiers())
+    }
+
+    /// Presses and releases a key.
+    pub fn tap(&self, code: u16) -> Result<()> {
+        input::key(code, true, false, self.held.modifiers())?;
+        input::key(code, false, false, self.held.modifiers())
+    }
+
+    /// Presses or releases a button where the mouse is.
+    pub fn button(&mut self, button: u8, down: bool, clicks: u8) -> Result<()> {
         let what = if down {
             self.held.buttons.insert(button);
             Mouse::Down(button)

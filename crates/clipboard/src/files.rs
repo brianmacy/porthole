@@ -5,15 +5,16 @@
 //! length of its path (2), the path, and then as many bytes as its size says. Numbers are little-endian.
 
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest;
+use proto::Item;
 use rustix::fs::{XattrFlags, setxattr, statvfs};
 use tracing::{info, warn};
 
@@ -248,12 +249,32 @@ fn check(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks `tops` files and folders into `folder`, which must be new, so that nothing can be replaced. `started` learns how
-/// many bytes there are. Returns where the files and folders are.
+/// Makes something empty for each file and folder, in a new `folder`, until the contents arrive. Returns where they are.
+pub fn prepare(folder: &Path, items: &[Item]) -> Result<Vec<PathBuf>> {
+    let make = |(top, item): (usize, &Item)| {
+        let inside = folder.join(top.to_string());
+        make_folder(&inside, 0o700)?;
+        let place = inside.join(item.name());
+        if item.is_folder() {
+            make_folder(&place, 0o755)?;
+        } else {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true).mode(0o644);
+            options.open(&place)?;
+        }
+        Ok(place)
+    };
+    items.iter().enumerate().map(make).collect()
+}
+
+/// Unpacks `tops` files and folders into `folder`, which must be new, so that nothing can be replaced. Only what comes from
+/// [`prepare`] is there already if `prepared`, and stays the same file or folder. `started` learns how many bytes there are.
+/// Returns where the files and folders are.
 pub fn unpack(
     from: &mut impl Read,
     folder: &Path,
     tops: usize,
+    prepared: bool,
     started: impl FnOnce(u64),
 ) -> Result<Vec<PathBuf>> {
     let count = u32::from_le_bytes(take(from)?);
@@ -272,8 +293,10 @@ pub fn unpack(
     let mut found: Vec<Option<String>> = vec![None; tops];
     // Made last, so that nothing can be written through one.
     let mut links = Vec::new();
-    for top in 0..tops {
-        make_folder(&folder.join(top.to_string()), 0o700)?;
+    if !prepared {
+        for top in 0..tops {
+            make_folder(&folder.join(top.to_string()), 0o700)?;
+        }
     }
     for _ in 0..count {
         let [kind] = take(from)?;
@@ -292,6 +315,8 @@ pub fn unpack(
             .context("more bytes than announced")?;
         let name = found.get_mut(top).context("more files than were offered")?;
         let first = path.split('/').next().unwrap_or_default();
+        // Once for each of them.
+        let is_there = prepared && name.is_none() && path == first;
         if name.get_or_insert_with(|| first.to_owned()) != first {
             bail!("more files than were offered");
         }
@@ -300,7 +325,15 @@ pub fn unpack(
         match kind & !PRIVATE {
             FOLDER => {
                 ensure!(size == 0, "a folder with contents of its own");
-                make_folder(&place, allowed).with_context(about)?;
+                if is_there {
+                    ensure!(
+                        fs::symlink_metadata(&place).with_context(about)?.is_dir(),
+                        "a folder instead of a file"
+                    );
+                    fs::set_permissions(&place, Permissions::from_mode(allowed))?;
+                } else {
+                    make_folder(&place, allowed).with_context(about)?;
+                }
             }
             kind @ (FILE | PROGRAM) => {
                 let mode = if kind == FILE {
@@ -309,8 +342,11 @@ pub fn unpack(
                     allowed
                 };
                 let mut options = OpenOptions::new();
-                options.write(true).create_new(true).mode(mode);
+                options.write(true).create_new(!is_there).mode(mode);
                 let mut file = options.open(&place).with_context(about)?;
+                if is_there {
+                    file.set_permissions(Permissions::from_mode(mode))?;
+                }
                 let hash = copy(from, &mut file, size)?;
                 if let Ok(seconds) = u64::try_from(changed)
                     && let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
@@ -357,8 +393,6 @@ pub fn make_folder(path: &Path, mode: u32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use rustix::fs::getxattr;
 
     use super::*;
@@ -426,7 +460,7 @@ mod tests {
         let bytes = pack(&[app, one, two]);
         let mut total = 0;
         let mut from = &bytes[..];
-        let found = unpack(&mut from, &there, 3, |bytes| total = bytes).unwrap();
+        let found = unpack(&mut from, &there, 3, false, |bytes| total = bytes).unwrap();
         assert!(from.is_empty());
         assert!(total > 3 * BLOCK as u64);
         let [app, one, two] = &found[..] else {
@@ -480,6 +514,39 @@ mod tests {
     }
 
     #[test]
+    fn what_is_dragged_stays_the_same_file_when_its_contents_arrive() {
+        let folder = Folder::new("dragged");
+        let (here, there) = (folder.sub("here"), folder.sub("there"));
+        let (file, inside) = (here.join("a ü.txt"), folder.sub("here/Folder"));
+        fs::write(&file, "contents").unwrap();
+        fs::write(inside.join("b"), "more").unwrap();
+        let item = |name: &str, folder| Item::new(name.into(), folder).unwrap();
+        let items = [item("a ü.txt", false), item("Folder", true)];
+        let before = prepare(&there, &items).unwrap();
+        let numbers = || before.iter().map(|it| fs::metadata(it).unwrap().ino());
+        let old: Vec<_> = numbers().collect();
+        assert!(prepare(&there, &items).is_err());
+
+        let bytes = pack(&[file, inside]);
+        let after = unpack(&mut &bytes[..], &there, 2, true, |_| {}).unwrap();
+        assert_eq!(after, before);
+        assert!(numbers().eq(old));
+        assert_eq!(fs::read(&after[0]).unwrap(), b"contents");
+        assert_eq!(fs::read(after[1].join("b")).unwrap(), b"more");
+        assert!(getxattr(&after[0], QUARANTINE, &mut [0_u8; 100][..]).is_ok());
+
+        // Something else than was announced.
+        let there = folder.sub("other");
+        prepare(&there, &[item("a ü.txt", true), item("Folder", false)]).unwrap();
+        assert!(unpack(&mut &bytes[..], &there, 2, true, |_| {}).is_err());
+        // Nothing arrives twice.
+        let there = folder.sub("twice");
+        prepare(&there, &[item("x", false)]).unwrap();
+        let entries = &[(FILE, 0, "x", &b"1"[..]), (FILE, 0, "x", b"2")];
+        assert!(unpack(&mut &stream(entries)[..], &there, 1, true, |_| {}).is_err());
+    }
+
+    #[test]
     fn nothing_gets_out_of_its_folder() {
         let folder = Folder::new("hostile");
         let evil: &[&[Part<'_>]] = &[
@@ -519,7 +586,7 @@ mod tests {
         ];
         for (number, entries) in evil.iter().enumerate() {
             let place = folder.sub(&format!("{number}/in"));
-            let result = unpack(&mut &stream(entries)[..], &place, 1, |_| {});
+            let result = unpack(&mut &stream(entries)[..], &place, 1, false, |_| {});
             assert!(result.is_err(), "{entries:?} became {result:?}");
             let outside: Vec<_> = fs::read_dir(place.parent().unwrap()).unwrap().collect();
             assert_eq!(outside.len(), 1, "{entries:?} got out");
@@ -527,7 +594,7 @@ mod tests {
         // More than fits, which must not even start.
         let mut huge = stream(&[(FILE, 0, "a", b"x")]);
         huge[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
-        let error = unpack(&mut &huge[..], &folder.sub("huge"), 1, |_| {}).unwrap_err();
+        let error = unpack(&mut &huge[..], &folder.sub("huge"), 1, false, |_| {}).unwrap_err();
         assert!(error.to_string().contains("not enough space"), "{error}");
     }
 
@@ -562,7 +629,7 @@ mod tests {
             let outer = folder.sub("round");
             let place = folder.sub("round/in");
             // Either is fine.
-            let _ = unpack(&mut &bytes[..], &place, 2, |_| {});
+            let _ = unpack(&mut &bytes[..], &place, 2, false, |_| {});
             assert_eq!(fs::read_dir(&outer).unwrap().count(), 1);
             fs::remove_dir_all(outer).unwrap();
         }

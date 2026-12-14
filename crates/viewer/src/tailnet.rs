@@ -26,6 +26,8 @@ pub struct Host {
     pub name: String,
     pub address: SocketAddr,
     pub online: bool,
+    /// The login name of whoever it belongs to, if that is somebody else.
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -120,9 +122,14 @@ pub async fn find(programs: &[PathBuf]) -> Result<Option<Tailnet>> {
     let user = status.this.map(|this| this.user);
     let mut waiting = status.peer.unwrap_or_default().into_values();
     let mut asking = JoinSet::new();
-    let login = user.and_then(|id| status.user.unwrap_or_default().remove(&id.to_string()));
+    let users = status.user.unwrap_or_default();
+    let name = |id: u64| {
+        users
+            .get(&id.to_string())
+            .map(|user| user.login_name.clone())
+    };
     let mut tailnet = Tailnet {
-        login: login.map(|user| user.login_name),
+        login: user.and_then(name),
         ..Tailnet::default()
     };
     loop {
@@ -153,6 +160,9 @@ pub async fn find(programs: &[PathBuf]) -> Result<Option<Tailnet>> {
                 name: peer.name(),
                 address: (address, port).into(),
                 online: peer.online,
+                // A device can say anything about itself, but not whom it belongs to.
+                owner: (Some(peer.user) != user)
+                    .then(|| name(peer.user).unwrap_or_else(|| "somebody unknown".to_owned())),
                 id: peer.id,
             }),
             None if peer.os == "macOS" && Some(peer.user) == user => {

@@ -10,6 +10,9 @@
         <string>/usr/sbin/sshd</string>
         <string>-i</string>
         <string>-o</string><string>PermitRootLogin=no</string>
+        <!-- Ends a session when the other side has been gone for 3 minutes. Otherwise it would keep its place forever. -->
+        <string>-o</string><string>ClientAliveInterval=60</string>
+        <string>-o</string><string>ClientAliveCountMax=3</string>
         <!-- Only key exchanges that a quantum computer cannot undo. -->
         <string>-o</string><string>KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512</string>
     </array>
