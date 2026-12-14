@@ -1,0 +1,179 @@
+# Developing Porthole
+
+This is for people who build, test or release Porthole. If you only want to use it, read the [README](../README.md).
+
+The reasons behind the design are in [docs/adr](adr). The plan is in the [M1 plan](m1-plan.md).
+
+## Parts
+
+| Program | Runs | Does |
+|---|---|---|
+| `rdd` | on the host, as a service | is a Tailscale node of its own, hears only users on your list, encrypts with post-quantum QUIC |
+| `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed, types and clicks for you |
+| `rd-ssh` | on the host, as root, once for each SSH connection | connects macOS's own `sshd` to `rdd` |
+| `rd-viewer` | on your Mac, as `Porthole.app` | lists your Macs that run Porthole, and shows each one's screen in a window |
+
+`Porthole.app` holds everything for both sides. On a Mac that others may connect to, its settings install the other programs, see
+[ADR 0011](adr/0011-one-app-for-both-macs.md). `rd-agent` is `Porthole Host.app` inside it.
+
+| Crate | Holds |
+|---|---|
+| `proto` | the messages, with size limits |
+| `engine` | finding and applying changes |
+| `mux` | keys, encryption and sending messages |
+| `clipboard` | copying text on one Mac and pasting it on the other. See [ADR 0010](adr/0010-clipboard.md) |
+| `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
+| `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
+| `mac-sys` | every macOS call, and the only `unsafe` code |
+
+## Building
+
+`package/build.sh [IDENTITY]` builds and signs `Porthole.app` in `target/package`. `IDENTITY` is a signing identity, by default
+`Developer ID Application`. For trying the app on your own Mac, `package/build.sh -` signs without one. It also checks that `rdd`
+holds the post-quantum handshake of Tailscale's tunnel and not the classical one (`package/check-post-quantum.sh`), and that the
+agent has the marker that lets it type at the login page.
+
+The same app is for both sides. Copy it to each Mac.
+
+The build fetches a fixed version of [our fork of tailscale-rs](adr/0003-tailscale-node-in-the-host.md#our-fork), such as
+`0.8.0+brianmacy.5`.
+
+### The version
+
+`version` in `[workspace.package]` of the top `Cargo.toml` is the only place that has the version. `package/version.sh` prints it.
+`package/build.sh` writes it into the two apps (`CFBundleShortVersionString` and `CFBundleVersion`), which is what
+*About Porthole* shows, and the release uses it for the file name. The `Info.plist` files in `package/` have no version of their own.
+To release a new version, change it in `Cargo.toml` (and `Cargo.lock`), and nowhere else.
+
+## The service without the app's window
+
+Over SSH, or for testing: adapt [config/choices.yaml](../config/choices.yaml), go to `Porthole.app/Contents/Resources/host`, and
+run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh` turns the service off, and
+`sudo ./uninstall.sh` also removes its keys. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
+
+The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
+root at the login page, so whoever can write files as you can then also run programs as root.
+
+`restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md).
+
+## Settings that the README only describes
+
+| What | Where |
+|---|---|
+| Which apps' pictures are not sent, such as the wallpaper, which costs more than everything else together | `hidden_apps` in [config/agent.yaml](../config/agent.yaml) |
+| How long a lost connection waits before the Mac locks (30 s) | `lock_after_seconds` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0002](adr/0002-lock-on-connect.md) |
+| Windows opening without animations while somebody is connected. It is the user's account setting `NSAutomaticWindowAnimationsEnabled` there, and goes back when the session ends. A value that the user has set is left alone | `mac-sys/src/animations.rs` |
+| Whether a new device of an allowed user may see the login page (`true`), or only remembered devices (`false`) | `devices.allow_new` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0007](adr/0007-finding-and-pairing.md) |
+| A Tailscale auth key instead of signing in, and the port | `tailnet` in [config/daemon.yaml](../config/daemon.yaml) |
+
+The host does not check Tailnet Lock. If your tailnet uses it, the host also accepts devices that nobody has signed.
+
+## Checks
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+cargo deny check advisories licenses bans sources
+cargo audit
+```
+
+`cargo deny` and `cargo audit` have two exceptions, both from tailscale-rs and neither a risk here: RUSTSEC-2026-0620 (only the
+AVX-512 code of curve25519-dalek is wrong, and Apple silicon has none) and RUSTSEC-2024-0436 (`paste` is unmaintained). The
+[S1 notes](../spikes/s1-transport/README.md) explain why. They are in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
+warns about a crate named `clipboard`. That is the unmaintained crate of that name on crates.io, and not ours, which has the same
+name. It does not fail the check.
+
+Fuzzing needs `cargo-fuzz` and a nightly compiler. With a stable one, set `RUSTC_BOOTSTRAP=1` and add `-s none`:
+
+```bash
+cargo fuzz run messages -- -max_total_time=60
+cargo fuzz run update -- -max_total_time=60
+```
+
+`cargo run -p mac-sys --example looks -- FOLDER` writes pictures of the app's window in its different states, for reviewing the
+design.
+
+To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
+settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
+
+### Tests that need more than a Mac
+
+| Test | Needs | In CI |
+|---|---|---|
+| `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
+| `crashes_in_a_task` in `daemon` | nothing; it ends the whole program, so another test starts it | run by that test |
+| `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | CI_TESTS_NOTE |
+
+Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the two that are ignored are marked
+with their reason in the code, and the table above is the list.
+
+## Checks on GitHub
+
+`.github/workflows/check.yml` runs for every pull request and every push to `main`. It has no secrets, and it can only read the
+repository. Its jobs:
+
+| Job | Where | Does |
+|---|---|---|
+| `Rules (format, licenses, advisories, scripts)` | Linux | `cargo fmt`, `cargo deny` (licenses, with no GPL, AGPL or LGPL, bans, sources and advisories), `cargo audit`, shellcheck on `package/*.sh`, actionlint on the workflows |
+| `Build and test (macOS)` | macOS 26 | `cargo clippy -D warnings`, `cargo test`, then builds `rdd` and checks that it has only the post-quantum handshake |
+| `Check` | Linux | succeeds only if both jobs above did. **Branch protection should ask for this one name** |
+
+Third-party actions are pinned to a full commit hash, with the version in a comment. To update one, look up the hash of the new
+release and change both.
+
+## Releasing
+
+Only the owner of the repository does this. Nothing here is public until somebody publishes the draft by hand.
+
+1. In a pull request, raise `version` in `Cargo.toml` and `Cargo.lock`. Merge it.
+2. Tag the merged commit, as `v` and the version, such as `v0.1.0`, and push the tag. The workflow refuses a tag that does not
+   match `Cargo.toml` or is not on `main`.
+3. `.github/workflows/release.yml` builds, signs, notarizes and checks, and makes a **draft** release with
+   `Porthole-VERSION.dmg` and `Porthole-VERSION.dmg.sha256`. It can also be started by hand under Actions → Release → Run workflow.
+   Choose the tag there, not a branch.
+4. Download the disk image from the draft, open it on a Mac that has never seen Porthole, and start the app. Then publish the draft.
+
+If a run fails, fix the cause and run it again for the same tag. A draft is replaced, a published release is not touched.
+
+Why a disk image and not a package: [ADR 0012](adr/0012-dmg-release.md).
+
+### Secrets to make once
+
+The workflow reads five secrets, from an **environment** called `release`. Nothing else may have them, and the check workflow gets none.
+
+1. In the repository: Settings → Environments → New environment, called `release`.
+2. In it, under *Deployment branches and tags*, choose *Selected branches and tags* and add the tag rule `v*`. A branch cannot then
+   use the secrets. You may also add *Required reviewers* (yourself), so that each release waits for a click.
+3. In it, under *Environment secrets*, add these. Paste each value into GitHub only. Do not put it into a file in the repository, a
+   chat or an issue.
+
+| Secret | What goes into it | How to make it |
+|---|---|---|
+| `DEVELOPER_ID_APPLICATION_P12` | the certificate and its private key, as text | At developer.apple.com → Certificates, Identifiers & Profiles → Certificates → **+** → *Developer ID Application* (the Account Holder of the Apple Developer Program does this). Make the signing request with Keychain Access → Certificate Assistant → *Request a Certificate From a Certificate Authority*, saved to disk, and upload it. Download the certificate and double-click it. In Keychain Access, under *My Certificates*, right-click it, *Export…* as `.p12`, and choose a password. Then run `base64 -i Certificate.p12 \| pbcopy` and paste what is on the clipboard. Delete the `.p12` afterwards, or keep it in your password manager |
+| `DEVELOPER_ID_APPLICATION_P12_PASSWORD` | the password that you chose when exporting | the same step |
+| `NOTARY_API_KEY_P8` | the whole text of the key file, with its `BEGIN` and `END` lines | At appstoreconnect.apple.com → Users and Access → Integrations → App Store Connect API → *Team Keys* → **+**, named for example `Porthole notary`, with the *Developer* role. Download `AuthKey_XXXXXXXXXX.p8` (Apple lets you do this only once) and paste its text |
+| `NOTARY_API_KEY_ID` | the key's ID, ten letters and digits | shown in the same list, next to the key |
+| `NOTARY_API_ISSUER_ID` | your team's issuer ID, a UUID | shown above that list |
+
+Only a Developer ID **Application** certificate is needed, because the download is a disk image.
+The job makes a keychain of its own with a random password, puts the certificate there, and deletes the keychain and the key files
+at its end, also after a failure. It builds the programs before the certificate is there, so that no dependency's build script can
+see it. It uses no cache.
+
+To check what you made without the workflow: `security find-identity -v -p codesigning` on the Mac that has the certificate should list one
+*Developer ID Application*, and `xcrun notarytool history --key AuthKey_XXXXXXXXXX.p8 --key-id ID --issuer ISSUER` should
+answer (it prints no secret).
+
+### What it costs
+
+GitHub counts a minute on a macOS runner ten times over for a private repository, against a minute on Linux. The private plan's included
+minutes are used up that way. In a public repository, standard runners cost nothing.
+
+| Run | When | macOS minutes, about |
+|---|---|---|
+| Check | every push to a pull request, and to `main` | RUN_COST_CHECK. The rules job runs on Linux and costs a tenth of that per minute |
+| Release | once for each version | RUN_COST_RELEASE, most of it compiling and waiting for Apple's notary, twice |
+
+To keep it low, the check workflow cancels a run that a newer push makes obsolete, caches what Cargo built, and does everything
+that does not need macOS on Linux. Push a pull request's commits together, not one by one.

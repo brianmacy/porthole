@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 746" width="480" height="746" role="img" aria-labelledby="t d">
+<title id="t">How Porthole's parts fit together</title>
+<desc id="d">Your Mac runs Porthole and the Tailscale app. Through your private Tailscale network, it reaches Porthole's own Tailscale node on the other Mac. That Mac's firewall blocks all incoming connections, and the node's own outgoing connection is the only way in. The node passes the screen to the Porthole Host agent and SSH to macOS's own sshd.</desc>
+<style>
+text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.b{font-weight:600}
+.line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.box{stroke-width:2}
+.dash{stroke-dasharray:7 6}
+.f-bg{fill:#f6f8fa} .s-bg{stroke:#f6f8fa} .t-bg{fill:#f6f8fa}
+.f-bgline{fill:#d1d9e0} .s-bgline{stroke:#d1d9e0} .t-bgline{fill:#d1d9e0}
+.f-card{fill:#ffffff} .s-card{stroke:#ffffff} .t-card{fill:#ffffff}
+.f-line{fill:#9aa4af} .s-line{stroke:#9aa4af} .t-line{fill:#9aa4af}
+.f-ink{fill:#1f2328} .s-ink{stroke:#1f2328} .t-ink{fill:#1f2328}
+.f-muted{fill:#4f5963} .s-muted{stroke:#4f5963} .t-muted{fill:#4f5963}
+.f-blue{fill:#0550ae} .s-blue{stroke:#0550ae} .t-blue{fill:#0550ae}
+.f-blue-f{fill:#ddf4ff} .s-blue-f{stroke:#ddf4ff} .t-blue-f{fill:#ddf4ff}
+.f-blue-l{fill:#0969da} .s-blue-l{stroke:#0969da} .t-blue-l{fill:#0969da}
+.f-green{fill:#116329} .s-green{stroke:#116329} .t-green{fill:#116329}
+.f-green-f{fill:#dafbe1} .s-green-f{stroke:#dafbe1} .t-green-f{fill:#dafbe1}
+.f-green-l{fill:#1a7f37} .s-green-l{stroke:#1a7f37} .t-green-l{fill:#1a7f37}
+.f-red{fill:#a40e26} .s-red{stroke:#a40e26} .t-red{fill:#a40e26}
+.f-red-f{fill:#ffebe9} .s-red-f{stroke:#ffebe9} .t-red-f{fill:#ffebe9}
+.f-red-l{fill:#cf222e} .s-red-l{stroke:#cf222e} .t-red-l{fill:#cf222e}
+.f-amber{fill:#7d4e00} .s-amber{stroke:#7d4e00} .t-amber{fill:#7d4e00}
+.f-amber-f{fill:#fff8c5} .s-amber-f{stroke:#fff8c5} .t-amber-f{fill:#fff8c5}
+.f-amber-l{fill:#9a6700} .s-amber-l{stroke:#9a6700} .t-amber-l{fill:#9a6700}
+.f-onacc{fill:#ffffff} .s-onacc{stroke:#ffffff} .t-onacc{fill:#ffffff}
+.f-grey{fill:#3b434c} .s-grey{stroke:#3b434c} .t-grey{fill:#3b434c}
+.f-grey-f{fill:#eaeef2} .s-grey-f{stroke:#eaeef2} .t-grey-f{fill:#eaeef2}
+.f-grey-l{fill:#6e7781} .s-grey-l{stroke:#6e7781} .t-grey-l{fill:#6e7781}
+@media (prefers-color-scheme: dark){
+.f-bg{fill:#0d1117} .s-bg{stroke:#0d1117} .t-bg{fill:#0d1117}
+.f-bgline{fill:#3d444d} .s-bgline{stroke:#3d444d} .t-bgline{fill:#3d444d}
+.f-card{fill:#151b23} .s-card{stroke:#151b23} .t-card{fill:#151b23}
+.f-line{fill:#6e7681} .s-line{stroke:#6e7681} .t-line{fill:#6e7681}
+.f-ink{fill:#f0f6fc} .s-ink{stroke:#f0f6fc} .t-ink{fill:#f0f6fc}
+.f-muted{fill:#b1bac4} .s-muted{stroke:#b1bac4} .t-muted{fill:#b1bac4}
+.f-blue{fill:#79c0ff} .s-blue{stroke:#79c0ff} .t-blue{fill:#79c0ff}
+.f-blue-f{fill:#0d2a4d} .s-blue-f{stroke:#0d2a4d} .t-blue-f{fill:#0d2a4d}
+.f-blue-l{fill:#4493f8} .s-blue-l{stroke:#4493f8} .t-blue-l{fill:#4493f8}
+.f-green{fill:#7ee787} .s-green{stroke:#7ee787} .t-green{fill:#7ee787}
+.f-green-f{fill:#0f2d1a} .s-green-f{stroke:#0f2d1a} .t-green-f{fill:#0f2d1a}
+.f-green-l{fill:#3fb950} .s-green-l{stroke:#3fb950} .t-green-l{fill:#3fb950}
+.f-red{fill:#ffa198} .s-red{stroke:#ffa198} .t-red{fill:#ffa198}
+.f-red-f{fill:#3d1519} .s-red-f{stroke:#3d1519} .t-red-f{fill:#3d1519}
+.f-red-l{fill:#f85149} .s-red-l{stroke:#f85149} .t-red-l{fill:#f85149}
+.f-amber{fill:#e3b341} .s-amber{stroke:#e3b341} .t-amber{fill:#e3b341}
+.f-amber-f{fill:#2e2208} .s-amber-f{stroke:#2e2208} .t-amber-f{fill:#2e2208}
+.f-amber-l{fill:#d29922} .s-amber-l{stroke:#d29922} .t-amber-l{fill:#d29922}
+.f-onacc{fill:#0d1117} .s-onacc{stroke:#0d1117} .t-onacc{fill:#0d1117}
+.f-grey{fill:#c9d1d9} .s-grey{stroke:#c9d1d9} .t-grey{fill:#c9d1d9}
+.f-grey-f{fill:#212830} .s-grey-f{stroke:#212830} .t-grey-f{fill:#212830}
+.f-grey-l{fill:#8b949e} .s-grey-l{stroke:#8b949e} .t-grey-l{fill:#8b949e}
+}
+</style>
+<defs><marker id="h-bg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-bg" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-bgline" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-bgline" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-card" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-card" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-line" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-line" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-ink" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-muted" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-onacc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-onacc" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey-l" d="M0 0 L10 5 L0 10 z"/></marker></defs>
+<rect class="box f-bg s-bgline" x="1" y="1" width="478" height="744" rx="16"/>
+<rect class="box f-blue-f s-blue-l" x="16" y="16" width="448" height="152" rx="14"/>
+<text class="t-blue b" x="34" y="46" font-size="15">YOUR MAC</text>
+<rect class="box f-card s-blue-l" x="32" y="62" width="190" height="90" rx="10"/>
+<text class="t-ink b" x="127" y="94" font-size="20" text-anchor="middle">Porthole</text>
+<text class="t-muted" x="127" y="120" font-size="16" text-anchor="middle">shows the other</text>
+<text class="t-muted" x="127" y="141" font-size="16" text-anchor="middle">Mac's screen</text>
+<rect class="box f-card s-blue-l" x="258" y="62" width="190" height="90" rx="10"/>
+<text class="t-ink b" x="353" y="94" font-size="20" text-anchor="middle">Tailscale app</text>
+<text class="t-muted" x="353" y="120" font-size="16" text-anchor="middle">your login to</text>
+<text class="t-muted" x="353" y="141" font-size="16" text-anchor="middle">your private network</text>
+<path class="line s-blue-l" d="M224 107 H256" marker-end="url(#h-blue-l)"/>
+<rect class="box f-card s-blue-l dash" x="16" y="194" width="448" height="112" rx="14"/>
+<text class="t-blue b" x="34" y="224" font-size="15">YOUR TAILNET</text>
+<text class="t-muted" x="34" y="250" font-size="16">A private network of your devices.</text>
+<text class="t-muted" x="34" y="271" font-size="16">Encrypted so that even a future</text>
+<text class="t-muted" x="34" y="292" font-size="16">quantum computer can't read it.</text>
+<rect class="box f-green-f s-green-l" x="16" y="346" width="448" height="376" rx="14"/>
+<text class="t-green b" x="34" y="376" font-size="15">THE OTHER MAC, NO SCREEN NEEDED</text>
+<rect class="box f-red-f s-red-l" x="17" y="396" width="320" height="34" rx="0"/>
+<rect class="box f-red-f s-red-l" x="369" y="396" width="94" height="34" rx="0"/>
+<text class="t-red b" x="32" y="419" font-size="16">Firewall: all incoming blocked</text>
+<rect class="box f-card s-green-l" x="32" y="458" width="416" height="112" rx="10"/>
+<text class="t-ink b" x="50" y="488" font-size="20">Porthole's own Tailscale node</text>
+<text class="t-muted" x="50" y="514" font-size="16">It calls out to your tailnet, so the</text>
+<text class="t-muted" x="50" y="535" font-size="16">firewall stays shut. It lets in only</text>
+<text class="t-muted" x="50" y="556" font-size="16">people on your list.</text>
+<rect class="box f-card s-green-l" x="32" y="618" width="190" height="88" rx="10"/>
+<text class="t-ink b" x="127" y="648" font-size="20" text-anchor="middle">Porthole Host</text>
+<text class="t-muted" x="127" y="673" font-size="16" text-anchor="middle">shows the screen,</text>
+<text class="t-muted" x="127" y="694" font-size="16" text-anchor="middle">types and clicks</text>
+<rect class="box f-card s-green-l" x="258" y="618" width="190" height="88" rx="10"/>
+<text class="t-ink b" x="353" y="648" font-size="20" text-anchor="middle">macOS's own SSH</text>
+<text class="t-muted" x="353" y="673" font-size="16" text-anchor="middle">for a terminal</text>
+<text class="t-muted" x="353" y="694" font-size="16" text-anchor="middle">and restarts</text>
+<path class="line s-green-l" d="M127 572 V616" marker-end="url(#h-green-l)"/>
+<path class="line s-green-l" d="M353 572 V616" marker-end="url(#h-green-l)"/>
+<path class="line s-blue-l" d="M353 154 V456" marker-end="url(#h-blue-l)" marker-start="url(#h-blue-l)" style="stroke-width:3"/>
+<text class="t-muted" x="343" y="331" font-size="15" text-anchor="end">The only way in: its own connection out</text>
+</svg>

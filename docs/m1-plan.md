@@ -100,11 +100,11 @@ size limits and fuzzing from the first commit.
 | Viewer | Pure Rust, no Swift. Decided by the owner | Swift adds a layer and little benefit. I will say so if that changes |
 | Compression of exact pixels | zstd level 1 | Same speed as lz4, half the size. zstd is offered under BSD or GPLv2; we use it under BSD |
 | Project name | Porthole, under Apache 2.0 | Chosen on 2026-12-13. `rdd` remains the name of the service |
-| Releases | CI builds, signs and notarizes one download | The host needs an installer (`.pkg`) for its service, so a `.dmg` would suit only the viewer. Signing needs the Developer ID in protected CI secrets. Part of M4 |
+| Releases | CI builds, signs and notarizes one download, a `.dmg` | First planned as a `.pkg`, because the host needs a service. Since [ADR 0011](adr/0011-one-app-for-both-macs.md) the app installs it itself, so a disk image is enough, see [ADR 0012](adr/0012-dmg-release.md). Signing needs the Developer ID in protected CI secrets. Part of M4 |
 
 ## What I need from you
 
 - **Step 1:** once, run the agent's install script with `sudo`, then allow the new app to record the screen, in `s7test` on
   the mini. The mini has no monitor, so this goes through Apple's Screen Sharing.
 - **Step 3:** run one install command with `sudo`, because a service that starts at boot needs it. I will show you what it
-  does first. It is a plain script; the signed installer stays in M4.
+  does first. It is a plain script; the signed download stays in M4.

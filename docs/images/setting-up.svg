@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 1153" width="480" height="1153" role="img" aria-labelledby="t d">
+<title id="t">Setting up Porthole, step by step</title>
+<desc id="d">Seven steps, each marked with the Mac where it happens. On your Mac: install Tailscale. On both: install Porthole. On the other Mac: allow connections, join your tailnet, allow Porthole Host in System Settings. On your Mac: connect. Recommended on the other Mac: block all incoming connections in the firewall.</desc>
+<style>
+text{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif}
+.b{font-weight:600}
+.line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.box{stroke-width:2}
+.dash{stroke-dasharray:7 6}
+.f-bg{fill:#f6f8fa} .s-bg{stroke:#f6f8fa} .t-bg{fill:#f6f8fa}
+.f-bgline{fill:#d1d9e0} .s-bgline{stroke:#d1d9e0} .t-bgline{fill:#d1d9e0}
+.f-card{fill:#ffffff} .s-card{stroke:#ffffff} .t-card{fill:#ffffff}
+.f-line{fill:#9aa4af} .s-line{stroke:#9aa4af} .t-line{fill:#9aa4af}
+.f-ink{fill:#1f2328} .s-ink{stroke:#1f2328} .t-ink{fill:#1f2328}
+.f-muted{fill:#4f5963} .s-muted{stroke:#4f5963} .t-muted{fill:#4f5963}
+.f-blue{fill:#0550ae} .s-blue{stroke:#0550ae} .t-blue{fill:#0550ae}
+.f-blue-f{fill:#ddf4ff} .s-blue-f{stroke:#ddf4ff} .t-blue-f{fill:#ddf4ff}
+.f-blue-l{fill:#0969da} .s-blue-l{stroke:#0969da} .t-blue-l{fill:#0969da}
+.f-green{fill:#116329} .s-green{stroke:#116329} .t-green{fill:#116329}
+.f-green-f{fill:#dafbe1} .s-green-f{stroke:#dafbe1} .t-green-f{fill:#dafbe1}
+.f-green-l{fill:#1a7f37} .s-green-l{stroke:#1a7f37} .t-green-l{fill:#1a7f37}
+.f-red{fill:#a40e26} .s-red{stroke:#a40e26} .t-red{fill:#a40e26}
+.f-red-f{fill:#ffebe9} .s-red-f{stroke:#ffebe9} .t-red-f{fill:#ffebe9}
+.f-red-l{fill:#cf222e} .s-red-l{stroke:#cf222e} .t-red-l{fill:#cf222e}
+.f-amber{fill:#7d4e00} .s-amber{stroke:#7d4e00} .t-amber{fill:#7d4e00}
+.f-amber-f{fill:#fff8c5} .s-amber-f{stroke:#fff8c5} .t-amber-f{fill:#fff8c5}
+.f-amber-l{fill:#9a6700} .s-amber-l{stroke:#9a6700} .t-amber-l{fill:#9a6700}
+.f-onacc{fill:#ffffff} .s-onacc{stroke:#ffffff} .t-onacc{fill:#ffffff}
+.f-grey{fill:#3b434c} .s-grey{stroke:#3b434c} .t-grey{fill:#3b434c}
+.f-grey-f{fill:#eaeef2} .s-grey-f{stroke:#eaeef2} .t-grey-f{fill:#eaeef2}
+.f-grey-l{fill:#6e7781} .s-grey-l{stroke:#6e7781} .t-grey-l{fill:#6e7781}
+@media (prefers-color-scheme: dark){
+.f-bg{fill:#0d1117} .s-bg{stroke:#0d1117} .t-bg{fill:#0d1117}
+.f-bgline{fill:#3d444d} .s-bgline{stroke:#3d444d} .t-bgline{fill:#3d444d}
+.f-card{fill:#151b23} .s-card{stroke:#151b23} .t-card{fill:#151b23}
+.f-line{fill:#6e7681} .s-line{stroke:#6e7681} .t-line{fill:#6e7681}
+.f-ink{fill:#f0f6fc} .s-ink{stroke:#f0f6fc} .t-ink{fill:#f0f6fc}
+.f-muted{fill:#b1bac4} .s-muted{stroke:#b1bac4} .t-muted{fill:#b1bac4}
+.f-blue{fill:#79c0ff} .s-blue{stroke:#79c0ff} .t-blue{fill:#79c0ff}
+.f-blue-f{fill:#0d2a4d} .s-blue-f{stroke:#0d2a4d} .t-blue-f{fill:#0d2a4d}
+.f-blue-l{fill:#4493f8} .s-blue-l{stroke:#4493f8} .t-blue-l{fill:#4493f8}
+.f-green{fill:#7ee787} .s-green{stroke:#7ee787} .t-green{fill:#7ee787}
+.f-green-f{fill:#0f2d1a} .s-green-f{stroke:#0f2d1a} .t-green-f{fill:#0f2d1a}
+.f-green-l{fill:#3fb950} .s-green-l{stroke:#3fb950} .t-green-l{fill:#3fb950}
+.f-red{fill:#ffa198} .s-red{stroke:#ffa198} .t-red{fill:#ffa198}
+.f-red-f{fill:#3d1519} .s-red-f{stroke:#3d1519} .t-red-f{fill:#3d1519}
+.f-red-l{fill:#f85149} .s-red-l{stroke:#f85149} .t-red-l{fill:#f85149}
+.f-amber{fill:#e3b341} .s-amber{stroke:#e3b341} .t-amber{fill:#e3b341}
+.f-amber-f{fill:#2e2208} .s-amber-f{stroke:#2e2208} .t-amber-f{fill:#2e2208}
+.f-amber-l{fill:#d29922} .s-amber-l{stroke:#d29922} .t-amber-l{fill:#d29922}
+.f-onacc{fill:#0d1117} .s-onacc{stroke:#0d1117} .t-onacc{fill:#0d1117}
+.f-grey{fill:#c9d1d9} .s-grey{stroke:#c9d1d9} .t-grey{fill:#c9d1d9}
+.f-grey-f{fill:#212830} .s-grey-f{stroke:#212830} .t-grey-f{fill:#212830}
+.f-grey-l{fill:#8b949e} .s-grey-l{stroke:#8b949e} .t-grey-l{fill:#8b949e}
+}
+</style>
+<defs><marker id="h-bg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-bg" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-bgline" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-bgline" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-card" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-card" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-line" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-line" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-ink" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-muted" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-blue-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-blue-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-green-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-green-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-red-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-red-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-amber-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-amber-l" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-onacc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-onacc" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey-f" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey-f" d="M0 0 L10 5 L0 10 z"/></marker><marker id="h-grey-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="f-grey-l" d="M0 0 L10 5 L0 10 z"/></marker></defs>
+<rect class="box f-bg s-bgline" x="1" y="1" width="478" height="1151" rx="16"/>
+<rect class="box f-card s-blue-l" x="16" y="16" width="448" height="128" rx="12"/>
+<circle class="f-blue-l" cx="50" cy="50" r="17"/>
+<text class="b t-onacc" x="50" y="57" font-size="19" text-anchor="middle">1</text>
+<text class="t-ink b" x="82" y="50" font-size="20">Install Tailscale</text>
+<text class="t-blue b" x="82" y="73" font-size="15">YOUR MAC</text>
+<text class="t-muted" x="82" y="100" font-size="17">From the App Store or tailscale.com,</text>
+<text class="t-muted" x="82" y="123" font-size="17">and sign in. Version 1.106 or newer.</text>
+<path class="line s-line" d="M50 146 V167" marker-end="url(#h-line)"/>
+<rect class="box f-card s-grey-l" x="16" y="170" width="448" height="128" rx="12"/>
+<circle class="f-grey-l" cx="50" cy="204" r="17"/>
+<text class="b t-onacc" x="50" y="211" font-size="19" text-anchor="middle">2</text>
+<text class="t-ink b" x="82" y="204" font-size="20">Install Porthole</text>
+<text class="t-grey b" x="82" y="227" font-size="15">BOTH MACS</text>
+<text class="t-muted" x="82" y="254" font-size="17">Open the .dmg and drag Porthole to</text>
+<text class="t-muted" x="82" y="277" font-size="17">Applications. Same app on both Macs.</text>
+<path class="line s-line" d="M50 300 V321" marker-end="url(#h-line)"/>
+<rect class="box f-card s-green-l" x="16" y="324" width="448" height="151" rx="12"/>
+<circle class="f-green-l" cx="50" cy="358" r="17"/>
+<text class="b t-onacc" x="50" y="365" font-size="19" text-anchor="middle">3</text>
+<text class="t-ink b" x="82" y="358" font-size="20">Let others connect</text>
+<text class="t-green b" x="82" y="381" font-size="15">OTHER MAC</text>
+<text class="t-muted" x="82" y="408" font-size="17">Open Porthole → Settings… → This Mac.</text>
+<text class="t-muted" x="82" y="431" font-size="17">Allow connections, type who may</text>
+<text class="t-muted" x="82" y="454" font-size="17">connect, click Apply Settings….</text>
+<path class="line s-line" d="M50 477 V498" marker-end="url(#h-line)"/>
+<rect class="box f-card s-green-l" x="16" y="501" width="448" height="128" rx="12"/>
+<circle class="f-green-l" cx="50" cy="535" r="17"/>
+<text class="b t-onacc" x="50" y="542" font-size="19" text-anchor="middle">4</text>
+<text class="t-ink b" x="82" y="535" font-size="20">Join your tailnet</text>
+<text class="t-green b" x="82" y="558" font-size="15">OTHER MAC</text>
+<text class="t-muted" x="82" y="585" font-size="17">If Settings shows Sign In…, click it</text>
+<text class="t-muted" x="82" y="608" font-size="17">and approve the Mac in your browser.</text>
+<path class="line s-line" d="M50 631 V652" marker-end="url(#h-line)"/>
+<rect class="box f-card s-green-l" x="16" y="655" width="448" height="151" rx="12"/>
+<circle class="f-green-l" cx="50" cy="689" r="17"/>
+<text class="b t-onacc" x="50" y="696" font-size="19" text-anchor="middle">5</text>
+<text class="t-ink b" x="82" y="689" font-size="20">Allow Porthole Host</text>
+<text class="t-green b" x="82" y="712" font-size="15">OTHER MAC</text>
+<text class="t-muted" x="82" y="739" font-size="17">In System Settings → Privacy &amp; Security,</text>
+<text class="t-muted" x="82" y="762" font-size="17">turn it on under Screen &amp; System Audio</text>
+<text class="t-muted" x="82" y="785" font-size="17">Recording, and under Accessibility.</text>
+<path class="line s-line" d="M50 808 V829" marker-end="url(#h-line)"/>
+<rect class="box f-card s-blue-l" x="16" y="832" width="448" height="151" rx="12"/>
+<circle class="f-blue-l" cx="50" cy="866" r="17"/>
+<text class="b t-onacc" x="50" y="873" font-size="19" text-anchor="middle">6</text>
+<text class="t-ink b" x="82" y="866" font-size="20">Connect</text>
+<text class="t-blue b" x="82" y="889" font-size="15">YOUR MAC</text>
+<text class="t-muted" x="82" y="916" font-size="17">Open Porthole and click the other Mac.</text>
+<text class="t-muted" x="82" y="939" font-size="17">Compare the codes, then log in with</text>
+<text class="t-muted" x="82" y="962" font-size="17">its macOS password.</text>
+<path class="line s-line" d="M50 985 V1006" marker-end="url(#h-line)"/>
+<rect class="box f-card s-green-l dash" x="16" y="1009" width="448" height="128" rx="12"/>
+<circle class="f-green-l" cx="50" cy="1043" r="17"/>
+<text class="b t-onacc" x="50" y="1050" font-size="19" text-anchor="middle">7</text>
+<text class="t-ink b" x="82" y="1043" font-size="20">Close the door (recommended)</text>
+<text class="t-green b" x="82" y="1066" font-size="15">OTHER MAC</text>
+<text class="t-muted" x="82" y="1093" font-size="17">Turn on Block all incoming connections</text>
+<text class="t-muted" x="82" y="1116" font-size="17">in the firewall. Porthole still works.</text>
+</svg>
