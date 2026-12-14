@@ -1,7 +1,9 @@
 # ADR 0010: Copying between the Macs
 
 - **Status:** built on 2026-12-14, text first, then pictures and files. Pictures and files are tested between two programs on one
-  Mac, not yet between two Macs and not yet with Finder
+  Mac. A file pasted from the MacBook to the Mac mini with Finder works. The other direction failed because of Universal Clipboard,
+  and is not tried again yet
+- **Dragging files:** see [ADR 0013](0013-dragging-files.md)
 - **Code:** `crates/clipboard`, the same for host and viewer, and `mac-sys::clipboard`
 
 ## Decision

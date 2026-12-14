@@ -3,6 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
+    path::PathBuf,
     ptr::NonNull,
     rc::Rc,
 };
@@ -17,13 +18,14 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSCursor, NSEvent, NSEventMask, NSEventType,
-    NSFont, NSFontWeightSemibold, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSCursor, NSDragOperation,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSFontWeightSemibold, NSPasteboardTypeFileURL, NSTextAlignment, NSTextField, NSTitlePosition,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, ns_string};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
@@ -33,13 +35,18 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
-use crate::{cursor::Image, keyboard, porthole};
+use crate::{
+    clipboard,
+    cursor::Image,
+    drag::{self, Offer, Promise},
+    keyboard, porthole,
+};
 
 /// Blue, green, red, unused: the order in which the host captures.
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
 
 /// What the user does with the window.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Event {
     /// It has another size. Repeated while the user drags an edge.
     Resized,
@@ -69,6 +76,14 @@ pub enum Event {
         /// 2 for a double click.
         clicks: u8,
     },
+    /// The user drags these files over the contents, at this point.
+    FilesEntered(Vec<PathBuf>, f64, f64),
+    /// They have left again.
+    FilesLeft,
+    /// They were dropped where the mouse is.
+    FilesDropped,
+    /// What was dragged on the host is now dragged on this Mac, see [`Window::offer_files`].
+    DraggedOut,
     /// Two fingers or a wheel moved by this many points.
     Scroll {
         /// Horizontally.
@@ -131,19 +146,78 @@ define_class!(
     }
 );
 
+struct State {
+    pointer: RefCell<Option<Retained<NSCursor>>>,
+    handler: Handler,
+    /// Whether files can be dropped.
+    takes_files: Cell<bool>,
+    /// What the user drags on the host.
+    offer: RefCell<Option<Offer>>,
+    /// What they have dragged out last.
+    promises: RefCell<Vec<Retained<Promise>>>,
+}
+
 define_class!(
     /// The contents, which have the host's pointer instead of this Mac's.
     // SAFETY: NSView may be subclassed, and Contents does not implement Drop.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = RefCell<Option<Retained<NSCursor>>>]
+    #[ivars = State]
     struct Contents;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for Contents {}
+
+    // SAFETY: the signatures match NSDraggingDestination.
+    unsafe impl NSDraggingDestination for Contents {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            let files = self.files(info);
+            if files.is_empty() {
+                return NSDragOperation::None;
+            }
+            let (x, y) = self.spot(info.draggingLocation());
+            (self.ivars().handler)(Event::FilesEntered(files, x, y));
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if self.files(info).is_empty() {
+                return NSDragOperation::None;
+            }
+            let (x, y) = self.spot(info.draggingLocation());
+            (self.ivars().handler)(Event::Pointer(x, y));
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            (self.ivars().handler)(Event::FilesLeft);
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn dropped(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let takes = !self.files(info).is_empty();
+            if takes {
+                let (x, y) = self.spot(info.draggingLocation());
+                (self.ivars().handler)(Event::Pointer(x, y));
+                (self.ivars().handler)(Event::FilesDropped);
+                // The host may ask something, such as whether to replace a file.
+                NSApplication::sharedApplication(self.mtm()).activate();
+                if let Some(window) = self.window() {
+                    window.makeKeyAndOrderFront(None);
+                }
+            }
+            takes
+        }
+    }
 
     impl Contents {
         // SAFETY: the signature matches NSView, which lets subclasses override it.
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
-            if let Some(pointer) = &*self.ivars().borrow() {
+            if let Some(pointer) = &*self.ivars().pointer.borrow() {
                 self.addCursorRect_cursor(self.bounds(), pointer);
             }
         }
@@ -151,6 +225,22 @@ define_class!(
 );
 
 impl Contents {
+    /// 0 to 1 from the left and from the top.
+    fn spot(&self, at: CGPoint) -> (f64, f64) {
+        let area = self.bounds().size;
+        (at.x / area.width, 1.0 - at.y / area.height)
+    }
+
+    /// What is dragged over the window, if it can be dropped.
+    fn files(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<PathBuf> {
+        // What comes from the host is not here yet.
+        if self.ivars().takes_files.get() && info.draggingSource().is_none() {
+            clipboard::files(&info.draggingPasteboard())
+        } else {
+            Vec::new()
+        }
+    }
+
     /// `None` is this Mac's own arrow.
     fn set_pointer(&self, window: &NSWindow, pointer: Option<Retained<NSCursor>>) {
         let at = window.mouseLocationOutsideOfEventStream();
@@ -161,7 +251,7 @@ impl Contents {
             let arrow = NSCursor::arrowCursor;
             pointer.clone().unwrap_or_else(arrow).set();
         }
-        self.ivars().replace(pointer);
+        self.ivars().pointer.replace(pointer);
         window.invalidateCursorRectsForView(self);
     }
 }
@@ -242,6 +332,22 @@ impl Window {
         });
     }
 
+    /// Whether files can be dropped into the window.
+    pub fn take_files(&self, takes: bool) {
+        run_on_main(|main| self.0.get(main).contents.ivars().takes_files.set(takes));
+    }
+
+    /// What the user drags on the host, with the left mouse button, and can drag out of the window until they let go.
+    pub fn offer_files(&self, offer: Option<Offer>) {
+        run_on_main(|main| {
+            let Parts {
+                window, contents, ..
+            } = self.0.get(main);
+            let pressed = NSEvent::pressedMouseButtons() & 1 != 0 && window.isKeyWindow();
+            contents.ivars().offer.replace(offer.filter(|_| pressed));
+        });
+    }
+
     /// What the window looks like without the host's screen, as a PNG. Needs no permission.
     pub fn picture(&self) -> Result<Vec<u8>> {
         run_on_main(|main| picture(&self.0.get(main).window))
@@ -284,9 +390,18 @@ impl Parts {
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         let painter = Painter::new()?;
-        let view = Contents::alloc(main).set_ivars(RefCell::default());
+        let view = Contents::alloc(main).set_ivars(State {
+            pointer: RefCell::default(),
+            handler: handler.clone(),
+            takes_files: Cell::new(false),
+            offer: RefCell::default(),
+            promises: RefCell::default(),
+        });
         // SAFETY: plain NSView init on a freshly allocated object.
         let view: Retained<Contents> = unsafe { msg_send![super(view), init] };
+        // SAFETY: an immutable string constant exported by AppKit.
+        let files = unsafe { NSPasteboardTypeFileURL };
+        view.registerForDraggedTypes(&NSArray::from_slice(&[files]));
         window.setContentView(Some(&view));
         painter.layer.setFrame(view.bounds());
         painter.layer.setContentsScale(window.backingScaleFactor());
@@ -299,7 +414,7 @@ impl Parts {
             .addSublayer(&painter.layer);
         window.setAcceptsMouseMovedEvents(true);
         window.setContentMinSize(CGSize::new(320.0, 200.0));
-        let monitor = watch_input(main, &window, handler)?;
+        let monitor = watch_input(main, &window, &view, handler)?;
         window.center();
         window.makeKeyAndOrderFront(None);
         NSApplication::sharedApplication(main).activate();
@@ -469,9 +584,10 @@ pub(crate) fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce
 fn watch_input(
     main: MainThreadMarker,
     window: &Retained<NSWindow>,
+    view: &Retained<Contents>,
     handler: Handler,
 ) -> Result<Retained<AnyObject>> {
-    let window = window.clone();
+    let (window, view) = (window.clone(), view.clone());
     // Buttons that went down in the contents. Others belong to the title bar, or only brought the window to the front.
     let pressed = Cell::new(0_u32);
     let watch = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -487,11 +603,11 @@ fn watch_input(
             return std::ptr::null_mut();
         }
         let ours = event.window(main).is_some_and(|w| w == window);
-        let Some(view) = window.contentView().filter(|_| ours) else {
+        if !ours {
             return pass_on;
-        };
+        }
         let (at, area) = (event.locationInWindow(), view.bounds().size);
-        let spot = (at.x / area.width, 1.0 - at.y / area.height);
+        let spot = view.spot(at);
         let inside = [spot.0, spot.1].iter().all(|v| (0.0..1.0).contains(v));
         let kind = event.r#type();
         // Only clicks have a button.
@@ -515,8 +631,22 @@ fn watch_input(
                 if pressed.get() & 1 << button() != 0 =>
             {
                 pressed.set(pressed.get() & !(1 << button()));
+                view.ivars().offer.take();
                 handler(Event::Pointer(spot.0, spot.1));
                 handler(click(false));
+            }
+            NSEventType::LeftMouseDragged
+                if pressed.get() & 1 != 0
+                    && is_away(at, area)
+                    && view.ivars().offer.borrow().is_some() =>
+            {
+                // From here on macOS follows the mouse.
+                pressed.set(pressed.get() & !1);
+                if let Some(offer) = view.ivars().offer.take() {
+                    let promises = drag::drag_out(main, &view, event, offer);
+                    view.ivars().promises.replace(promises);
+                    handler(Event::DraggedOut);
+                }
             }
             NSEventType::ScrollWheel if inside => {
                 // A wheel counts lines.
@@ -556,6 +686,13 @@ fn watch_input(
     // SAFETY: the block returns the event it got or null, and is copied by the callee.
     unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(kinds, &watch) }
         .context("macOS does not report input")
+}
+
+/// Whether the mouse has clearly left an `area`. Whoever drags something to its edge may be a little outside for a moment.
+fn is_away(at: CGPoint, area: CGSize) -> bool {
+    const MARGIN: f64 = 24.0;
+    let near = |at: f64, length: f64| (-MARGIN..length + MARGIN).contains(&at);
+    !near(at.x, area.width) || !near(at.y, area.height)
 }
 
 fn key_event(event: &NSEvent) -> Option<Event> {

@@ -16,6 +16,7 @@ use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
     cursor::Image,
+    drag::{self, Offer},
     window::{Event, Painter, Window},
 };
 use mux::{HOST_NAME, Identity, Keys, Transport};
@@ -242,6 +243,9 @@ async fn run(
             result
         };
         let end = race(&connected, session, changes(&window, size, events.clone())).await;
+        // Nobody is there to take them.
+        window.take_files(false);
+        window.offer_files(None);
         match end {
             // Dropping the session has closed the connection.
             Ok(End::Resized) => {}
@@ -463,6 +467,11 @@ async fn show(
                         clipboard.open(true).await;
                     }
                 }
+                ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
+                    if *sharing.on.borrow() {
+                        window.offer_files(Some(offer(&sharing.clipboard, number, &items)));
+                    }
+                }
                 ToViewer::Clipboard(message) => clipboard.receive(message).await,
                 ToViewer::Cursor(cursor) => window.set_pointer(&Image {
                     width: cursor.width,
@@ -485,7 +494,7 @@ async fn show(
     let result: Result<()> = tokio::select! {
         result = incoming => result,
         result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
-        never = share(clipboard, sharing, ready) => match never {},
+        never = share(clipboard, sharing, ready, window) => match never {},
         never = tell(window, name, progress) => match never {},
         result = mux::send_bulk(connection, bulk) => result,
         result = pieces => result,
@@ -493,13 +502,27 @@ async fn show(
     painting.await?.and(result)
 }
 
+/// Files that the user drags on the host, for this Mac.
+fn offer(clipboard: &Arc<Clipboard>, number: u64, items: &[proto::Item]) -> Offer {
+    let (clipboard, files) = (clipboard.clone(), items.len());
+    let name = |item: &proto::Item| (item.name().to_owned(), item.is_folder());
+    Offer {
+        items: items.iter().map(name).collect(),
+        write: Arc::new(move |file, to| {
+            clipboard.fetch_dragged(number, files, file, |from| drag::move_file(from, to))
+        }),
+    }
+}
+
 /// Tells the host about what the user copies, but only while they use its window, and not if they have switched it off.
 async fn share(
     clipboard: &clipboard::Connection,
     sharing: &Sharing,
     ready: &AtomicBool,
+    window: &Window,
 ) -> Infallible {
     let mut was_on = *sharing.on.borrow();
+    let mut takes_files = false;
     loop {
         sleep(clipboard::POLL).await;
         let on = *sharing.on.borrow();
@@ -509,6 +532,14 @@ async fn share(
                 clipboard.close();
             } else if ready.load(Ordering::Relaxed) {
                 clipboard.open(true).await;
+            }
+        }
+        let takes = on && ready.load(Ordering::Relaxed);
+        if takes != takes_files {
+            takes_files = takes;
+            window.take_files(takes);
+            if !takes {
+                window.offer_files(None);
             }
         }
         let in_use = sharing.in_use.load(Ordering::Relaxed);
@@ -588,9 +619,27 @@ async fn report(
             biased;
             Some(message) = copied.recv() => FromViewer::Clipboard(message),
             event = input.recv() => {
-                if event == Some(Event::Entered) {
-                    clipboard.look(Look::Now).await;
-                }
+                let event = match event {
+                    Some(Event::Entered) => {
+                        clipboard.look(Look::Now).await;
+                        continue;
+                    }
+                    Some(Event::FilesEntered(files, x, y)) => {
+                        // The host takes them where the mouse is.
+                        let at = translate(Event::Pointer(x, y), size, &mut scrolled);
+                        if let Some(input) = at {
+                            mux::write(to_host, &FromViewer::Input(input)).await?;
+                        }
+                        // Sent before whatever the user does next.
+                        clipboard.drag(files).await;
+                        continue;
+                    }
+                    Some(Event::FilesLeft | Event::DraggedOut) => {
+                        clipboard.end_drag();
+                        continue;
+                    }
+                    event => event,
+                };
                 match event.and_then(|event| translate(event, size, &mut scrolled)) {
                     Some(input) => FromViewer::Input(input),
                     None => continue,
@@ -666,8 +715,19 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
                 momentum,
             }
         }
+        // As if they had been dragged there.
+        Event::FilesDropped => Input::Button {
+            button: 0,
+            down: false,
+            clicks: 1,
+        },
         Event::Left => Input::Release,
-        Event::Resized | Event::Closed | Event::Entered => return None,
+        Event::Resized
+        | Event::Closed
+        | Event::Entered
+        | Event::FilesEntered(..)
+        | Event::FilesLeft
+        | Event::DraggedOut => return None,
     })
 }
 

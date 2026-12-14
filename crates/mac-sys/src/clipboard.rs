@@ -10,9 +10,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardContentsOptions,
-    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardTypeFileURL,
-    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSPasteboardWriting,
+    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardNameDrag, NSPasteboardType,
+    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting,
 };
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
@@ -119,7 +119,8 @@ fn png(board: &NSPasteboard) -> Option<Vec<u8>> {
     Some(png?.to_vec())
 }
 
-fn files(board: &NSPasteboard) -> Vec<PathBuf> {
+/// Where the files and folders are.
+pub(crate) fn files(board: &NSPasteboard) -> Vec<PathBuf> {
     let items = board.pasteboardItems().unwrap_or_default();
     items
         .iter()
@@ -223,6 +224,12 @@ impl Clipboard {
     /// Another one, which only programs that know its name use.
     pub fn named(name: &str) -> Self {
         Self::new(Some(name.into()))
+    }
+
+    /// The one with what the user drags. macOS lets every program read it.
+    pub fn dragged() -> Self {
+        // SAFETY: an immutable string constant exported by AppKit.
+        Self::named(&unsafe { NSPasteboardNameDrag }.to_string())
     }
 
     fn new(name: Option<String>) -> Self {

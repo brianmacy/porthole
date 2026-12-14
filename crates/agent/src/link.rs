@@ -14,6 +14,7 @@ use mac_sys::{
     capture::{Capture, Captured, Event},
     clipboard::Clipboard as Board,
     cursor,
+    drag::Carrier,
     power::Awake,
     session::{self, State},
 };
@@ -32,6 +33,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     guard::{self, Deadline},
+    hands::{self, Act, Hands},
     input::Player,
     pipeline::Pipeline,
     report::Report,
@@ -66,6 +68,8 @@ pub async fn run(config: crate::Config) -> Result<()> {
     let (deadline, deadlines) = watch::channel(None);
     // What a password manager has copied stays on this Mac.
     let clipboard = Clipboard::new(Board::general(), false);
+    let carrier = Arc::new(Carrier::default());
+    let desk = (&clipboard, &carrier);
     tokio::spawn(guard::lock_when_left(deadlines, seat.clone()));
     while version() == running {
         if !seat.is_ours()? {
@@ -81,7 +85,7 @@ pub async fn run(config: crate::Config) -> Result<()> {
         match connect(&config.daemon).await {
             Ok(stream) => {
                 let seconds = config.report_seconds;
-                match session(stream, &screen, &seat, &clipboard, &deadline, seconds).await {
+                match session(stream, &screen, &seat, desk, &deadline, seconds).await {
                     Ok(()) => info!("the session ended"),
                     Err(e) => info!("the session ended: {e:#}"),
                 }
@@ -112,7 +116,7 @@ async fn session(
     stream: UnixStream,
     screen: &Screen,
     seat: &Seat,
-    clipboard: &Arc<Clipboard>,
+    desk: (&Arc<Clipboard>, &Arc<Carrier>),
     deadline: &watch::Sender<Deadline>,
     report_seconds: u64,
 ) -> Result<()> {
@@ -134,7 +138,7 @@ async fn session(
     let result = show(
         size,
         guarded,
-        (screen, seat, clipboard),
+        (screen, seat, desk),
         Pipeline::new(Report::new(report_seconds)),
         (&mut from_daemon, &mut to_daemon),
     )
@@ -166,7 +170,7 @@ enum End {
 async fn show(
     size: Size,
     guarded: bool,
-    (screen, seat, clipboard): (&Screen, &Seat, &Arc<Clipboard>),
+    (screen, seat, (clipboard, carrier)): (&Screen, &Seat, (&Arc<Clipboard>, &Arc<Carrier>)),
     pipeline: Pipeline<Captured>,
     (from_daemon, to_daemon): (&mut OwnedReadHalf, &mut OwnedWriteHalf),
 ) -> Result<End> {
@@ -210,11 +214,11 @@ async fn show(
         let _capture = spawn_blocking(move || screen.capture(display, handler)).await??;
         std::future::pending::<Result<End>>().await
     };
-    let mut player = Player::new(display, size);
+    let mut hands = Hands::new(Player::new(display, size), carrier.clone());
     let pictures = pictures(
         size,
         &pipeline,
-        (&mut player, clipboard),
+        (&mut hands, clipboard),
         open,
         from_daemon,
         to_daemon,
@@ -225,7 +229,7 @@ async fn show(
         left = seat.wait(false) => left.and(Err(anyhow!("the screen went to another user"))),
     };
     pipeline.end(Ok(()));
-    let released = player.release();
+    let released = hands.release().await;
     let end = result?;
     released?;
     Ok(end)
@@ -234,7 +238,7 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    (player, clipboard): (&mut Player, &Arc<Clipboard>),
+    (hands, clipboard): (&mut Hands, &Arc<Clipboard>),
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
@@ -282,11 +286,21 @@ async fn pictures(
             mux::write(to_daemon, &message).await?;
         }
     };
+    // The mouse may have to wait for files, which arrive over the same connection.
+    let (act, mut acts) = unbounded_channel();
+    let act = |what| {
+        // Nobody listens only when the session has just ended.
+        let _ = act.send(what);
+    };
     let incoming = async {
         loop {
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence } => pipeline.shown(sequence),
-                ToAgent::Input(input) => player.play(input)?,
+                ToAgent::Input(input) => act(Act::Input(input)),
+                ToAgent::Clipboard(proto::Clipboard::Drag { number, items }) => {
+                    act(Act::Drag { number, items });
+                }
+                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd),
                 ToAgent::Clipboard(message) => clipboard.receive(message).await,
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
@@ -294,8 +308,11 @@ async fn pictures(
             }
         }
     };
+    let pressed = hands.pressed();
     let result: Result<End> = tokio::select! {
         result = outgoing => result,
+        result = hands.work(&clipboard, &mut acts) => result.map(|()| End::Stopped),
+        never = hands::watch(pressed, &clipboard) => match never {},
         result = incoming => result,
         result = share(&clipboard, &visible, &clipboard_ready) => result,
         result = follow(&visible, &pointer) => result,

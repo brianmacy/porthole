@@ -30,6 +30,11 @@ const QUIET: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = env::args().collect();
+    if let [_, role] = &arguments[..]
+        && role == "drag"
+    {
+        return drag();
+    }
     if let [_, role, name, options @ ..] = &arguments[..]
         && role == "side"
     {
@@ -46,8 +51,106 @@ fn main() -> Result<()> {
     large_things_are_refused_like_text()?;
     nobody_gets_more_than_they_ask_for()?;
     broken_transfers_give_nothing()?;
+    dragged_files_arrive()?;
     println!("test result: ok");
     Ok(())
+}
+
+fn dragged_files_arrive() -> Result<()> {
+    let status = Command::new(env::current_exe()?).arg("drag").status()?;
+    ensure!(status.success(), "dragging ended with {status}");
+    Ok(())
+}
+
+/// Both sides in a program of its own, because the clipboard needs the main thread.
+fn drag() -> Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    thread::spawn(move || {
+        let result = runtime.block_on(drag_both_ways());
+        if let Err(e) = &result {
+            eprintln!("{e:#}");
+        }
+        process::exit(result.is_err().into());
+    });
+    app::run_in_background()
+}
+
+async fn drag_both_ways() -> Result<()> {
+    let name = |side| format!("porthole-test-{}-{side}", process::id());
+    let here = Clipboard::new(Board::named(&name("a")), true);
+    let there = Clipboard::new(Board::named(&name("b")), false);
+    let (a, mut from_a, mut bulk_a) = here.connect();
+    let (b, mut from_b, mut bulk_b) = there.connect();
+    let folder = env::temp_dir().join(name("drag"));
+    fs::create_dir_all(folder.join("Folder"))?;
+    let paths = vec![folder.join("one file"), folder.join("Folder")];
+    fs::write(&paths[0], vec![7; 3_000_000])?;
+    fs::write(paths[1].join("inside"), "more")?;
+
+    // Nobody is logged in.
+    a.drag(paths.clone()).await;
+    ensure!(from_a.try_recv().is_err(), "dragged too early");
+    a.open(false).await;
+    b.open(false).await;
+    a.drag(paths.clone()).await;
+    let Some(Message::Drag { number, items }) = from_a.recv().await else {
+        anyhow::bail!("no drag");
+    };
+    let names: Vec<_> = items.iter().map(|it| (it.name(), it.is_folder())).collect();
+    ensure!(
+        names == [("one file", false), ("Folder", true)],
+        "{names:?}"
+    );
+
+    let pass_on = async {
+        loop {
+            tokio::select! {
+                Some(message) = from_a.recv() => b.receive(message).await,
+                Some(message) = from_b.recv() => a.receive(message).await,
+                Some(bulk) = bulk_a.recv() => b.receive_bulk(bulk),
+                Some(bulk) = bulk_b.recv() => a.receive_bulk(bulk),
+            }
+        }
+    };
+    let test = async {
+        // Into the host.
+        let dragged = b.receive_drag(number, &items)?;
+        ensure!(fs::metadata(&dragged.paths()[0])?.len() == 0, "too early");
+        ensure!(b.fetch(&dragged).await, "nothing arrived");
+        same(&paths[0], &dragged.paths()[0])?;
+        same(&paths[1], &dragged.paths()[1])?;
+        // Something else is dragged by now.
+        let old = b.receive_drag(number + 1, &items)?;
+        ensure!(!b.fetch(&old).await, "something arrived");
+
+        // Out of it, where an app asks for each file on a thread of its own.
+        let place = folder.join("place");
+        fs::create_dir(&place)?;
+        let fetch = |file: usize| {
+            let there = there.clone();
+            let to = place.join(paths[file].file_name().unwrap_or_default());
+            tokio::task::spawn_blocking(move || {
+                there.fetch_dragged(number, 2, file, |from| Ok(fs::rename(from, to)?))
+            })
+        };
+        let (one, two) = tokio::join!(fetch(0), fetch(1));
+        one??;
+        two??;
+        same(&paths[0], &place.join("one file"))?;
+        same(&paths[1], &place.join("Folder"))?;
+
+        a.close();
+        let late = b.receive_drag(number, &items)?;
+        ensure!(!b.fetch(&late).await, "something arrived after the end");
+        anyhow::Ok(())
+    };
+    let result = tokio::select! {
+        result = test => result,
+        () = pass_on => unreachable!(),
+        () = tokio::time::sleep(PATIENCE) => Err(anyhow::anyhow!("it takes too long")),
+    };
+    fs::remove_dir_all(&folder)?;
+    result
 }
 
 /// One of the two programs, with its connection as standard input.

@@ -6,13 +6,15 @@
 use std::fmt;
 
 /// The viewer must use this version, or at least [`OLDEST`].
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 /// Viewers that the host still understands, so that it can be updated first.
 pub const OLDEST: u16 = 3;
 /// The first version that has a [`Cursor`].
 pub const WITH_CURSOR: u16 = 4;
 /// The first version that knows more than text on the [`Clipboard`], and [`Bulk`].
 pub const WITH_FILES: u16 = 5;
+/// The first version that knows [`Clipboard::Drag`].
+pub const WITH_DRAGS: u16 = 6;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -244,6 +246,40 @@ pub enum Large {
     Image,
     /// Files and folders, packed by the `clipboard` crate.
     Files,
+    /// The same, but what was dragged.
+    Dragged,
+}
+
+/// A file or folder that is dragged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    name: String,
+    folder: bool,
+}
+
+impl Item {
+    /// Longest name in bytes, as on a disk.
+    const MAX_NAME: usize = 255;
+
+    /// The name must be an ordinary one, so that it stays in the folder where it is made.
+    pub fn new(name: String, folder: bool) -> Result<Self, Error> {
+        let ordinary = !matches!(name.as_str(), "" | "." | "..") && !name.contains(['/', '\0']);
+        if ordinary && name.len() <= Self::MAX_NAME {
+            Ok(Self { name, folder })
+        } else {
+            Err(Error::Malformed)
+        }
+    }
+
+    /// Without any folder.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether it is a folder.
+    pub fn is_folder(&self) -> bool {
+        self.folder
+    }
 }
 
 /// The clipboards of both Macs. Copying only tells the other side what there is. The contents travel when somebody pastes
@@ -294,6 +330,15 @@ pub enum Clipboard {
         /// From [`Clipboard::Get`].
         transfer: u64,
     },
+    /// The user drags files: from the viewer's Mac over the window, or on the host.
+    Drag {
+        /// Chosen by the sender, for [`Clipboard::Get`].
+        number: u64,
+        /// At least 1, at most [`Contents::MAX_FILES`].
+        items: Vec<Item>,
+    },
+    /// They have left the window, in either direction. Only from the viewer.
+    DragEnd,
 }
 
 impl Clipboard {
@@ -312,6 +357,7 @@ impl Clipboard {
                 private,
                 contents: Contents::TEXT,
             }),
+            Self::Drag { .. } | Self::DragEnd if version < WITH_DRAGS => None,
             other => Some(other),
         }
     }
@@ -336,6 +382,8 @@ impl fmt::Debug for Clipboard {
             } => write!(f, "Get({transfer}, {number}, {what:?}, {credit})"),
             Self::More { transfer, credit } => write!(f, "More({transfer}, {credit})"),
             Self::Stop { transfer } => write!(f, "Stop({transfer})"),
+            Self::Drag { number, items } => write!(f, "Drag({number}, {} files)", items.len()),
+            Self::DragEnd => f.write_str("DragEnd"),
         }
     }
 }
@@ -522,6 +570,8 @@ const CLIPBOARD_MORE: u8 = 21;
 const CLIPBOARD_STOP: u8 = 22;
 const BULK_PIECE: u8 = 23;
 const BULK_DONE: u8 = 24;
+const DRAG: u8 = 25;
+const DRAG_END: u8 = 26;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -710,6 +760,8 @@ impl Clipboard {
             CLIPBOARD_STOP => 8,
             CLIPBOARD_FETCH => 8,
             CLIPBOARD_TEXT => 8 + Self::MAX_TEXT,
+            DRAG => 8 + Contents::MAX_FILES as usize * (2 + Item::MAX_NAME),
+            DRAG_END => 0,
             _ => return None,
         })
     }
@@ -744,6 +796,7 @@ impl Clipboard {
                 what: match reader.take()? {
                     [0] => Large::Image,
                     [1] => Large::Files,
+                    [2] => Large::Dragged,
                     _ => return Err(Error::Malformed),
                 },
                 credit: reader.u64()?,
@@ -758,6 +811,25 @@ impl Clipboard {
             CLIPBOARD_FETCH => Self::Fetch {
                 number: reader.u64()?,
             },
+            DRAG => {
+                let number = reader.u64()?;
+                let mut items = Vec::new();
+                while items.is_empty() || !reader.0.is_empty() {
+                    if items.len() == usize::from(Contents::MAX_FILES) {
+                        return Err(Error::Malformed);
+                    }
+                    let folder = reader.bool()?;
+                    let [length] = reader.take()?;
+                    let (name, rest) = reader
+                        .0
+                        .split_at_checked(length.into())
+                        .ok_or(Error::Malformed)?;
+                    reader.0 = rest;
+                    items.push(Item::new(text(name.to_vec())?, folder)?);
+                }
+                Self::Drag { number, items }
+            }
+            DRAG_END => Self::DragEnd,
             CLIPBOARD_TEXT => {
                 let number = reader.u64()?;
                 contents.drain(..8);
@@ -797,6 +869,7 @@ impl Clipboard {
                 .put(&[match what {
                     Large::Image => 0,
                     Large::Files => 1,
+                    Large::Dragged => 2,
                 }])
                 .put(&credit.to_le_bytes()),
             Self::More { transfer, credit } => Writer::new(CLIPBOARD_MORE)
@@ -804,6 +877,16 @@ impl Clipboard {
                 .put(&credit.to_le_bytes()),
             Self::Stop { transfer } => Writer::new(CLIPBOARD_STOP).put(&transfer.to_le_bytes()),
             Self::Fetch { number } => Writer::new(CLIPBOARD_FETCH).put(&number.to_le_bytes()),
+            Self::Drag { number, items } => {
+                let writer = Writer::new(DRAG).put(&number.to_le_bytes());
+                items.iter().fold(writer, |writer, item| {
+                    // `Item::new` allows no more than 255.
+                    writer
+                        .put(&[item.folder.into(), item.name.len() as u8])
+                        .put(item.name.as_bytes())
+                })
+            }
+            Self::DragEnd => Writer::new(DRAG_END),
             Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
                 .put(&number.to_le_bytes())
                 .put(text.as_bytes()),
@@ -1134,6 +1217,14 @@ mod tests {
                 credit: 2,
             },
             Clipboard::Stop { transfer: 1 },
+            Clipboard::Drag {
+                number: 7,
+                items: vec![
+                    Item::new("é".repeat(127), false).unwrap(),
+                    Item::new("a folder".into(), true).unwrap(),
+                ],
+            },
+            Clipboard::DragEnd,
             Clipboard::Fetch { number: u64::MAX },
             Clipboard::Text {
                 number: 5,
@@ -1230,6 +1321,28 @@ mod tests {
         for bad in [[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0], [0, 0, 0xe9, 3]] {
             assert_eq!(decode(&bad), Err(Error::Malformed));
         }
+    }
+
+    #[test]
+    fn refuses_impossible_drags() {
+        for name in ["", ".", "..", "a/b", "/", "a\0"] {
+            assert_eq!(Item::new(name.into(), false), Err(Error::Malformed));
+        }
+        assert_eq!(Item::new("x".repeat(256), false), Err(Error::Malformed));
+        let decode = |more: &[u8]| {
+            let contents = [&[0; 8], more].concat();
+            ToAgent::decode(DRAG, contents).map(|_| ())
+        };
+        assert_eq!(decode(&[0, 1, b'a', 1, 1, b'b']), Ok(()));
+        for bad in [&[][..], &[0], &[0, 2, b'a'], &[2, 1, b'a'], &[0, 1, b'/']] {
+            assert_eq!(decode(bad), Err(Error::Malformed));
+        }
+        let many = |count: u16| decode(&[0, 1, b'a'].repeat(count.into()));
+        assert_eq!(many(Contents::MAX_FILES), Ok(()));
+        assert_eq!(many(Contents::MAX_FILES + 1), Err(Error::Malformed));
+        let drag = || Clipboard::DragEnd;
+        assert_eq!(drag().for_version(WITH_FILES), None);
+        assert_eq!(drag().for_version(WITH_DRAGS), Some(drag()));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! It creates and captures the screen, and sends the changes to the daemon over a Unix socket.
 
 mod guard;
+mod hands;
 mod input;
 mod link;
 mod pipeline;

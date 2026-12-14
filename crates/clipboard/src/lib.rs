@@ -8,7 +8,7 @@ mod transfer;
 use std::{
     env, fs,
     io::{BufWriter, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -19,9 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use mac_sys::clipboard::{Clipboard as Board, Contents as Found, Found as Pasted, Wanted, wait};
-use proto::{Bulk, Clipboard as Message, Contents, Large};
+use proto::{Bulk, Clipboard as Message, Contents, Item, Large};
 use rustix::process::{Pid, test_kill_process};
 use tokio::{
     sync::{
@@ -29,7 +29,7 @@ use tokio::{
         watch,
     },
     task::spawn_blocking,
-    time::timeout,
+    time::{sleep, timeout},
 };
 use tracing::{debug, info, warn};
 
@@ -62,6 +62,8 @@ const KEEP: Duration = Duration::from_secs(600);
 const MAX_IMAGE: u64 = 256 << 20;
 /// How a PNG file starts.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// How often to look whether something dragged has arrived.
+const SOON_THERE: Duration = Duration::from_millis(5);
 /// Pieces that wait for the network.
 const WAITING: usize = 4;
 /// What the folders for arriving files are called, before the number of the program and one of their own.
@@ -129,6 +131,8 @@ struct State {
     now: Option<Now>,
     /// The only contents that the other side may have.
     offered: Option<i64>,
+    /// What the user drags here, for the other side.
+    dragged: Option<(u64, Vec<PathBuf>)>,
     /// We are reading our clipboard for the other side.
     busy: bool,
     /// An app waits for this text.
@@ -188,8 +192,37 @@ enum Got {
     Image(Vec<u8>),
     Files(
         Vec<PathBuf>,
-        #[expect(dead_code, reason = "removes the files")] Folder,
+        #[expect(dead_code, reason = "removes the files")] Arc<Folder>,
     ),
+}
+
+/// Where something arrives.
+enum Into {
+    Image,
+    /// A new folder for so many files and folders.
+    New(usize),
+    /// One that has something empty for each of them.
+    Prepared(Arc<Folder>, usize),
+}
+
+/// What the user drags on the other side.
+pub struct Dragged {
+    number: u64,
+    folder: Arc<Folder>,
+    paths: Vec<PathBuf>,
+}
+
+impl Dragged {
+    /// Where its files and folders are, empty until they have arrived.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+}
+
+/// What the other side wants from here.
+enum Ours {
+    Image(Vec<u8>),
+    Files(Vec<PathBuf>),
 }
 
 /// For arriving files. It is gone once nobody needs it.
@@ -448,14 +481,15 @@ impl Clipboard {
         let own = self.board.promise(offered, move |wanted| match wanted {
             Wanted::Text => clipboard.fetch(number).map(Pasted::Text),
             Wanted::Image => {
-                let got = clipboard.get(promise, number, Large::Image, 0)?;
+                let got = clipboard.get(promise, number, Large::Image, Into::Image)?;
                 match &*got {
                     Got::Image(png) => Some(Pasted::Image(png.clone())),
                     Got::Files(..) => None,
                 }
             }
             Wanted::File(file) => {
-                let got = clipboard.get(promise, number, Large::Files, offered.files)?;
+                let into = Into::New(offered.files);
+                let got = clipboard.get(promise, number, Large::Files, into)?;
                 match &*got {
                     Got::Files(paths, _) => paths.get(file).cloned().map(Pasted::File),
                     Got::Image(_) => None,
@@ -475,28 +509,39 @@ impl Clipboard {
         promise: u64,
         number: u64,
         what: Large,
-        files: usize,
+        into: Into,
     ) -> Option<Arc<Got>> {
-        {
-            let mut state = self.state();
-            let mut start = true;
-            if let Some(download) = state.download(promise, what) {
-                if download.refused.is_some_and(|it| it.elapsed() < TOGETHER) {
-                    return None;
-                }
-                start = matches!(download.ended, Some((_, None)));
-            }
-            if start {
-                self.start(&mut state, promise, number, what, files)?;
-            }
-            state.download(promise, what)?.waiting += 1;
-        }
+        self.begin(promise, number, what, into)?;
         let started = Instant::now();
-        let waited = wait(|| {
-            let mut state = self.state();
-            let download = state.download(promise, what);
-            started.elapsed() > HOLD || download.is_none_or(|it| it.ended.is_some())
-        });
+        let waited = wait(|| started.elapsed() > HOLD || self.is_over(promise, what));
+        self.collect(promise, what, waited)
+    }
+
+    /// Begins to wait for something from the other side, and asks for it if nobody has.
+    fn begin(self: &Arc<Self>, promise: u64, number: u64, what: Large, into: Into) -> Option<()> {
+        let mut state = self.state();
+        let mut start = true;
+        if let Some(download) = state.download(promise, what) {
+            if download.refused.is_some_and(|it| it.elapsed() < TOGETHER) {
+                return None;
+            }
+            start = matches!(download.ended, Some((_, None)));
+        }
+        if start {
+            self.start(&mut state, promise, number, what, into)?;
+        }
+        state.download(promise, what)?.waiting += 1;
+        Some(())
+    }
+
+    fn is_over(&self, promise: u64, what: Large) -> bool {
+        let mut state = self.state();
+        let download = state.download(promise, what);
+        download.is_none_or(|it| it.ended.is_some())
+    }
+
+    /// Ends what [`Clipboard::begin`] began.
+    fn collect(&self, promise: u64, what: Large, waited: Result<()>) -> Option<Arc<Got>> {
         let mut state = self.state();
         let download = state.download(promise, what)?;
         download.waiting -= 1;
@@ -522,7 +567,7 @@ impl Clipboard {
         promise: u64,
         number: u64,
         what: Large,
-        files: usize,
+        into: Into,
     ) -> Option<()> {
         if !state.open {
             return None;
@@ -553,12 +598,12 @@ impl Clipboard {
             state.before = Some(got);
         }
         let clipboard = self.clone();
-        thread::spawn(move || clipboard.arrive(transfer, what, files, pieces));
+        thread::spawn(move || clipboard.arrive(transfer, into, pieces));
         Some(())
     }
 
     /// Receives a picture or files, on a thread of its own.
-    fn arrive(&self, transfer: u64, what: Large, files: usize, pieces: mpsc::Receiver<Bulk>) {
+    fn arrive(&self, transfer: u64, into: Into, pieces: mpsc::Receiver<Bulk>) {
         let started = Instant::now();
         let total = AtomicU64::new(0);
         let more = |done: u64, credit: Option<u64>| {
@@ -593,15 +638,19 @@ impl Clipboard {
             ended: false,
             more,
         };
-        let result = match what {
-            Large::Image => read_image(&mut from).map(Got::Image),
-            Large::Files => Folder::new(transfer).and_then(|folder| {
-                let known = |bytes| total.store(bytes, Ordering::Relaxed);
-                let paths = files::unpack(&mut from, &folder.0, files, known)?;
-                // The other side may only then say that something was wrong.
-                ensure!(from.read(&mut [0])? == 0, "more than was announced");
-                Ok(Got::Files(paths, folder))
-            }),
+        let mut unpack = |folder: Arc<Folder>, files, prepared| {
+            let known = |bytes| total.store(bytes, Ordering::Relaxed);
+            let paths = files::unpack(&mut from, &folder.0, files, prepared, known)?;
+            // The other side may only then say that something was wrong.
+            ensure!(from.read(&mut [0])? == 0, "more than was announced");
+            Ok(Got::Files(paths, folder))
+        };
+        let result = match into {
+            Into::New(files) => {
+                Folder::new(transfer).and_then(|folder| unpack(Arc::new(folder), files, false))
+            }
+            Into::Prepared(folder, files) => unpack(folder, files, true),
+            Into::Image => read_image(&mut from).map(Got::Image),
         };
         let mut state = self.state();
         let Some(download) = &mut state.download else {
@@ -610,7 +659,7 @@ impl Clipboard {
         if download.transfer != transfer {
             return;
         }
-        let stopped = download.pieces.take().is_none();
+        let (what, stopped) = (download.what, download.pieces.take().is_none());
         let got = result
             .map(Arc::new)
             .map_err(|e| warn!("could not paste: {e:#}"));
@@ -619,15 +668,17 @@ impl Clipboard {
         if failed {
             state.tell(Message::Stop { transfer });
         }
-        self.finish(started, failed, stopped);
+        // Whoever drops something waits for as long as it takes.
+        let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
+        self.finish(gave_up, failed, stopped);
     }
 
     /// Tells the user how it went.
-    fn finish(&self, started: Instant, failed: bool, stopped: bool) {
+    fn finish(&self, gave_up: bool, failed: bool, stopped: bool) {
         self.progress.send_replace(match () {
             () if stopped => None,
             () if failed => Some(Progress::Failed),
-            () if started.elapsed() > HOLD => Some(Progress::Ready),
+            () if gave_up => Some(Progress::Ready),
             () => None,
         });
     }
@@ -635,7 +686,7 @@ impl Clipboard {
     /// Sends a picture or files that an app on the other side wants.
     fn give(self: &Arc<Self>, transfer: u64, number: u64, what: Large, credit: u64) {
         let credit = Credit::new(credit);
-        let (peer, allowed) = {
+        let (peer, allowed, dragged) = {
             let mut state = self.state();
             let Some(peer) = state.peer.clone() else {
                 return;
@@ -643,46 +694,54 @@ impl Clipboard {
             if let Some((_, before)) = state.sending.replace((transfer, credit.clone())) {
                 before.stop();
             }
-            let offered = state.offered == Some(number.cast_signed());
-            let allowed = state.open && !state.busy && offered;
-            state.busy |= allowed;
-            (peer, allowed)
+            if what == Large::Dragged {
+                let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
+                let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
+                (peer, dragged.is_some(), dragged)
+            } else {
+                let offered = state.offered == Some(number.cast_signed());
+                let allowed = state.open && !state.busy && offered;
+                state.busy |= allowed;
+                (peer, allowed, None)
+            }
         };
         let clipboard = self.clone();
         thread::spawn(move || {
-            let whole = allowed && clipboard.send(transfer, number, what, &credit, &peer.bulk);
+            let whole = allowed && {
+                let ours = match dragged {
+                    Some(paths) => Ok(Some(Ours::Files(paths))),
+                    None => clipboard.read(number.cast_signed(), what),
+                };
+                clipboard.send(transfer, what, ours, &credit, &peer.bulk)
+            };
             // Nobody listens only when the connection has just ended.
             let _ = peer.bulk.blocking_send(Bulk::Done { transfer, whole });
         });
+    }
+
+    /// Reads our clipboard for the other side. macOS may first ask the user.
+    fn read(&self, number: i64, what: Large) -> Result<Option<Ours>> {
+        let ours = if what == Large::Image {
+            let image = self.board.image(number, self.shares_private);
+            image.map(|it| it.map(Ours::Image))
+        } else {
+            let files = self.board.files(number, self.shares_private);
+            files.map(|it| it.map(Ours::Files))
+        };
+        self.state().busy = false;
+        ours
     }
 
     /// Returns whether all of it was sent.
     fn send(
         &self,
         transfer: u64,
-        number: u64,
         what: Large,
+        ours: Result<Option<Ours>>,
         credit: &Arc<Credit>,
         peer: &Sender<Bulk>,
     ) -> bool {
-        enum Ours {
-            Image(Vec<u8>),
-            Files(Vec<PathBuf>),
-        }
         let started = Instant::now();
-        let number = number.cast_signed();
-        // macOS may first ask the user.
-        let ours = match what {
-            Large::Image => {
-                let image = self.board.image(number, self.shares_private);
-                image.map(|it| it.map(Ours::Image))
-            }
-            Large::Files => {
-                let files = self.board.files(number, self.shares_private);
-                files.map(|it| it.map(Ours::Files))
-            }
-        };
-        self.state().busy = false;
         let result = ours.and_then(|ours| {
             let ours = ours.context("it is not on the clipboard any more")?;
             let (files, total) = match &ours {
@@ -724,7 +783,8 @@ impl Clipboard {
             Err(_) if stopped => info!(?what, "the other Mac does not need the rest"),
             Err(e) => warn!("could not copy: {e:#}"),
         }
-        self.finish(started, result.is_err(), stopped);
+        let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
+        self.finish(gave_up, result.is_err(), stopped);
         result.is_ok()
     }
 
@@ -746,6 +806,28 @@ impl Clipboard {
                 warn!("could not paste: {e}");
                 None
             }
+        }
+    }
+
+    /// Fetches what was dragged on the other side and dropped here, for an app that waits for one `file` of so many. `take`
+    /// may move it away. Not for the main thread.
+    pub fn fetch_dragged(
+        self: &Arc<Self>,
+        number: u64,
+        files: usize,
+        file: usize,
+        take: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        let what = Large::Dragged;
+        let begun = self.begin(number, number, what, Into::New(files));
+        begun.context("it cannot be fetched any more")?;
+        while !self.is_over(number, what) {
+            thread::sleep(SOON_THERE);
+        }
+        let got = self.collect(number, what, Ok(()));
+        match got.as_deref() {
+            Some(Got::Files(paths, _)) => take(paths.get(file).context("no such file")?),
+            _ => bail!("it did not arrive"),
         }
     }
 
@@ -782,6 +864,17 @@ impl Clipboard {
     }
 }
 
+/// The name and kind of each file and folder.
+fn items(paths: &[PathBuf]) -> Result<Vec<Item>> {
+    let item = |path: &PathBuf| {
+        let name = path.file_name().context("a disk cannot be dragged")?;
+        let name = name.to_str().context("a name that is not text")?;
+        let folder = fs::metadata(path).with_context(|| path.display().to_string())?;
+        Ok(Item::new(name.to_owned(), folder.is_dir())?)
+    };
+    paths.iter().map(item).collect()
+}
+
 fn read_image(from: &mut impl Read) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     from.take(MAX_IMAGE + 1).read_to_end(&mut png)?;
@@ -815,11 +908,81 @@ impl Connection {
         .await;
     }
 
+    /// The user drags `paths` here. They can be dropped on the other side until something else is dragged.
+    pub async fn drag(&self, paths: Vec<PathBuf>) {
+        let clipboard = self.0.clone();
+        // Looking at the files can take long on a slow disk.
+        let work = spawn_blocking(move || {
+            if !clipboard.state().open {
+                return Ok(());
+            }
+            let count = paths.len();
+            ensure!(
+                (1..=Contents::MAX_FILES.into()).contains(&count),
+                "{count} files cannot be dragged to the other Mac"
+            );
+            let items = items(&paths)?;
+            let number = unique();
+            let mut state = clipboard.state();
+            state.dragged = Some((number, paths));
+            state.tell(Message::Drag { number, items });
+            anyhow::Ok(())
+        });
+        match work.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => warn!("could not drag: {e:#}"),
+            Err(e) => warn!("could not drag: {e}"),
+        }
+    }
+
+    /// What is dragged has left the window, in either direction.
+    pub fn end_drag(&self) {
+        self.0.state().tell(Message::DragEnd);
+    }
+
+    /// Prepares for files that the user drags on the other side, with something empty for each of them.
+    pub fn receive_drag(&self, number: u64, items: &[Item]) -> Result<Dragged> {
+        ensure!(self.0.state().open, "not while nobody is logged in");
+        let folder = Folder::new(unique())?;
+        let paths = files::prepare(&folder.0, items)?;
+        Ok(Dragged {
+            number,
+            folder: Arc::new(folder),
+            paths,
+        })
+    }
+
+    /// Fetches what was dropped. Returns whether all of it is there.
+    pub async fn fetch(&self, dragged: &Dragged) -> bool {
+        let (number, what) = (dragged.number, Large::Dragged);
+        let into = Into::Prepared(dragged.folder.clone(), dragged.paths.len());
+        if self.0.begin(number, number, what, into).is_none() {
+            return false;
+        }
+        while !self.0.is_over(number, what) {
+            sleep(SOON_THERE).await;
+        }
+        let got = self.0.collect(number, what, Ok(()));
+        matches!(got.as_deref(), Some(Got::Files(paths, _)) if *paths == dragged.paths)
+    }
+
+    /// Lets [`Connection::fetch`] end now.
+    pub fn stop_fetching(&self, dragged: &Dragged) {
+        let mut state = self.0.state();
+        if let Some(download) = state.download(dragged.number, Large::Dragged)
+            && download.pieces.take().is_some()
+        {
+            let transfer = download.transfer;
+            state.tell(Message::Stop { transfer });
+        }
+    }
+
     /// Nothing may be exchanged any more until it is opened again.
     pub fn close(&self) {
         let mut state = self.0.state();
         state.open = false;
         state.offered = None;
+        state.dragged = None;
         // Whoever waits stops at once.
         state.waiting = None;
         state.stop();
@@ -859,6 +1022,8 @@ impl Connection {
                 what,
                 credit,
             } => clipboard.give(transfer, number, what, credit),
+            // Not about the clipboard, see `receive_drag`.
+            Message::Drag { .. } | Message::DragEnd => {}
             Message::More { transfer, credit } => {
                 if let Some((sending, now)) = &clipboard.state().sending
                     && *sending == transfer
