@@ -48,7 +48,7 @@ pub struct Item {
     pub detail: String,
     /// Whether anybody is there.
     pub online: bool,
-    /// Whether it can be forgotten.
+    /// Whether it can be restarted and forgotten.
     pub known: bool,
 }
 
@@ -75,6 +75,8 @@ pub enum Choice {
     Connect(String),
     /// Forget the Mac with this id.
     Forget(String),
+    /// Restart the Mac with this id.
+    Restart(String),
     /// Give the Mac with this id another name.
     Rename(String),
     /// They clicked a button of [`Contents::Message`].
@@ -116,6 +118,11 @@ define_class!(
         #[unsafe(method(forget:))]
         fn forget(&self, sender: &NSMenuItem) {
             self.choose(sender.tag(), Choice::Forget);
+        }
+
+        #[unsafe(method(restart:))]
+        fn restart(&self, sender: &NSMenuItem) {
+            self.choose(sender.tag(), Choice::Restart);
         }
 
         #[unsafe(method(rename:))]
@@ -402,17 +409,22 @@ impl Parts {
         ))));
         if item.known {
             let menu = NSMenu::new(main);
-            // SAFETY: the controller implements `forget:` for a menu item.
-            let entry = unsafe {
-                let entry = menu.addItemWithTitle_action_keyEquivalent(
-                    ns_string!("Forget Its Code"),
-                    Some(sel!(forget:)),
-                    ns_string!(""),
-                );
-                entry.setTarget(Some(target));
-                entry
-            };
-            entry.setTag(tag);
+            for (title, action) in [
+                (ns_string!("Restart…"), sel!(restart:)),
+                (ns_string!("Forget Its Code"), sel!(forget:)),
+            ] {
+                // SAFETY: the controller implements both actions for a menu item.
+                let entry = unsafe {
+                    let entry = menu.addItemWithTitle_action_keyEquivalent(
+                        title,
+                        Some(action),
+                        ns_string!(""),
+                    );
+                    entry.setTarget(Some(target));
+                    entry
+                };
+                entry.setTag(tag);
+            }
             // SAFETY: an ordinary menu, which the button keeps.
             unsafe { button.setMenu(Some(&menu)) };
         }

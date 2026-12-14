@@ -3,6 +3,7 @@
 
 mod desk;
 mod known;
+mod restart;
 mod session;
 mod settings;
 mod tailnet;
@@ -36,6 +37,8 @@ struct Config {
     /// The screen of a host, at first.
     window: WindowSize,
     this_mac: this_mac::Config,
+    /// The program on a host that restarts it, over SSH.
+    restart: String,
 }
 
 /// In points.

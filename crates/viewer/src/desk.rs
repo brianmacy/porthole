@@ -1,8 +1,8 @@
 //! Everything outside the sessions: the list of Macs, and what happens before a screen is shown.
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, env, path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::{Error, Result};
+use anyhow::{Context, Error, Result};
 use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Config,
     known::Known,
+    restart,
     session::{self, Name, Session, Target},
     settings::Settings,
     tailnet::{self, Host, Tailnet},
@@ -62,6 +63,8 @@ pub enum Event {
     Found(Result<Option<Tailnet>>),
     /// The user's name for the host with this id.
     Named(String, String),
+    /// The user wants to restart the host with this id, as this user of it.
+    Restart(String, String),
     /// Which key a host has.
     Met(Host, Result<Identity>),
     /// Whether the user trusts the key of a new host.
@@ -78,6 +81,7 @@ pub enum Event {
 
 struct Desk {
     config: Config,
+    data: PathBuf,
     keys: Arc<Keys>,
     known: Known,
     window: Devices,
@@ -133,6 +137,7 @@ pub async fn run(
         pane: KEYBOARD,
         known: Known::load(data.join("hosts.yaml"))?,
         config,
+        data,
         keys,
         window,
         window_open: true,
@@ -215,6 +220,12 @@ impl Desk {
             }
             Event::Choice(Choice::Rename(id)) => self.ask_name(id),
             Event::Named(id, name) => self.rename(id, &name),
+            Event::Choice(Choice::Restart(id)) => self.ask_restart(id),
+            Event::Restart(id, user) => {
+                if let Err(e) = self.restart(id, user.trim()) {
+                    self.tell("The Mac was not restarted", &e);
+                }
+            }
             Event::Choice(Choice::Act(SET_UP)) => {
                 self.pane = THIS_MAC;
                 self.open_settings();
@@ -604,6 +615,32 @@ impl Desk {
         if let (Some(session), Some(host)) = (self.sessions.get(&id), self.host(&id)) {
             session.rename(self.name(host));
         }
+    }
+
+    fn ask_restart(&self, id: String) {
+        let Some(host) = self.host(&id) else {
+            return;
+        };
+        let title = format!("Restart {}?", self.name(host));
+        let text = "Programs there end at once, and what is not saved is lost. Terminal opens, and macOS asks there for \
+                    the passwords. The Mac must allow Tailscale SSH.\n\nYour user name on that Mac:";
+        let own = env::var("USER").unwrap_or_default();
+        let user = self.settings.user(&id).unwrap_or(&own);
+        let send = self.send.clone();
+        // Nobody listens only while the program ends.
+        let answer = move |user| drop(send.send(Event::Restart(id, user)));
+        self.window
+            .ask_text(&title, text, ("Restart…", "Cancel"), user, answer);
+    }
+
+    fn restart(&mut self, id: String, user: &str) -> Result<()> {
+        let host = self
+            .host(&id)
+            .context("it is not on the tailnet any more")?;
+        let script = restart::script(user, host, &self.config.restart)?;
+        restart::open(&self.data.join("restart.command"), &script)?;
+        info!(name = host.name, "restarting");
+        self.settings.set_user(id, user.to_owned())
     }
 
     fn met(&mut self, host: Host, key: Result<Identity>) {
