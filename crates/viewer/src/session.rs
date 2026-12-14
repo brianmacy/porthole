@@ -1,6 +1,10 @@
 //! Connects to the host, again and again, and paints what arrives.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use engine::Receiver;
@@ -41,6 +45,7 @@ enum Change {
     Closed,
 }
 
+#[derive(Debug, Clone, Copy)]
 enum End {
     Resized,
     Closed,
@@ -139,10 +144,12 @@ async fn run(
         events.mark_unchanged();
         let size = wanted(&window)?;
         window.set_title(&format!("{}: connecting", target.name));
+        let connected = OnceLock::new();
         let session = async {
             let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
+            let connection = connected.get_or_init(|| connection);
             let result = show(
-                &connection,
+                connection,
                 size,
                 &window,
                 &painter,
@@ -153,16 +160,7 @@ async fn run(
             connection.close(0_u8.into(), b"");
             result
         };
-        let end = tokio::select! {
-            result = session => Err(result.err().unwrap_or_else(|| anyhow!("the session ended"))),
-            end = changes(&window, size, events.clone()) => {
-                if matches!(end, End::Closed) {
-                    // Before the session is dropped, which would close the connection without a reason.
-                    endpoint.close(mux::LEFT.into(), b"the user has left");
-                }
-                Ok(end)
-            }
-        };
+        let end = race(&connected, session, changes(&window, size, events.clone())).await;
         match end {
             // Dropping the session has closed the connection.
             Ok(End::Resized) => {}
@@ -177,10 +175,33 @@ async fn run(
             }
         }
     }
-    endpoint.close(mux::LEFT.into(), b"the user has left");
     // The host notices by itself if this does not arrive.
     let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
     Ok(())
+}
+
+/// Shows the host until the `session` fails or the user does something. Tells the host if the user has left, so that it
+/// locks at once.
+async fn race(
+    connected: &OnceLock<Connection>,
+    session: impl Future<Output = Result<()>>,
+    changes: impl Future<Output = End>,
+) -> Result<End> {
+    let changes = async {
+        let end = changes.await;
+        // Not after `select!`, which has dropped the session by then, and that closes the connection without a reason.
+        // Closing the endpoint would come too late as well, because it only asks the connections to close.
+        if matches!(end, End::Closed)
+            && let Some(connection) = connected.get()
+        {
+            connection.close(mux::LEFT.into(), b"the user has left");
+        }
+        end
+    };
+    tokio::select! {
+        result = session => Err(result.err().unwrap_or_else(|| anyhow!("the session ended"))),
+        end = changes => Ok(end),
+    }
 }
 
 /// The screen that fits the window exactly.
@@ -374,7 +395,51 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
+    use mux::Side;
+    use quinn::ConnectionError;
+
     use super::*;
+
+    /// What a host on this Mac hears when the user does `end` during a session.
+    async fn farewell(end: End) -> ConnectionError {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/viewer.yaml");
+        let transport = mux::load::<crate::Config>(path.as_ref()).unwrap().transport;
+        let name = format!("viewer-{}-{}", std::process::id(), end as u8);
+        let folder = std::env::temp_dir().join(name);
+        let host = Keys::open(&folder, Side::Host).unwrap();
+        let viewer = Keys::open(&folder, Side::Viewer).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let known = host.identity();
+        let host = mux::host_config(host, &transport).unwrap();
+        let host = Endpoint::server(host, ([127, 0, 0, 1], 0).into()).unwrap();
+        let address = host.local_addr().unwrap();
+        let heard = tokio::spawn(async move {
+            let incoming = host.accept().await.unwrap();
+            incoming.await.unwrap().closed().await
+        });
+        let mut endpoint = endpoint().unwrap();
+        let config = mux::viewer_config(&viewer, Some(known), &transport).unwrap();
+        endpoint.set_default_client_config(config);
+        let connection = endpoint.connect(address, HOST_NAME).unwrap().await.unwrap();
+        let connected = OnceLock::from(connection);
+        let session = async {
+            connected.get().unwrap().closed().await;
+            Ok(())
+        };
+        let _ = race(&connected, session, async { end }).await;
+        drop(connected);
+        heard.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_host_hears_whether_the_user_has_left() {
+        let code = async |end| match farewell(end).await {
+            ConnectionError::ApplicationClosed(reason) => reason.error_code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code(End::Closed).await, mux::LEFT.into());
+        assert_eq!(code(End::Resized).await, 0_u8.into());
+    }
 
     #[test]
     fn the_pointer_stays_on_the_screen() {
