@@ -7,8 +7,8 @@
 
 ## Decision
 
-1. The host embeds tailscale-rs from our fork and joins the tailnet as its own device, `tag:remote-desktop`. It
-   does not use the Tailscale app on the Mac.
+1. The host embeds tailscale-rs from our fork and joins the tailnet as its own device, `tag:remote-desktop`. Since M1
+   it belongs to whoever signs it in, unless the choices name tags. It does not use the Tailscale app on the Mac.
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
    users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
@@ -196,7 +196,7 @@ the core protocol.
 | Repeated handshakes were accepted (#441) | Interrupted connections being set up; does not expose data | Fixed in the fork |
 | Trusted eMudhra's certificates, whose keys leaked (TS-2026-013) | Someone in the network path could pose as Tailscale's servers | Fixed in the fork |
 | Tailnet Lock is not enforced | None unless it is turned on; then this host would ignore it | Keep in mind; not needed now |
-| A device's expired key is not checked locally (TS-2023-002) | We rely on Tailscale's servers to drop expired devices | Check it in our service |
+| A device's expired key is not checked locally (TS-2023-002) | A device stays reachable and is heard after its key has expired | Fixed in the fork |
 | No outside audit found | An undiscovered flaw in the tunnel could expose the host | Our own encryption and pinned keys (S9), and the macOS login, do not depend on it |
 
 A device that signs in again gets a new key. From reading the code, the host may keep using the old key for part of the

@@ -1,11 +1,13 @@
 //! Hands SSH connections from the tailnet to macOS's own sshd, which launchd starts for each of them.
 
 use std::{
+    collections::BTreeMap,
     fs,
     future::pending,
     io,
+    net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use anyhow::{Context, Result};
@@ -14,7 +16,6 @@ use tailnet::TailnetListener;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split},
     net::UnixStream,
-    sync::Semaphore,
 };
 use tracing::{error, info, warn};
 
@@ -27,6 +28,47 @@ pub struct Config {
     /// Files with sshd's public keys.
     host_keys: Vec<PathBuf>,
     max_connections: usize,
+    max_per_device: usize,
+}
+
+/// How many connections each device has.
+#[derive(Default)]
+struct Places(Mutex<BTreeMap<IpAddr, usize>>);
+
+/// Room for one connection, until it is dropped.
+struct Place {
+    places: Arc<Places>,
+    device: IpAddr,
+}
+
+impl Places {
+    fn take(self: &Arc<Self>, device: IpAddr, config: &Config) -> Option<Place> {
+        // Every change is complete before anything can panic.
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let its_own = taken.get(&device).copied().unwrap_or(0);
+        if its_own >= config.max_per_device
+            || taken.values().sum::<usize>() >= config.max_connections
+        {
+            return None;
+        }
+        taken.insert(device, its_own + 1);
+        Some(Place {
+            places: self.clone(),
+            device,
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut taken = self.places.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(its_own) = taken.get_mut(&self.device) {
+            *its_own -= 1;
+            if *its_own == 0 {
+                taken.remove(&self.device);
+            }
+        }
+    }
 }
 
 /// sshd's public keys, as Tailscale wants them.
@@ -44,11 +86,11 @@ pub fn host_keys(config: &Config) -> Result<Vec<String>> {
 
 /// Serves until the node stops accepting connections.
 pub async fn serve(config: &Config, mut connections: TailnetListener) -> Result<()> {
-    let room = Arc::new(Semaphore::new(config.max_connections));
+    let places = Arc::new(Places::default());
     let socket: Arc<Path> = config.socket.as_path().into();
     loop {
         let (stream, from) = connections.accept().await?;
-        let Ok(place) = room.clone().try_acquire_owned() else {
+        let Some(place) = places.take(from.ip(), config) else {
             warn!(%from, "too many SSH connections");
             continue;
         };
@@ -93,6 +135,29 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn one_device_does_not_lock_out_the_others() {
+        let config = Config {
+            port: 22,
+            socket: PathBuf::new(),
+            host_keys: Vec::new(),
+            max_connections: 3,
+            max_per_device: 2,
+        };
+        let places = Arc::new(Places::default());
+        let [a, b, c] = [1, 2, 3].map(|n| IpAddr::from([100, 64, 0, n]));
+        let first = places.take(a, &config).unwrap();
+        let _second = places.take(a, &config).unwrap();
+        assert!(places.take(a, &config).is_none());
+        let other = places.take(b, &config).unwrap();
+        assert!(places.take(c, &config).is_none());
+        drop(other);
+        let _other = places.take(c, &config).unwrap();
+        drop(first);
+        let _first = places.take(a, &config).unwrap();
+        assert_eq!(places.0.lock().unwrap().len(), 2);
+    }
 
     #[tokio::test]
     async fn the_answer_arrives_even_if_the_client_has_finished() {

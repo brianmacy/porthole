@@ -640,8 +640,12 @@ impl Desk {
                 self.window.ask(&title, &text, Answers::Ok, |_| {});
             }
             None => {
+                let owner = match &host.owner {
+                    Some(owner) => format!("This Mac belongs to {owner}, not to you. "),
+                    None => String::new(),
+                };
                 let text = format!(
-                    "On {name}, the code is in Porthole → Settings → This Mac. It must be the same as this \
+                    "{owner}On {name}, the code is in Porthole → Settings → This Mac. It must be the same as this \
                      one:\n\n{}\n\nThen log in with your macOS password for {name}.",
                     key.code()
                 );

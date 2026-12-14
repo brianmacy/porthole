@@ -38,7 +38,11 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 
 ## Limits
 
-- sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log.
+- sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log. **Rules in `sshd_config` or
+  `authorized_keys` that trust this address (`Match Address`, `from=`) then trust everybody on the list of users.**
+- One device can have 8 connections and all together 20. One whose other side is gone for 3 minutes ends.
+- Removing a user from the list ends their connections, because Apply Settings restarts `rdd`. Removing their device from the tailnet
+  ends them too.
 - An ordinary `shutdown` by an administrator, a crash or a power failure still end at the disk password.
 - Blocking restarts also applies to somebody who sits at the Mac. They can use the power button.
 - If FileVault is turned on or off later, the block follows only once somebody clicks Apply Settings.
