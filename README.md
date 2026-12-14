@@ -75,11 +75,11 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 | move files | Drag them from Finder into the window, onto any folder or app there. Or drag them out of it. |
 | enter a password from your password manager | Copy it here and paste it there. Passwords copied *there* never come back. |
 | open a terminal | `ssh YOU@HOST`, with the name that Tailscale shows |
-| restart it | `ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh` |
+| restart it | Right-click it in Porthole's list and choose **Restart…** |
 | leave | Close the window. That locks the other Mac at once. |
 
-**Restart it only with that command if FileVault is on.** After an ordinary restart, the Mac waits for its disk password at its own
-keyboard, and nobody can reach it. The command skips that once. [More about restarts](docs/user-guide.md#restarting).
+**If FileVault is on, restart it only that way.** After an ordinary restart, the Mac waits for its disk password at its own keyboard,
+and nobody can reach it. **Restart…** skips that once. [More about restarts](docs/user-guide.md#restarting).
 
 At the login page, type the password. Pasting works only after you have logged in.
 

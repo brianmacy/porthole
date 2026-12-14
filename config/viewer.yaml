@@ -12,6 +12,7 @@ transport:
   idle_timeout_ms: 10000
 list: { width: 640, height: 420 }   # window sizes in points
 window: { width: 1280, height: 800 }  # the host's screen gets the window's size
+restart: /Library/RemoteDesktop/restart.sh  # on a host, over SSH
 this_mac:                           # where the service is, if others may connect to this Mac
   service: /Library/LaunchDaemons/io.github.brianmacy.rdd.plist
   build: /Library/RemoteDesktop/build   # differs from the one in this app if there is an update

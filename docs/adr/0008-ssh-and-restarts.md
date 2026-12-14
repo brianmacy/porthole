@@ -12,6 +12,8 @@
    [ADR 0009](0009-post-quantum.md).
 4. **The Mac restarts only over SSH**, with `restart.sh`. It checks that the service will be there afterwards, then runs
    `fdesetup authrestart`, which skips the disk password once.
+   **Restart…** in Porthole's list opens Terminal with exactly this command. Porthole itself gets no new right on the host and never
+   sees a password.
 5. **The other ways to restart are turned off** by macOS's own settings for the login page and the Apple menu, but only while
    FileVault is on. Without it nothing waits for a password.
 6. **Automatic updates of macOS stay on** (the owner, 2026-12-14). The service has to cope with them.

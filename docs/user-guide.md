@@ -101,14 +101,17 @@ SSH works from every device on your tailnet whose user is on the list, if **Allo
 
 ## Restarting
 
-From anywhere on your tailnet:
+Right-click the Mac in Porthole's list, choose **Restart…**, and type your user name on that Mac. Terminal opens, and macOS asks there for
+your password. Porthole never sees it. This needs **Allow Tailscale SSH** on the other Mac, and you must be an administrator there.
+
+The same from any device on your tailnet:
 
 ```bash
 ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh
 ```
 
-With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it then. This
-command skips that once. It asks for your password, and the login page is there again after about a minute.
+With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it then. Both
+ways above skip that once. The login page is there again after about a minute.
 
 To keep you from locking yourself out, **Block ordinary restarts** turns off Restart, Shut Down and Sleep at the login page, and
 Restart and Shut Down in the Apple menu. It exists only while FileVault is on, and anybody at the Mac can still use the power
@@ -154,8 +157,8 @@ service starts with the Mac.
 | Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard & Clipboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Another user of that Mac may have set it up, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
-| `restart.sh` says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
-| A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use `restart.sh` the next time. |
+| Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
+| A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
 
 The service writes its logs to `/Library/RemoteDesktop/log` on the other Mac (`rdd.log`, `agent.log`, `ssh.log`). They have sizes
 and directions and the names of copied files, never what you type or what is in the things that you copy.

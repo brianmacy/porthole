@@ -15,6 +15,9 @@ struct Contents {
     /// The user's own names for hosts, by Tailscale's id. Nobody else sees them.
     #[serde(default)]
     names: BTreeMap<String, String>,
+    /// The macOS user for restarting a host, by the same id.
+    #[serde(default)]
+    users: BTreeMap<String, String>,
 }
 
 pub struct Settings {
@@ -65,6 +68,16 @@ impl Settings {
         })
     }
 
+    pub fn user(&self, id: &str) -> Option<&str> {
+        self.contents.users.get(id).map(String::as_str)
+    }
+
+    pub fn set_user(&mut self, id: String, user: String) -> Result<()> {
+        self.change(|contents| {
+            contents.users.insert(id, user);
+        })
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Contents)) -> Result<()> {
         let mut contents = self.contents.clone();
         change(&mut contents);
@@ -107,6 +120,9 @@ mod tests {
         assert_eq!(load().name("n2"), None);
         assert_eq!(load().shortcuts(), Some(true));
         assert!(load().clipboard());
+        load().set_user("n1".into(), "alice".into()).unwrap();
+        assert_eq!(load().user("n1"), Some("alice"));
+        assert_eq!(load().user("n2"), None);
         load().set_name("n1".into(), "  ").unwrap();
         assert_eq!(load().name("n1"), None);
         fs::remove_file(file).unwrap();
