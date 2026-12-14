@@ -46,6 +46,8 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `no-authkey-in-logs` | keeps the auth key out of the log | |
 | `atomic-key-file` | replaces the key file in one step, so a crash cannot leave half of it | |
 | `disco-limits` | ignores disco messages from devices whose key has expired | |
+| `escaped-netmap-strings` | reads names with escaped characters, such as "AT&T" | |
+| `go-field-names` | reads a device's details under the names and types that Go uses | |
 | `escaped-register-strings` | reads escaped characters in the answer to a registration | |
 | `selfsigned-hash-size` | reads the certificate hash of a DERP server of your own | |
 
@@ -77,7 +79,8 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | A device that got a new key kept the sessions of the old one, and we could not reach it | a replaced key worked for up to 3 more minutes | fixed in `0.8.0+brianmacy.7` |
 | The auth key was in the most detailed log of test builds | only in builds for testing | fixed in `0.8.0+brianmacy.7` |
 | The key file was written in place | a crash at that moment lost the node's keys, and somebody had to sign in again | fixed in `0.8.0+brianmacy.7` |
-| A name with an escaped character, such as "AT&T", can make the list of devices unreadable | the node would not get its list | open |
+| A name with an escaped character, such as "AT&T", made the list of devices unreadable | the node did not get its list | fixed in `0.8.0+brianmacy.8` |
+| Most of what a device says about itself was read under other names than Go's, and dropped | none, we do not use it | fixed in `0.8.0+brianmacy.8` |
 | The flood limit counts single IPv6 addresses | somebody with many addresses gets more tries. wireguard-go has the same | open |
 | The replay window was 192 packets, in Go 8128 | packets that arrived out of order could be lost | fixed in `0.8.0+brianmacy.3` |
 | Requested tags were not sent | our `tags` setting did nothing, the auth key decided | fixed in `0.8.0+brianmacy.3` |
