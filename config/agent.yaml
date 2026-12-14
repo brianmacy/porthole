@@ -1,5 +1,5 @@
 # Settings of rd-agent, which runs at the host's login page and in each user's login session.
-log: warn,rd_agent=info
+log: warn,rd_agent=info,mac_sys::app=info
 daemon:
   socket: /Library/RemoteDesktop/run/agent.sock
   uid: 501                          # the user that rdd runs as (`id -u`)
@@ -10,3 +10,8 @@ screen:
   # What these apps draw is not sent. Wallpapers move and cost more than everything else together.
   hidden_apps: [com.apple.wallpaper.agent]
 report_seconds: 10                  # log speed and delay this often; 0 is never
+# After an ordinary restart the Mac waits for the disk password, and nobody can reach it. So macOS gets this answer when it
+# wants to restart or shut down while somebody is logged in. Leave it out to allow it.
+no_restart: >-
+  After a normal restart, nobody could reach this Mac until someone types the disk password on its own keyboard.
+  Connect with SSH instead and run /Library/RemoteDesktop/restart.sh

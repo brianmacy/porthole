@@ -1,7 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 668bc523bcb1e634d9ef3fe07159a2a7fe57b182 Mon Sep 17 00:00:00 2001
 From: Brian Macy <brianmacy@gmail.com>
 Date: Sun, 13 Dec 2026 09:58:35 -0500
-Subject: [PATCH] ts_tunnel: ignore repeated and older handshake initiations
+Subject: [PATCH 5/6] ts_tunnel: ignore repeated and older handshake
+ initiations
 
 The time of the last initiation was compared but never stored, so a duplicate replaced the session
 being set up. Fixes #441.
@@ -94,3 +95,6 @@ index 52ae789..0621396 100644
      // Regression test for https://github.com/tailscale/tailscale-rs/issues/334
      #[test]
      fn test_invalid_response_ignored() {
+-- 
+2.54.0 (Apple Git-157)
+

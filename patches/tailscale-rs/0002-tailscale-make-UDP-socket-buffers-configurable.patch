@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e70b2ce6fe617ed74023c74cf5f4e28e1b695253 Mon Sep 17 00:00:00 2001
 From: Brian Macy <brianmacy@gmail.com>
 Date: Sun, 13 Dec 2026 08:23:25 -0500
-Subject: [PATCH] tailscale: make UDP socket buffers configurable
+Subject: [PATCH 2/6] tailscale: make UDP socket buffers configurable
 
 The fixed 4 KiB holds three full-size datagrams, so bursts are dropped.
 ---
@@ -76,3 +76,6 @@ index 689b715..7f8aa57 100644
          });
  
          rt.wait_for_startup_result()
+-- 
+2.54.0 (Apple Git-157)
+

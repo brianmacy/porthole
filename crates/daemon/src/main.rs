@@ -6,6 +6,7 @@
 mod agent;
 mod devices;
 mod guest;
+mod ssh;
 mod viewer;
 
 use std::{path::PathBuf, sync::Arc};
@@ -31,6 +32,8 @@ struct Config {
     devices: devices::Config,
     transport: Transport,
     agent: agent::Config,
+    /// Without it, there is no SSH.
+    ssh: Option<ssh::Config>,
     /// Lock the screen when the viewer has been gone for this long.
     lock_after_seconds: u16,
 }
@@ -60,14 +63,24 @@ async fn run(config: Config) -> Result<()> {
     let devices = Devices::load(config.devices)?;
     let server = mux::host_config(keys, &config.transport)?;
     let agents = agent::listen(&config.agent)?;
-    let socket = tailnet::join(config.tailnet).await?;
+    let ssh_host_keys = config.ssh.as_ref().map_or(Ok(Vec::new()), ssh::host_keys)?;
+    let tailnet = tailnet::join(config.tailnet, ssh_host_keys).await?;
     let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),
         Some(server),
-        Arc::new(socket),
+        Arc::new(tailnet.datagrams().await?),
         Arc::new(TokioRuntime),
     )?;
-    viewer::serve(endpoint, agents, devices, config.lock_after_seconds).await
+    let viewers = viewer::serve(endpoint, agents, devices, config.lock_after_seconds);
+    let Some(ssh) = config.ssh else {
+        return viewers.await;
+    };
+    let connections = tailnet.connections(ssh.port).await?;
+    // Both go on forever. Whatever ends one of them ends the program, and launchd starts it again.
+    tokio::select! {
+        result = viewers => result,
+        result = ssh::serve(ssh, connections) => result,
+    }
 }
 
 #[cfg(test)]

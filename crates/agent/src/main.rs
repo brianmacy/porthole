@@ -27,6 +27,8 @@ struct Config {
     screen: screen::Config,
     /// How often to log speed and delay. 0 is never.
     report_seconds: u64,
+    /// Refuses to let macOS restart or shut down, and shows this text.
+    no_restart: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -43,6 +45,7 @@ fn main() -> Result<()> {
             "allow this program under Accessibility in System Settings, or typing and clicking do nothing"
         );
     }
+    let no_restart = config.no_restart.clone();
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
         if let Err(e) = runtime.block_on(link::run(config)) {
@@ -51,7 +54,7 @@ fn main() -> Result<()> {
         // launchd starts it again.
         process::exit(1);
     });
-    mac_sys::app::run_in_background()
+    mac_sys::app::run_in_background(no_restart)
 }
 
 #[cfg(test)]

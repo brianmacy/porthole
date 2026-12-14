@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From f83f72890ba70cb01986781c76d5625a01e50be6 Mon Sep 17 00:00:00 2001
 From: Brian Macy <brianmacy@gmail.com>
 Date: Sun, 13 Dec 2026 08:22:29 -0500
-Subject: [PATCH] ts_runtime, tailscale: look up the user a peer acts as
+Subject: [PATCH 1/6] ts_runtime, tailscale: look up the user a peer acts as
 
 Control sends the users who own nodes in the netmap, but they were parsed and dropped. Keep them in
 the peer tracker and add Device::user_by_tailnet_ip. Tagged nodes act as their tags, so they have
@@ -380,3 +380,6 @@ index 4a2f7b7..689b715 100644
      /// Look up the peer(s) with the most-specific route matches for `ip`.
      pub async fn peers_with_route(&self, ip: IpAddr) -> Result<Vec<NodeInfo>, Error> {
          self.runtime
+-- 
+2.54.0 (Apple Git-157)
+

@@ -22,6 +22,13 @@ transport:
 agent:
   socket: run/agent.sock
   console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen
+# SSH for the same users, by macOS's own sshd. It asks for the key or the password of a macOS user as always, and never
+# listens on a port itself. Leave this out to have no SSH.
+ssh:
+  port: 22
+  socket: run/ssh.sock              # launchd starts sshd for each connection to it
+  host_keys: [/etc/ssh/ssh_host_ed25519_key.pub]  # announced to the tailnet for `tailscale ssh`
+  max_connections: 10
 # Closing the viewer's window locks the Mac at once. A lost connection locks it after this time, unless the viewer is back
 # before. Whoever connects later sees only the lock screen until they have typed the password.
 lock_after_seconds: 30

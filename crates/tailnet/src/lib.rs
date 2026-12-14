@@ -1,6 +1,7 @@
 //! Our own Tailscale node, which hears only users on the allowlist. See ADR 0003.
 
 mod gate;
+mod listener;
 mod socket;
 
 use std::{
@@ -18,7 +19,7 @@ use tailscale::{AuthState, Device};
 use tracing::info;
 
 use crate::gate::Gate;
-pub use crate::socket::TailnetSocket;
+pub use crate::{listener::TailnetListener, socket::TailnetSocket};
 
 /// How to join the tailnet and whom to answer.
 #[derive(Debug, Deserialize)]
@@ -39,8 +40,14 @@ pub struct Config {
     socket_queue: usize,
 }
 
-/// Joins the tailnet and listens on the configured port.
-pub async fn join(config: Config) -> Result<TailnetSocket> {
+/// Our node on the tailnet.
+pub struct Tailnet {
+    device: Arc<Device>,
+    config: Config,
+}
+
+/// Joins the tailnet. Announces `ssh_host_keys`, so that `tailscale ssh` can check them.
+pub async fn join(config: Config, ssh_host_keys: Vec<String>) -> Result<Tailnet> {
     let auth_key = match &config.auth_key_file {
         None => None,
         Some(file) => match fs::read_to_string(file) {
@@ -55,8 +62,9 @@ pub async fn join(config: Config) -> Result<TailnetSocket> {
     // Every device on the tailnet sees this, so viewers can find hosts without any setup.
     let version = env!("CARGO_PKG_VERSION");
     settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
-    settings.requested_hostname = Some(config.hostname);
-    settings.requested_tags = config.tags;
+    settings.ssh_host_keys = ssh_host_keys;
+    settings.requested_hostname = Some(config.hostname.clone());
+    settings.requested_tags = config.tags.clone();
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 
@@ -65,9 +73,28 @@ pub async fn join(config: Config) -> Result<TailnetSocket> {
     if let AuthState::NotAuthorized(_) = device.is_authorized().await? {
         bail!("not authorized: the auth key is missing, used up or expired");
     }
-    let address = SocketAddr::from((device.ipv4_addr().await?, config.port));
-    let socket = device.udp_bind(address).await?;
-    info!(%address, users = config.allowed_users.len(), "listening");
-    let gate = Gate::new(device, config.allowed_users);
-    Ok(TailnetSocket::new(socket, gate, config.socket_queue))
+    Ok(Tailnet { device, config })
+}
+
+impl Tailnet {
+    /// For QUIC, on the configured port.
+    pub async fn datagrams(&self) -> Result<TailnetSocket> {
+        let address = SocketAddr::from((self.device.ipv4_addr().await?, self.config.port));
+        let socket = self.device.udp_bind(address).await?;
+        info!(%address, users = self.config.allowed_users.len(), "listening");
+        let queue = self.config.socket_queue;
+        Ok(TailnetSocket::new(socket, self.gate(), queue))
+    }
+
+    /// TCP connections to `port`.
+    pub async fn connections(&self, port: u16) -> Result<TailnetListener> {
+        let address = SocketAddr::from((self.device.ipv4_addr().await?, port));
+        let listener = self.device.tcp_listen(address).await?;
+        info!(%address, "accepting connections");
+        Ok(TailnetListener::new(listener, self.gate()))
+    }
+
+    fn gate(&self) -> Gate {
+        Gate::new(self.device.clone(), self.config.allowed_users.clone())
+    }
 }

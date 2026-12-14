@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>io.github.brianmacy.rd-ssh</string>
+    <!-- macOS's own sshd as root, once for each connection that rdd passes on. It never listens itself. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/PrivilegedHelperTools/io.github.brianmacy.rd-ssh</string>
+        <string>/usr/sbin/sshd</string>
+        <string>-i</string>
+        <string>-o</string><string>PermitRootLogin=no</string>
+        <!-- Only key exchanges that a quantum computer cannot undo. -->
+        <string>-o</string><string>KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512</string>
+    </array>
+    <key>Sockets</key>
+    <dict>
+        <key>Listeners</key>
+        <dict>
+            <key>SockPathName</key><string>/Library/RemoteDesktop/run/ssh.sock</string>
+            <!-- 0600. The installer puts rdd's user here. -->
+            <key>SockPathMode</key><integer>384</integer>
+            <key>SockPathOwner</key><integer>0</integer>
+        </dict>
+    </dict>
+    <key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardErrorPath</key><string>/Library/RemoteDesktop/log/ssh.log</string>
+</dict>
+</plist>

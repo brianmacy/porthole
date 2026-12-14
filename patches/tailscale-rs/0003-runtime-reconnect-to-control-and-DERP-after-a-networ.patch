@@ -1,7 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From ea74c6a55694432ae64b6d8a86b87d0408f48f2d Mon Sep 17 00:00:00 2001
 From: Brian Macy <brianmacy@gmail.com>
 Date: Sun, 13 Dec 2026 09:25:16 -0500
-Subject: [PATCH] runtime: reconnect to control and DERP after a network loss
+Subject: [PATCH 3/6] runtime: reconnect to control and DERP after a network
+ loss
 
 A dead control connection was never noticed, because nothing was sent on it, and a lost DERP
 connection was never reopened. Treat two missed keep-alives as a lost connection, and keep retrying
@@ -607,3 +608,6 @@ index 9354414..c7119f7 100644
          loop {
              let pending = self.wait_for_activity().await;
              let transport = self.connect(pending).await?;
+-- 
+2.54.0 (Apple Git-157)
+

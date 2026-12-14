@@ -24,12 +24,13 @@ rm -rf "$ICONS"
 mkdir "$ICONS"
 cargo run --release -q -p mac-sys --example icon -- "$ICONS"
 iconutil --convert icns --output "$VIEWER/Contents/Resources/Porthole.icns" "$ICONS"
-cp target/release/rdd package/{common,install,uninstall}.sh package/{agent,daemon}.plist "$OUT/"
+cp target/release/{rdd,rd-ssh} package/{common,install,restart,uninstall}.sh package/{agent,daemon,ssh}.plist "$OUT/"
 cp config/agent.yaml "$OUT/"
-plutil -lint -s "$OUT"/{agent,daemon}.plist {"$APP","$VIEWER"}/Contents/Info.plist
+plutil -lint -s "$OUT"/{agent,daemon,ssh}.plist {"$APP","$VIEWER"}/Contents/Info.plist
 sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
 sign "$APP"
 sign "$VIEWER"
 sign --identifier "$DAEMON_ID" "$OUT/rdd"
-codesign --verify --strict "$APP" "$VIEWER" "$OUT/rdd"
+sign --identifier "$SSH_ID" "$OUT/rd-ssh"
+codesign --verify --strict "$APP" "$VIEWER" "$OUT"/{rdd,rd-ssh}
 echo "Built $OUT"
