@@ -1,0 +1,98 @@
+# Every change must pass this before it is merged. Branch protection asks for the one job called "Check", which waits for the
+# others. Nothing here has secrets: the workflow runs for pull requests, so it gets none, and it can only read the repository.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # Needs no macOS, which costs ten times as much as Linux while the repository is private.
+  rules:
+    name: Rules (format, licenses, advisories, scripts)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: Format
+        run: cargo fmt --all --check
+      # Licenses (no GPL, AGPL or LGPL), banned crates, sources of code, and known holes. Exceptions are in deny.toml.
+      - name: cargo deny
+        run: cargo deny check advisories licenses bans sources
+      # The same advisory database, read by another program. Exceptions are in .cargo/audit.toml.
+      - name: cargo audit
+        run: cargo audit
+      - name: Scripts
+        run: shellcheck --severity=warning --external-sources package/*.sh
+      - name: Workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+  # Compiles for macOS, because the programs use its frameworks.
+  build:
+    name: Build and test (macOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup component add clippy
+          rustc --version
+          sw_vers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # Which tests this can run is in docs/development.md. A test that cannot run here must fail, not be skipped.
+      - name: Tests
+        run: cargo test --workspace --locked
+      # Only post-quantum builds pass: rdd must hold the post-quantum handshake of Tailscale's tunnel and not the classical one.
+      - name: Post-quantum
+        run: |
+          cargo build --workspace --locked
+          package/check-post-quantum.sh target/debug/rdd
+
+  # The one name for branch protection to ask for. It also fails when a job above was cancelled or skipped.
+  check:
+    name: Check
+    if: always()
+    needs: [rules, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All jobs succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            [[ $result == success ]] || { echo "A job did not succeed" >&2; exit 1; }
+          done

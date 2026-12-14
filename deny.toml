@@ -1,3 +1,11 @@
+[advisories]
+# Both come in through tailscale-rs, and neither is a risk here. The S1 notes (spikes/s1-transport/README.md) explain why.
+# `.cargo/audit.toml` has the same exception for cargo-audit. Everything else fails the check.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: only its AVX-512 code is wrong, and Apple silicon has none" },
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, without a known hole" },
+]
+
 [licenses]
 allow = [
     "Apache-2.0",

@@ -190,7 +190,7 @@ Order: S7 and S8 first, then S1 and S2 together, then S9, S3 and S4. On 2026-12-
 to a first usable version; S6, S5 and S2 follow as the [M1 plan](m1-plan.md) says. The first four can change the architecture, so
 they report before anything depends on them. Thresholds are my proposals.
 
-Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 4–6 ms after warm-up (8 pings).
+Baseline today: the Tailscale app on this MacBook reaches the mini directly in 4–6 ms after warm-up (8 pings).
 
 ### S1. tailscale-rs transport and identity
 - **Status:** done 2026-12-13, continue with S2. Open: p95 against the Tailscale app, and a live test with a tagged

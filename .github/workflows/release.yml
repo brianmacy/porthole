@@ -1,0 +1,157 @@
+# Builds Porthole.app, signs it with a Developer ID, has Apple notarize it, puts it into a disk image, notarizes that too, and
+# attaches the image and its SHA-256 to a DRAFT release. Nobody sees the release until somebody publishes it by hand.
+#
+# It runs for a tag like v0.1.0, or by hand ("Run workflow", choosing the tag and not a branch). The tag must name the version in
+# Cargo.toml and a commit that is on main. The secrets are in the environment "release", which should be limited to version tags.
+# docs/adr/0012-dmg-release.md says why a disk image, and docs/development.md which secrets to make.
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+# The job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in package/build.sh, so that the build there changes nothing.
+  MACOSX_DEPLOYMENT_TARGET: "26.0"
+
+jobs:
+  release:
+    name: Build, sign and notarize
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: write # for the draft release, and nothing else
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Is this a release?
+        run: |
+          [[ $GITHUB_REF_TYPE == tag ]] || { echo "Choose a version tag, not $GITHUB_REF_NAME" >&2; exit 1; }
+          VERSION=$(package/version.sh)
+          [[ $GITHUB_REF_NAME == "v$VERSION" ]] || { echo "The tag is $GITHUB_REF_NAME, but Cargo.toml has version $VERSION" >&2; exit 1; }
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "DMG=Porthole-$VERSION.dmg" >> "$GITHUB_ENV"
+
+      - name: Rust
+        run: |
+          rustup update stable --no-self-update
+          rustc --version
+          sw_vers
+
+      # Before the certificate is there: dependencies run their own code while they are built, and they must not see it.
+      # No cache either, so that nothing but the source goes into the release.
+      - name: Build
+        run: cargo build --release --workspace --locked
+
+      - name: Certificate
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_APPLICATION_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
+        run: |
+          KEYCHAIN=$RUNNER_TEMP/porthole-signing.keychain-db
+          PASSWORD=$(openssl rand -base64 32)
+          echo "::add-mask::$PASSWORD"
+          # Written down first, so that the last step finds the keychain even if this one stops half way.
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "P12=$RUNNER_TEMP/application.p12" >> "$GITHUB_ENV"
+          security create-keychain -p "$PASSWORD" "$KEYCHAIN"
+          # Locks again after an hour. The job is over long before.
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
+          printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/application.p12"
+          security import "$RUNNER_TEMP/application.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign -k "$KEYCHAIN"
+          # Lets codesign use the key without a question that nobody can answer here.
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          FOUND=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -c 'Developer ID Application' || true)
+          [[ $FOUND -eq 1 ]] || { echo "The certificate must hold exactly one Developer ID Application identity, not $FOUND" >&2; exit 1; }
+          IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ { print $2 }')
+          echo "IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Package and sign
+        env:
+          SECURE_TIMESTAMP: "1"
+        run: |
+          package/build.sh "$IDENTITY"
+          package/verify.sh signed target/package/Porthole.app
+
+      - name: Apple's key
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
+        run: |
+          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+
+      # The app first, so that its own ticket is stapled to it. Without it, a Mac that is offline at the first start cannot
+      # check it.
+      - name: Notarize the app
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          package/notarize.sh target/package/Porthole.app
+          package/verify.sh notarized target/package/Porthole.app
+
+      - name: Disk image
+        env:
+          SECURE_TIMESTAMP: "1"
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          mkdir target/release-files
+          package/make-dmg.sh target/package/Porthole.app "target/release-files/$DMG" "$IDENTITY"
+          package/notarize.sh "target/release-files/$DMG"
+          package/verify.sh notarized "target/release-files/$DMG"
+          cd target/release-files
+          shasum -a 256 "$DMG" > "$DMG.sha256"
+          cat "$DMG.sha256"
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/release-files
+          SHA=$(cut -d ' ' -f 1 "$DMG.sha256")
+          printf 'Porthole %s for Apple silicon Macs with macOS 26 or newer.\n\nSHA-256 of %s: %s\n' "$VERSION" "$DMG" "$SHA" > notes.txt
+          # Empty if this tag has no release yet. A failing gh stops the step, so that nothing is mistaken for "none".
+          STATE=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft \
+            --jq 'map(select(.tagName == env.GITHUB_REF_NAME)) | first // empty | if .isDraft then "draft" else "published" end')
+          case $STATE in
+            "")
+              gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --draft --verify-tag \
+                --title "Porthole $VERSION" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+              ;;
+            draft)
+              # A run that is repeated replaces the files.
+              gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.txt --repo "$GITHUB_REPOSITORY"
+              ;;
+            *)
+              echo "$GITHUB_REF_NAME is published already, and a published release does not change" >&2
+              exit 1
+              ;;
+          esac
+
+      # Also after a failure or a cancelled run. The runner is thrown away afterwards, but this does not rely on that.
+      - name: Remove the keychain and the keys
+        if: always()
+        run: |
+          if [[ -n ${KEYCHAIN:-} && -e $KEYCHAIN ]]; then
+            security delete-keychain "$KEYCHAIN"
+          fi
+          rm -f "${P12:-}" "${NOTARY_KEY_PATH:-}"

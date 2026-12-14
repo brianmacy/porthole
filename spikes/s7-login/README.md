@@ -11,7 +11,7 @@ It saves screenshots only of the login page, never of an unlocked desktop. Use a
 
 Steps 2 to 5 need someone at the test Mac's screen; a hardware KVM is fine.
 
-1. On the development Mac, build and copy: `./package/build.sh && scp -r out/S7Login minimac:`
+1. On the development Mac, build and copy: `./package/build.sh && scp -r out/S7Login MINI:`
 2. On the test Mac, install: `cd ~/S7Login && sudo ./install.sh`. It asks for the password of `s7test` and saves it where
    only root and `s7test` can read it. Then allow **S7Login** under Screen & System Audio Recording and under
    Accessibility. macOS may also ask to "bypass the system private window picker", in each account and on the login

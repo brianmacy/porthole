@@ -1,5 +1,7 @@
 #!/bin/bash
 # Build and sign Porthole.app, which holds everything for both sides, in target/package. Usage: build.sh [signing identity]
+# Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
+# without Apple's timestamp, which needs the internet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh
@@ -17,13 +19,16 @@ mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
-# The names of the handshakes that are compiled in. See docs/adr/0009.
-HANDSHAKES=$(strings target/release/rdd)
-[[ $HANDSHAKES == *Noise_IKhfs+psk2_25519+MLKEM768* && $HANDSHAKES != *Noise_IKpsk2* ]] ||
-    { echo "rdd must have the post-quantum handshake, and not the classical one" >&2; exit 1; }
+package/check-post-quantum.sh target/release/rdd
+# The version of Cargo.toml is the only one. The About window of the app shows it.
+VERSION=$(package/version.sh)
 cp package/agent-Info.plist "$APP/Contents/Info.plist"
 cp target/release/rd-viewer "$VIEWER/Contents/MacOS/"
 cp package/viewer-Info.plist "$VIEWER/Contents/Info.plist"
+for info in "$APP" "$VIEWER"; do
+    plutil -replace CFBundleShortVersionString -string "$VERSION" "$info/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "$VERSION" "$info/Contents/Info.plist"
+done
 cp config/viewer.yaml "$VIEWER/Contents/Resources/"
 ICONS=target/Porthole.iconset
 rm -rf "$ICONS"
@@ -34,7 +39,9 @@ cp "$VIEWER/Contents/Resources/Porthole.icns" "$APP/Contents/Resources/"
 cp target/release/{rdd,rd-ssh} package/{common,install,restart,stop,uninstall}.sh package/{agent,daemon,ssh}.plist "$HOST/"
 cp config/{agent,daemon}.yaml "$HOST/"
 plutil -lint -s "$HOST"/{agent,daemon,ssh}.plist {"$APP","$VIEWER"}/Contents/Info.plist
-sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
+TIMESTAMP=(--timestamp=none)
+[[ -z ${SECURE_TIMESTAMP:-} ]] || TIMESTAMP=(--timestamp)
+sign() { codesign --force --options runtime "${TIMESTAMP[@]}" --sign "$IDENTITY" "$@"; }
 # From the inside out, because the app's signature covers the rest.
 sign "$APP"
 sign --identifier "$DAEMON_ID" "$HOST/rdd"
@@ -44,4 +51,4 @@ BUILD=$(cd "$HOST" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256 
 echo "${BUILD%% *}" > "$HOST/build"
 sign "$VIEWER"
 codesign --verify --strict "$APP" "$HOST"/{rdd,rd-ssh} "$VIEWER"
-echo "Built $OUT"
+echo "Built $OUT, version $VERSION"

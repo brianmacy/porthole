@@ -1,137 +1,119 @@
-# Porthole
+<h1><img src="docs/images/porthole.png" alt="Porthole" width="100%"></h1>
 
-A remote desktop for a Mac without a screen. It is a Tailscale node of its own, so it is reachable only over your tailnet. SSH
-goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
+Use a Mac that has no screen from the Mac in front of you. You get its login page, its desktop and its terminal, while its firewall
+blocks every incoming connection.
 
-**Status:** you can log in at the login page, and see and use the screen. See the [M1 plan](docs/m1-plan.md) for what is missing.
+Porthole is for people with a [Tailscale](https://tailscale.com) network and a Mac mini in a cupboard. It is free and open source, and
+needs macOS 26 on Apple silicon.
 
-## Parts
+**[Install](#install)** &nbsp; **[Set up](#set-up)** &nbsp; **[Use](#use)** &nbsp; **[Fix a problem](#fix-a-problem)** &nbsp;
+**[User guide](docs/user-guide.md)**
 
-| Program | Runs | Does |
-|---|---|---|
-| `rdd` | on the host, as a service | is a Tailscale node of its own, hears only users on your list, encrypts with post-quantum QUIC |
-| `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed, types and clicks for you |
-| `rd-ssh` | on the host, as root, once for each SSH connection | connects macOS's own `sshd` to `rdd` |
-| `rd-viewer` | on your Mac, as `Porthole.app` | lists your Macs that run Porthole, and shows each one's screen in a window |
+## How it works
 
-| Crate | Holds |
-|---|---|
-| `proto` | the messages, with size limits |
-| `engine` | finding and applying changes |
-| `mux` | keys, encryption and sending messages |
-| `clipboard` | copying text, pictures and files on one Mac and pasting them on the other, and [dragging files](docs/adr/0013-dragging-files.md). See [ADR 0010](docs/adr/0010-clipboard.md) |
-| `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
-| `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
-| `mac-sys` | every macOS call, and the only `unsafe` code |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <img src="docs/images/how-it-works-light.svg" width="560" alt="Your Mac, with Porthole and the Tailscale app, is on your tailnet. The other Mac is behind its firewall, which lets nothing in. Porthole on that Mac connects from the inside out, and brings you its screen and SSH.">
+</picture>
 
-The reasons behind the design are in [docs/adr](docs/adr).
+To get in, somebody needs **both** a Tailscale login that you have put on the other Mac's list **and** the password of a user of that
+Mac. There is no open port and no account with us. If your Macs cannot reach each other directly, Tailscale's relay passes on what it
+cannot read.
+
+## Install
+
+You need two Macs with Apple silicon and macOS 26 or newer, a Tailscale account, and an administrator's password for the Mac you
+want to reach.
+
+1. On **your Mac**, install the [Tailscale app](https://tailscale.com/download), version 1.106 or newer, and sign in. The other Mac
+   does not need it.
+2. Download `Porthole-VERSION.dmg` from [Releases](../../releases).
+3. On **both Macs**, open it and drag **Porthole** onto **Applications**. It is the same app.
 
 ## Set up
 
-1. `package/build.sh` builds and signs `Porthole.app` in `target/package`. It needs a Developer ID certificate. The same app is for
-   both sides. Copy it to each Mac.
-2. Host: open it, choose Porthole → Settings → This Mac, and turn on **Allow connections to this Mac**. Say who can connect, by their
-   Tailscale login names, then click **Apply Settings**. macOS asks for an administrator's password. If the Mac is not on your tailnet yet,
-   the settings then show a button for signing in.
-3. Host: allow `Porthole Host` under Screen & System Audio Recording, and under Accessibility. The service now starts with the Mac,
-   without the app. It shows the login page, and follows the screen when another user logs in.
-4. On your own Mac: open `Porthole.app`. It finds the host through the Tailscale app. Click the host, compare the code with the one
-   in the host's settings, and log in with your macOS password. Both Macs then remember each other. See
-   [ADR 0007](docs/adr/0007-finding-and-pairing.md). The pencil next to a host's name gives it a name that only you see. If you
-   have set up the host again, right-click it, choose Forget Its Code, and compare the new one.
+### On the Mac you want to reach
 
-Only one window shows a host at a time. Whoever connects last gets it, and the other window says so and waits for a click. It also
-stops after five connections in a row that broke within seconds, and shows why.
+You need to see its screen once, for about five minutes. Attach a monitor, or use Apple's Screen Sharing.
 
-For an update, open the new app on the host, and click **Update Service** in its settings, under This Mac. That keeps the host's settings.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow connections to this Mac is on. The status is Ready, with the code of this Mac. Below are the people who can connect, and Allow Tailscale SSH.">
+</picture>
 
-Without the app's window, over SSH: adapt [config/choices.yaml](config/choices.yaml), go to
-`Porthole.app/Contents/Resources/host`, and run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh`
-turns the service off, and `sudo ./uninstall.sh` also removes its keys. See [ADR 0011](docs/adr/0011-one-app-for-both-macs.md).
+1. Open Porthole and click **Let Others Connect to This Mac…**.
+2. Turn on **Allow connections to this Mac**.
+3. Under **People who can connect**, type your Tailscale login name, such as `alice@example.com`.
+4. Click **Apply Settings…** and type an administrator's password.
+5. Click **Open System Settings…** and turn on **Porthole Host** in two places under **Privacy & Security**: **Screen & System Audio
+   Recording** and **Accessibility**. Without them you see nothing and cannot type.
+6. Back in Porthole, click **Sign In…** and approve this Mac in your browser.
+7. Wait for **Ready**. Keep the **code** next to it in view, or write it down.
 
-Every device that connects needs Tailscale 1.106 or newer, because the host refuses connections without post-quantum encryption. See
-[ADR 0009](docs/adr/0009-post-quantum.md).
+Now close the door behind you: in **System Settings → Network → Firewall → Options**, turn on **Block all incoming connections**. Porthole
+goes on working. You can take the monitor away, and leave FileVault and automatic updates on.
 
-The host does not check Tailnet Lock. If your tailnet uses it, the host also accepts devices that nobody has signed.
+### On your Mac
 
-The build fetches a fixed version of [our fork of tailscale-rs](docs/adr/0003-tailscale-node-in-the-host.md#our-fork), such as
-`0.8.0+brianmacy.5`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/macs-dark.png">
+  <img src="docs/images/macs-light.png" width="520" alt="Porthole's window with three Macs: Basement mini is Ready, office-studio is New, and garage-mini is Offline and has a closed porthole.">
+</picture>
 
-The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
-root at the login page, so whoever can write files as you can then also run programs as root.
+1. Open Porthole. It finds the other Mac by itself.
+2. Click it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
+3. Log in with your password for that Mac.
 
-## SSH and restarts
+## Use
 
-`ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. If the host's settings allow Tailscale SSH, the Tailscale users on your list get
-through to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
+| To | Do this |
+|---|---|
+| type there | Click into the window. Every key goes to the other Mac, Command-Q included. |
+| get your keyboard back | Click outside the window. |
+| change the size of its screen | Resize the window. |
+| copy text, pictures or files | Copy on one Mac and paste on the other, both ways. |
+| move files | Drag them from Finder into the window, onto any folder or app there. Or drag them out of it. |
+| enter a password from your password manager | Copy it here and paste it there. Passwords copied *there* never come back. |
+| open a terminal | `ssh YOU@HOST`, with the name that Tailscale shows |
+| restart it | `ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh` |
+| leave | Close the window. That locks the other Mac at once. |
 
-`scp FILE YOU@HOST:Desktop/` copies a file the same way, and so do `sftp` and `rsync`. They all go through Tailscale without its command
-in front.
+**Restart it only with that command if FileVault is on.** After an ordinary restart, the Mac waits for its disk password at its own
+keyboard, and nobody can reach it. The command skips that once. [More about restarts](docs/user-guide.md#restarting).
 
-**Restart the host from anywhere on your tailnet** like this:
+At the login page, type the password. Pasting works only after you have logged in.
 
-```bash
-ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh
-```
+## Fix a problem
 
-With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it. This one
-skips that once, so it asks for your password. The login page is there again within about a minute.
+| You see | Do this |
+|---|---|
+| **Set up your first Mac**, and no Mac | Check that the other Mac says **Ready**, and that both are on the same tailnet. |
+| **NAME doesn't answer** | Is it switched on? Is your Tailscale login on its list? Is your Tailscale app 1.106 or newer? |
+| a black window, or keys do nothing | Turn on **Porthole Host** in both places of step 5. |
+| **This may not be NAME** | Its code has changed. If you have set it up again, right-click it, choose **Forget Its Code** and compare the new one. If not, do not connect. |
+| that you cannot paste | Log in first. Then look whether macOS is asking for permission, on either Mac. |
 
-To keep you from locking yourself out, **Block ordinary restarts** in the host's settings turns off Restart, Shut Down and Sleep at
-the login page, and Restart and Shut Down in the Apple menu. It exists only while FileVault is on. After a power failure, somebody
-still has to unlock the disk at the Mac.
+The [user guide](docs/user-guide.md#troubleshooting) has the rest.
 
-Automatic updates of macOS can stay on. macOS skips the disk password for them by itself, and logs the user in again. The service
-starts with the Mac. If a part of it fails, SSH goes on working, and the rest is tried again every ten seconds. See
-[ADR 0008](docs/adr/0008-ssh-and-restarts.md).
+## Update or remove
 
-## Locking
+**Update:** install the new app on the other Mac first, open it, and click **Update Service…** under **Settings → This Mac**. Then
+install it on yours.
 
-Whoever connects sees only the lock screen until they have typed the macOS password. Closing the window locks the host at once. A
-lost connection locks it after `lock_after_seconds`, so a short interruption or a resized window changes nothing. See
-[ADR 0002](docs/adr/0002-lock-on-connect.md).
+**Remove:** on the other Mac, turn off **Allow connections to this Mac** and apply it. The
+[user guide](docs/user-guide.md#removing-porthole) says how to delete everything.
 
-While you are connected, windows on the host open without animations, which only look slow from far away. That is a setting of your
-account there (`NSAutomaticWindowAnimationsEnabled`), and it goes back when the session ends. If you have set it yourself,
-Porthole leaves it alone.
+## What it cannot do yet
 
-## Keys and shortcuts
+There is no sound, and only one screen. Videos stutter. Only one person can see a Mac at a time. Windows on the other Mac open without
+animations, but the Dock still shows its own when you minimize one.
 
-While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Command-Space,
-Command-Tab and other shortcuts of macOS itself go there too if you want that: Porthole asks before your first connection, and Porthole →
-Settings changes it later. macOS then wants you to turn on Porthole under Accessibility on your own Mac. Click outside the window
-to get your keyboard back, and close it to quit.
+## Security
 
-The viewer does not see the host's wallpaper, because a moving one costs more than everything else together. `hidden_apps` in
-[config/agent.yaml](config/agent.yaml) decides that.
+Everything is encrypted with methods that are also meant to withstand future quantum computers. What Porthole protects against, and
+what not, is in the [user guide](docs/user-guide.md#security). To report a weakness, see [SECURITY.md](SECURITY.md).
 
-## Checks
+## Build it yourself
 
-```bash
-cargo fmt --check -p proto -p engine -p mux -p clipboard -p host -p tailnet -p mac-sys -p daemon -p agent -p viewer -p ssh
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace
-cargo deny check licenses bans sources
-```
-
-`cargo deny check advisories` reports two, both from tailscale-rs and neither a risk here. The
-[S1 notes](spikes/s1-transport/README.md) explain why.
-
-Fuzzing needs `cargo-fuzz` and a nightly compiler. With a stable one, set `RUSTC_BOOTSTRAP=1` and add `-s none`:
-
-```bash
-cargo fuzz run messages -- -max_total_time=60
-cargo fuzz run update -- -max_total_time=60
-```
-
-One test asks the Tailscale app on this Mac for hosts: `cargo test -p viewer -- --ignored --nocapture`.
-
-`cargo run -p mac-sys --example looks -- FOLDER` writes pictures of the app's window in its different states, for reviewing the
-design.
-
-To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
-settings of the agent, and in a copy of [config/viewer.yaml](config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
-
-## License
-
-[Apache 2.0](LICENSE). tailscale-rs has its own license.
+See [docs/development.md](docs/development.md), and [docs/adr](docs/adr) for the reasons behind the design. The license is
+[Apache 2.0](LICENSE).
