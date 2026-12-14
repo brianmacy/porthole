@@ -14,7 +14,10 @@ use mac_sys::{
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+    sync::{
+        mpsc::{UnboundedReceiver, UnboundedSender},
+        watch,
+    },
     task::JoinSet,
     time::{MissedTickBehavior, interval, timeout},
 };
@@ -44,6 +47,7 @@ const SEND_SHORTCUTS: Id = 1;
 const ASK_MACOS: Id = 2;
 const KEYBOARD: Id = 3;
 const THIS_MAC: Id = 4;
+const SHARE_CLIPBOARD: Id = 5;
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
@@ -87,6 +91,8 @@ struct Desk {
     sessions: HashMap<String, Session>,
     running: JoinSet<(String, Result<()>)>,
     settings: Settings,
+    /// For the sessions: whether they may use the clipboard.
+    shares_clipboard: watch::Sender<bool>,
     settings_window: SettingsWindow,
     settings_open: bool,
     /// `None` until the settings were opened.
@@ -117,8 +123,10 @@ pub async fn run(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut refresh = interval(REFRESH);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let settings = Settings::load(data.join("settings.yaml"))?;
     let mut desk = Desk {
-        settings: Settings::load(data.join("settings.yaml"))?,
+        shares_clipboard: watch::Sender::new(settings.clipboard()),
+        settings,
         settings_window,
         settings_open: false,
         this_mac: None,
@@ -285,6 +293,7 @@ impl Desk {
             (Closed, _) => return self.settings_open = false,
             (Opened(pane), _) => self.pane = pane,
             (Switched(SEND_SHORTCUTS, on), _) => return self.use_shortcuts(on),
+            (Switched(SHARE_CLIPBOARD, on), _) => return self.share_clipboard(on),
             (Pressed(ASK_MACOS), _) => return self.ask_macos(),
             (Switched(id, on), Some(this_mac)) => this_mac.switch(id, on, login),
             (Typed(this_mac::USERS, users), Some(this_mac)) => this_mac.set_users(users),
@@ -421,6 +430,16 @@ impl Desk {
         self.show_settings();
     }
 
+    fn share_clipboard(&mut self, on: bool) {
+        match self.settings.set_clipboard(on) {
+            Ok(()) => {
+                self.shares_clipboard.send_replace(on);
+            }
+            Err(e) => self.tell("The setting could not be saved", &e),
+        }
+        self.show_settings();
+    }
+
     /// Only the user can allow it, in System Settings.
     fn ask_macos(&self) {
         // Puts the app into the list that the page shows.
@@ -460,11 +479,29 @@ impl Desk {
                 }),
             });
         }
+        let shares = self.settings.clipboard();
+        let clipboard = Row {
+            mark: None,
+            title: "Share the clipboard with the remote Mac".to_owned(),
+            note: if shares {
+                "What you copy on one Mac can be pasted on the other: text, pictures and files."
+            } else {
+                "What you copy stays on the Mac where you copied it."
+            }
+            .to_owned(),
+            is_wrong: false,
+            control: Control::Switch {
+                id: SHARE_CLIPBOARD,
+                on: shares,
+                enabled: true,
+            },
+        };
+        let group = |rows| Group {
+            title: String::new(),
+            rows,
+        };
         let mut page = Page {
-            groups: vec![Group {
-                title: String::new(),
-                rows,
-            }],
+            groups: vec![group(rows), group(vec![clipboard])],
             ..Page::default()
         };
         // Only an app that can let others connect has something to choose from.
@@ -475,7 +512,7 @@ impl Desk {
                 symbol: symbol.to_owned(),
             };
             page.panes = vec![
-                pane(KEYBOARD, "Keyboard", "keyboard"),
+                pane(KEYBOARD, "Keyboard & Clipboard", "keyboard"),
                 pane(THIS_MAC, "This Mac", "desktopcomputer"),
             ];
             page.pane = self.pane;
@@ -624,7 +661,8 @@ impl Desk {
         let target = Target { name, address, key };
         let size = self.config.window.into();
         let transport = self.config.transport.clone();
-        match Session::open(target, &self.keys, transport, size) {
+        let shares_clipboard = self.shares_clipboard.subscribe();
+        match Session::open(target, &self.keys, transport, size, shares_clipboard) {
             Ok((session, run)) => {
                 self.sessions.insert(id.clone(), session);
                 self.running.spawn(async move { (id, run.await) });

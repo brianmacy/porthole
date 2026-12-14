@@ -64,7 +64,7 @@ pub async fn run(config: crate::Config) -> Result<()> {
     };
     let running = version();
     let (deadline, deadlines) = watch::channel(None);
-    // A password manager's contents stay on this Mac.
+    // What a password manager has copied stays on this Mac.
     let clipboard = Clipboard::new(Board::general(), false);
     tokio::spawn(guard::lock_when_left(deadlines, seat.clone()));
     while version() == running {
@@ -245,7 +245,7 @@ async fn pictures(
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
-    let (clipboard, mut copied) = clipboard.connect();
+    let (clipboard, mut copied, mut bulk) = clipboard.connect();
     let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
     let (pointer, mut pointers) = watch::channel(None);
     let outgoing = async {
@@ -277,6 +277,7 @@ async fn pictures(
                 },
                 () = clipboard_ready.notified() => FromAgent::ClipboardReady,
                 Some(message) = copied.recv() => FromAgent::Clipboard(message),
+                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
             };
             mux::write(to_daemon, &message).await?;
         }
@@ -287,6 +288,7 @@ async fn pictures(
                 ToAgent::Shown { sequence } => pipeline.shown(sequence),
                 ToAgent::Input(input) => player.play(input)?,
                 ToAgent::Clipboard(message) => clipboard.receive(message).await,
+                ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
                 ToAgent::Start { .. } => bail!("the daemon started twice"),
             }

@@ -3,8 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
+use proto::Bulk;
 use quinn::{
-    TransportConfig,
+    Connection, TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -27,6 +28,7 @@ use rustls::{
     version::TLS13,
 };
 use serde::Deserialize;
+use tokio::sync::mpsc::Receiver;
 
 use crate::{Identity, Keys};
 
@@ -58,12 +60,32 @@ impl Transport {
             .mtu_discovery_config(None)
             .max_idle_timeout(Some(quinn::VarInt::from_u32(self.idle_timeout_ms).into()))
             .keep_alive_interval(Some(Duration::from_secs(1)))
-            // The viewer opens the only stream there is.
+            // The viewer opens the only one.
             .max_concurrent_bidi_streams(1_u8.into())
-            .max_concurrent_uni_streams(0_u8.into())
+            // Each side may open one for [`proto::Bulk`].
+            .max_concurrent_uni_streams(1_u8.into())
             .datagram_receive_buffer_size(None);
         Arc::new(config)
     }
+}
+
+/// Sends large contents of the clipboard on a stream of their own, after everything else that wants to leave. The other side
+/// accepts the stream, the only one in this direction alone.
+pub async fn send_bulk(connection: &Connection, mut bulk: Receiver<Bulk>) -> Result<()> {
+    let mut to = None;
+    while let Some(bulk) = bulk.recv().await {
+        let to = match &mut to {
+            Some(to) => to,
+            None => {
+                let stream = connection.open_uni().await?;
+                stream.set_priority(-1)?;
+                to.insert(stream)
+            }
+        };
+        crate::write(to, &bulk).await?;
+    }
+    // Others decide when the session ends.
+    std::future::pending().await
 }
 
 /// The only key exchange both sides use, half classical and half post-quantum.

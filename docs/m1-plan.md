@@ -6,7 +6,8 @@ mini hears when the window is closed. Locking from an unlocked desktop, after a 
 window changes its size, are not tested on the mini yet. Step 3b is installed on the mini: SSH and restarting over it work, also with the firewall closed and through Tailscale's relay ([ADR 0003](adr/0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks)). Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 The app's settings can also let others connect to the Mac it runs on ([ADR 0011](adr/0011-one-app-for-both-macs.md)); the mini still has
 the installation from before that.
-Of step 4, copying text is built ([ADR 0010](adr/0010-clipboard.md)) and not tried on the mini yet.
+Of step 4, copying text, pictures and files is built ([ADR 0010](adr/0010-clipboard.md)). Pictures and files, which were planned for M3,
+are not tried on the mini yet.
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the

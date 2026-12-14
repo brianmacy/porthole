@@ -9,9 +9,13 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuItem, NSWorkspace,
+    NSApplicationTerminateReply, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSWorkspace,
 };
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string};
+use objc2_foundation::{
+    NSDate, NSDefaultRunLoopMode, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL,
+    ns_string,
+};
 
 /// Handles macOS events until the program ends. Everything else belongs on other threads. Without this macOS neither
 /// creates virtual displays nor notices changes to displays.
@@ -22,6 +26,23 @@ pub fn run_in_background() -> Result<()> {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.run();
     Ok(())
+}
+
+/// Handles the next event, or waits for one for a moment. Only for when macOS waits for us and does not do it itself.
+pub(crate) fn handle_next_event(main: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(main);
+    // SAFETY: an immutable string constant exported by Foundation.
+    let mode = unsafe { NSDefaultRunLoopMode };
+    let soon = NSDate::dateWithTimeIntervalSinceNow(0.02);
+    let event = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+        NSEventMask::Any,
+        Some(&soon),
+        mode,
+        true,
+    );
+    if let Some(event) = event {
+        app.sendEvent(&event);
+    }
 }
 
 /// What the user does with the app as a whole.

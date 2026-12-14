@@ -6,9 +6,13 @@
 use std::fmt;
 
 /// The viewer must use this version, or at least [`OLDEST`].
-pub const VERSION: u16 = 4;
-/// Viewers that the host still understands, so that it can be updated first. They get no [`Cursor`].
+pub const VERSION: u16 = 5;
+/// Viewers that the host still understands, so that it can be updated first.
 pub const OLDEST: u16 = 3;
+/// The first version that has a [`Cursor`].
+pub const WITH_CURSOR: u16 = 4;
+/// The first version that knows more than text on the [`Clipboard`], and [`Bulk`].
+pub const WITH_FILES: u16 = 5;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -206,18 +210,56 @@ impl fmt::Debug for Input {
     }
 }
 
-/// Text on the clipboards of both Macs. Copying only tells the other side that there is text. The text itself travels when
-/// somebody pastes it.
+/// What is on a clipboard. Not its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Contents {
+    /// There is text.
+    pub text: bool,
+    /// There is a picture.
+    pub image: bool,
+    /// How many files and folders, at most [`Contents::MAX_FILES`].
+    pub files: u16,
+}
+
+impl Contents {
+    /// Nothing but text.
+    pub const TEXT: Self = Self {
+        text: true,
+        image: false,
+        files: 0,
+    };
+    /// Folders count as one, whatever is in them.
+    pub const MAX_FILES: u16 = 1000;
+
+    /// Whether there is nothing.
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// What travels as [`Bulk`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Large {
+    /// A picture, as a PNG file.
+    Image,
+    /// Files and folders, packed by the `clipboard` crate.
+    Files,
+}
+
+/// The clipboards of both Macs. Copying only tells the other side what there is. The contents travel when somebody pastes
+/// them: text in a message of its own, everything else as [`Bulk`].
 #[derive(Clone, PartialEq, Eq)]
 pub enum Clipboard {
-    /// There is new text to paste.
+    /// There is something new to paste.
     Offer {
         /// Chosen by the sender.
         number: u64,
         /// Marked as private, usually by a password manager.
         private: bool,
+        /// Not empty.
+        contents: Contents,
     },
-    /// Somebody pastes.
+    /// Somebody pastes text.
     Fetch {
         /// From the offer.
         number: u64,
@@ -229,20 +271,108 @@ pub enum Clipboard {
         /// Empty if it cannot be pasted any more.
         text: String,
     },
+    /// Somebody pastes something large. Ends the transfer before.
+    Get {
+        /// Chosen by whoever pastes, another one every time.
+        transfer: u64,
+        /// From the offer.
+        number: u64,
+        /// What of it.
+        what: Large,
+        /// How many bytes may come for now.
+        credit: u64,
+    },
+    /// More bytes may come, because the ones before have been used.
+    More {
+        /// From [`Clipboard::Get`].
+        transfer: u64,
+        /// How many in all.
+        credit: u64,
+    },
+    /// The rest is not needed any more.
+    Stop {
+        /// From [`Clipboard::Get`].
+        transfer: u64,
+    },
 }
 
 impl Clipboard {
     /// Longest text in bytes.
     pub const MAX_TEXT: usize = 4 << 20;
+
+    /// What a viewer of this `version` understands of it.
+    pub fn for_version(self, version: u16) -> Option<Self> {
+        match self {
+            Self::Offer {
+                number,
+                private,
+                contents,
+            } if version < WITH_FILES => contents.text.then_some(Self::Offer {
+                number,
+                private,
+                contents: Contents::TEXT,
+            }),
+            other => Some(other),
+        }
+    }
 }
 
 /// Shows only the length, so that no log ever contains what somebody copied.
 impl fmt::Debug for Clipboard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Offer { number, private } => write!(f, "Offer({number}, private: {private})"),
+            Self::Offer {
+                number,
+                private,
+                contents,
+            } => write!(f, "Offer({number}, private: {private}, {contents:?})"),
             Self::Fetch { number } => write!(f, "Fetch({number})"),
             Self::Text { number, text } => write!(f, "Text({number}, {} bytes)", text.len()),
+            Self::Get {
+                transfer,
+                number,
+                what,
+                credit,
+            } => write!(f, "Get({transfer}, {number}, {what:?}, {credit})"),
+            Self::More { transfer, credit } => write!(f, "More({transfer}, {credit})"),
+            Self::Stop { transfer } => write!(f, "Stop({transfer})"),
+        }
+    }
+}
+
+/// Large contents of a clipboard. They have a stream of their own, so that keys and pictures never wait behind them, and
+/// come only as fast as whoever pastes asks for them.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Bulk {
+    /// The next bytes.
+    Piece {
+        /// From [`Clipboard::Get`].
+        transfer: u64,
+        /// At most [`Bulk::MAX_PIECE`].
+        bytes: Vec<u8>,
+    },
+    /// Nothing follows.
+    Done {
+        /// From [`Clipboard::Get`].
+        transfer: u64,
+        /// Otherwise something is missing.
+        whole: bool,
+    },
+}
+
+impl Bulk {
+    /// Most bytes in a piece.
+    pub const MAX_PIECE: usize = 64 << 10;
+}
+
+/// Shows only the length, as for the clipboard.
+impl fmt::Debug for Bulk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Piece { transfer, bytes } => {
+                write!(f, "Piece({transfer}, {} bytes)", bytes.len())
+            }
+            Self::Done { transfer, whole } => write!(f, "Done({transfer}, whole: {whole})"),
         }
     }
 }
@@ -314,6 +444,8 @@ pub enum ToAgent {
     Input(Input),
     /// From the viewer.
     Clipboard(Clipboard),
+    /// From the viewer.
+    Bulk(Bulk),
 }
 
 /// From the agent to the daemon.
@@ -334,6 +466,8 @@ pub enum FromAgent {
     ClipboardReady,
     /// For the viewer.
     Clipboard(Clipboard),
+    /// For the viewer.
+    Bulk(Bulk),
     /// The session cannot start or go on.
     Failed {
         /// For people.
@@ -383,6 +517,11 @@ const CLIPBOARD_OFFER: u8 = 16;
 const CLIPBOARD_FETCH: u8 = 17;
 const CLIPBOARD_TEXT: u8 = 18;
 const CURSOR: u8 = 19;
+const CLIPBOARD_GET: u8 = 20;
+const CLIPBOARD_MORE: u8 = 21;
+const CLIPBOARD_STOP: u8 = 22;
+const BULK_PIECE: u8 = 23;
+const BULK_DONE: u8 = 24;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -564,7 +703,11 @@ impl Input {
 impl Clipboard {
     fn limit(kind: u8) -> Option<usize> {
         Some(match kind {
-            CLIPBOARD_OFFER => 9,
+            // Text alone has only 9, as before version 5.
+            CLIPBOARD_OFFER => 13,
+            CLIPBOARD_GET => 25,
+            CLIPBOARD_MORE => 16,
+            CLIPBOARD_STOP => 8,
             CLIPBOARD_FETCH => 8,
             CLIPBOARD_TEXT => 8 + Self::MAX_TEXT,
             _ => return None,
@@ -577,6 +720,40 @@ impl Clipboard {
             CLIPBOARD_OFFER => Self::Offer {
                 number: reader.u64()?,
                 private: reader.bool()?,
+                contents: if reader.0.is_empty() {
+                    Contents::TEXT
+                } else {
+                    let contents = Contents {
+                        text: reader.bool()?,
+                        image: reader.bool()?,
+                        files: reader.u16()?,
+                    };
+                    // There is only one way to say that there is text.
+                    if contents.is_empty()
+                        || contents == Contents::TEXT
+                        || contents.files > Contents::MAX_FILES
+                    {
+                        return Err(Error::Malformed);
+                    }
+                    contents
+                },
+            },
+            CLIPBOARD_GET => Self::Get {
+                transfer: reader.u64()?,
+                number: reader.u64()?,
+                what: match reader.take()? {
+                    [0] => Large::Image,
+                    [1] => Large::Files,
+                    _ => return Err(Error::Malformed),
+                },
+                credit: reader.u64()?,
+            },
+            CLIPBOARD_MORE => Self::More {
+                transfer: reader.u64()?,
+                credit: reader.u64()?,
+            },
+            CLIPBOARD_STOP => Self::Stop {
+                transfer: reader.u64()?,
             },
             CLIPBOARD_FETCH => Self::Fetch {
                 number: reader.u64()?,
@@ -594,14 +771,84 @@ impl Clipboard {
 
     fn write(&self) -> Writer {
         match self {
-            Self::Offer { number, private } => Writer::new(CLIPBOARD_OFFER)
+            Self::Offer {
+                number,
+                private,
+                contents,
+            } => {
+                let writer = Writer::new(CLIPBOARD_OFFER)
+                    .put(&number.to_le_bytes())
+                    .put(&[(*private).into()]);
+                if *contents == Contents::TEXT {
+                    return writer;
+                }
+                writer
+                    .put(&[contents.text.into(), contents.image.into()])
+                    .put(&contents.files.to_le_bytes())
+            }
+            Self::Get {
+                transfer,
+                number,
+                what,
+                credit,
+            } => Writer::new(CLIPBOARD_GET)
+                .put(&transfer.to_le_bytes())
                 .put(&number.to_le_bytes())
-                .put(&[u8::from(*private)]),
+                .put(&[match what {
+                    Large::Image => 0,
+                    Large::Files => 1,
+                }])
+                .put(&credit.to_le_bytes()),
+            Self::More { transfer, credit } => Writer::new(CLIPBOARD_MORE)
+                .put(&transfer.to_le_bytes())
+                .put(&credit.to_le_bytes()),
+            Self::Stop { transfer } => Writer::new(CLIPBOARD_STOP).put(&transfer.to_le_bytes()),
             Self::Fetch { number } => Writer::new(CLIPBOARD_FETCH).put(&number.to_le_bytes()),
             Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
                 .put(&number.to_le_bytes())
                 .put(text.as_bytes()),
         }
+    }
+}
+
+impl Message for Bulk {
+    fn limit(kind: u8) -> Option<usize> {
+        Some(match kind {
+            BULK_PIECE => 8 + Self::MAX_PIECE,
+            BULK_DONE => 9,
+            _ => return None,
+        })
+    }
+
+    fn decode(kind: u8, mut contents: Vec<u8>) -> Result<Self, Error> {
+        let mut reader = Reader(&contents);
+        let transfer = reader.u64()?;
+        match kind {
+            BULK_PIECE => {
+                contents.drain(..8);
+                Ok(Self::Piece {
+                    transfer,
+                    bytes: contents,
+                })
+            }
+            BULK_DONE => {
+                let whole = reader.bool()?;
+                reader.finish(Self::Done { transfer, whole })
+            }
+            _ => Err(Error::UnknownKind(kind)),
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Piece { transfer, bytes } => Writer::new(BULK_PIECE)
+                .put(&transfer.to_le_bytes())
+                .put(bytes),
+            Self::Done { transfer, whole } => Writer::new(BULK_DONE)
+                .put(&transfer.to_le_bytes())
+                .put(&[(*whole).into()]),
+        }
+        .finish()
     }
 }
 
@@ -692,7 +939,9 @@ impl Message for ToAgent {
             START => Some(7),
             LOCK => Some(0),
             SHOWN => Some(8),
-            _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
+            _ => Input::limit(kind)
+                .or_else(|| Clipboard::limit(kind))
+                .or_else(|| Bulk::limit(kind)),
         }
     }
 
@@ -710,6 +959,9 @@ impl Message for ToAgent {
             },
             _ if Clipboard::limit(kind).is_some() => {
                 return Clipboard::decode(kind, contents).map(Self::Clipboard);
+            }
+            _ if Bulk::limit(kind).is_some() => {
+                return Bulk::decode(kind, contents).map(Self::Bulk);
             }
             _ => return Input::decode(kind, &contents).map(Self::Input),
         };
@@ -730,6 +982,7 @@ impl Message for ToAgent {
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
+            Self::Bulk(bulk) => return bulk.encode(),
         }
         .finish()
     }
@@ -744,7 +997,7 @@ impl Message for FromAgent {
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
             CURSOR => Some(8 + Cursor::MAX_BODY),
-            _ => Clipboard::limit(kind),
+            _ => Clipboard::limit(kind).or_else(|| Bulk::limit(kind)),
         }
     }
 
@@ -764,6 +1017,7 @@ impl Message for FromAgent {
                 reason: text(contents)?,
             }),
             CLIPBOARD_READY => Reader(&contents).finish(Self::ClipboardReady),
+            _ if Bulk::limit(kind).is_some() => Bulk::decode(kind, contents).map(Self::Bulk),
             _ => Clipboard::decode(kind, contents).map(Self::Clipboard),
         }
     }
@@ -776,6 +1030,7 @@ impl Message for FromAgent {
             Self::Cursor(cursor) => cursor.encode(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
+            Self::Bulk(bulk) => bulk.encode(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
         }
     }
@@ -853,10 +1108,32 @@ mod tests {
             survives(ToAgent::Input(input));
         }
         let clipboards = [
-            Clipboard::Offer {
-                number: 5,
-                private: true,
+            offer(Contents::TEXT),
+            offer(Contents {
+                image: true,
+                ..Contents::TEXT
+            }),
+            offer(Contents {
+                files: Contents::MAX_FILES,
+                ..Contents::default()
+            }),
+            Clipboard::Get {
+                transfer: 1,
+                number: 2,
+                what: Large::Image,
+                credit: 3,
             },
+            Clipboard::Get {
+                transfer: 1,
+                number: 2,
+                what: Large::Files,
+                credit: u64::MAX,
+            },
+            Clipboard::More {
+                transfer: 1,
+                credit: 2,
+            },
+            Clipboard::Stop { transfer: 1 },
             Clipboard::Fetch { number: u64::MAX },
             Clipboard::Text {
                 number: 5,
@@ -868,6 +1145,21 @@ mod tests {
             survives(ToAgent::Clipboard(clipboard.clone()));
             survives(FromAgent::Clipboard(clipboard.clone()));
             survives(ToViewer::Clipboard(clipboard));
+        }
+        let bulks = [
+            Bulk::Piece {
+                transfer: 1,
+                bytes: vec![7; Bulk::MAX_PIECE],
+            },
+            Bulk::Done {
+                transfer: 1,
+                whole: true,
+            },
+        ];
+        for bulk in bulks {
+            survives(ToAgent::Bulk(bulk.clone()));
+            survives(FromAgent::Bulk(bulk.clone()));
+            survives(bulk);
         }
         let cursor = Cursor {
             width: 56,
@@ -898,6 +1190,46 @@ mod tests {
         survives(FromAgent::Failed {
             reason: "no permission".into(),
         });
+    }
+
+    fn offer(contents: Contents) -> Clipboard {
+        Clipboard::Offer {
+            number: 5,
+            private: true,
+            contents,
+        }
+    }
+
+    #[test]
+    fn older_viewers_hear_only_of_text() {
+        let before = Some(offer(Contents::TEXT));
+        // As version 4 wrote it.
+        let bytes = FromViewer::Clipboard(offer(Contents::TEXT)).encode();
+        assert_eq!(bytes, [16, 9, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 1]);
+        for (contents, expected) in [
+            ((true, true, 0), before.clone()),
+            ((true, false, 0), before),
+            ((false, true, 0), None),
+            ((false, false, 2), None),
+        ] {
+            let (text, image, files) = contents;
+            let offer = offer(Contents { text, image, files });
+            assert_eq!(offer.clone().for_version(4), expected);
+            assert_eq!(offer.clone().for_version(WITH_FILES), Some(offer));
+        }
+    }
+
+    #[test]
+    fn refuses_impossible_offers() {
+        let decode = |more: &[u8]| {
+            let contents = [&[0; 9], more].concat();
+            ToViewer::decode(CLIPBOARD_OFFER, contents).map(|_| ())
+        };
+        assert_eq!(decode(&[]), Ok(()));
+        assert_eq!(decode(&[0, 0, 1, 0]), Ok(()));
+        for bad in [[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0], [0, 0, 0xe9, 3]] {
+            assert_eq!(decode(&bad), Err(Error::Malformed));
+        }
     }
 
     #[test]
