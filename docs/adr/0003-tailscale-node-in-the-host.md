@@ -28,6 +28,7 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `ssh-host-keys` | announces SSH host keys, see [ADR 0008](0008-ssh-and-restarts.md) | |
 | `post-quantum-handshake` | WireGuard's post-quantum handshake as in Tailscale 1.106, see [ADR 0009](0009-post-quantum.md) | #498, #531, #532 |
 | `require-post-quantum` | a build feature that leaves the classical handshake out | |
+| `handshake-flood-protection` | limits floods of WireGuard handshakes, as wireguard-go does | #20, #336 |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
@@ -36,7 +37,9 @@ Versions are upstream's number and the number of our release on top of it, such 
 Tailscale, and the release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The tag has no `v` in front, because
 upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
 raise the version there, tag it, and change the tag here. To try a change before that, build with
-`--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`.
+`--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`. If the fork already has
+the next version, run `cargo update tailscale` with the same `--config` first. Otherwise Cargo builds the tagged version without an
+error.
 
 ### Compared with Tailscale 1.106.5
 
@@ -45,10 +48,38 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 
 | Gap in the fork | What it means for us | Status |
 |---|---|---|
-| Nothing limits floods of WireGuard handshakes, which wireguard-go does with cookies and a limit per address | whoever can reach the node and knows its public key can keep its processor busy, but does not get in | open |
-| Invalid handshakes are logged as errors | the same flood fills the log | open |
-| Peers whose key has expired are kept | Tailscale's servers should already leave them out | open |
+| Nothing limited floods of WireGuard handshakes, which wireguard-go does with cookies and a limit per address | whoever could reach the node and knew its public key could keep its processor busy, but did not get in | fixed in `0.8.0+brianmacy.2` |
+| Invalid handshakes were logged as errors | the same flood filled the log | fixed in `0.8.0+brianmacy.2` |
+| A direct path that stops working is never given up, because of a bug in `path_discoverer.rs` | the connection stays dead instead of going through DERP. The firewall's "Block all incoming connections" may cause exactly that, see below | open, first |
+| A malformed disco message crashes the part that reads it (`disco.rs`) | whoever knows the node's disco key can trigger it | open, first |
+| Disco messages are accepted from anyone, with any number of addresses to contact | the node can be made to send packets to strangers | open, first |
+| Peers whose key has expired are kept, and still count as their user | an expired device passes our list of allowed users. Only macOS's login is left | open, first |
+| Junk that is not WireGuard is logged as an error, with its content | fills the log | open, first |
+| The replay window is 192 packets, in Go 8128 | packets that arrive out of order can be lost | open, first |
+| Requested tags are not sent | our `tags` setting does nothing, the auth key decides | open |
+| Repeated post-quantum handshakes are not also sent through DERP | no connection over paths with small packets | open |
+| No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open; the README should say so |
+
+Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. The ones marked "first" were then
+confirmed in the code, but not tried out.
+
+With "Block all incoming connections", macOS 15 and later can also block the way back to a single peer, as Tailscale describes in
+tailscale/tailscale#23123 and #23124. The official client then reopens its socket again and again. The fork only logs the error and
+keeps using that path, so the first gap has to be closed before the firewall test of S2.
+
+The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
+does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:
+
+| | Before | With the protection |
+|---|---|---|
+| 8,000 per second: processor time | 3.8 s | 3.1 s |
+| 8,000 per second: written to the log | 6.0 MB | 6 KB |
+| About 15,000 per second: processor time | 6.0 s | 3.7 s |
+| About 15,000 per second: opening a connection (median) | 788 ms | 66 ms |
+
+What remains is mostly macOS receiving the packets and sending the cookies, which no program can avoid. A flood that fills the
+network connection still gets through to it.
 
 The other bulletins concern parts that the fork or our host does not have, or are fixed in the fork.
 
