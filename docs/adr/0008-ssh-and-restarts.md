@@ -1,6 +1,6 @@
 # ADR 0008: SSH through our node, and restarts that do not lock anybody out
 
-- **Status:** built on 2026-12-14; not yet tested on the mini beyond the node's SSH port, see below
+- **Status:** in use on the mini since 2026-12-14. SSH is tested there, restarting is not, see below
 
 ## Decision
 
@@ -47,6 +47,9 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 |---|---|
 | On the MacBook, without root: log in with a key through `rd-ssh` and macOS's `sshd` | works; exit code, terminal and 20 MB of data arrive intact |
 | Every byte in both directions, and either side ending first | automatic tests |
-| The node on the mini announces its key and accepts port 22 from the allowed user | yes |
+| On the mini, through the node: `ssh` with a key, and `tailscale ssh` | both log in; exit code and 50 MB in each direction arrive intact |
+| On the mini: `root`, or a client with only classical key exchange | refused |
+| Listening ports of our programs on the mini | none |
+| The settings against restarting on the mini | set by the installer; their effect is not tested |
 | Telling a restart from a logout | automatic test with the codes from Apple's headers |
-| Log in with a password on the mini; the settings; the agent's refusal; a real restart; the firewall closed | open |
+| Log in with a password on the mini; the agent's refusal; a real restart; the firewall closed | open |

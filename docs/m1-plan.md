@@ -3,7 +3,7 @@
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
 starts at boot are installed; a restart has not been tested. Locking on connect works, and the
 mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the
-window changes its size, are not tested on the mini yet. Step 3b is built, but not tested on the mini beyond the node's SSH port. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
+window changes its size, are not tested on the mini yet. Step 3b is installed on the mini: SSH works, restarting and the closed firewall are not tested. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the
