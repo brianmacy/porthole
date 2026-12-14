@@ -7,15 +7,30 @@
 
 ## Decision
 
-1. The host embeds tailscale-rs v0.7.1 from our fork and joins the tailnet as its own device, `tag:remote-desktop`. It
+1. The host embeds tailscale-rs from our fork and joins the tailnet as its own device, `tag:remote-desktop`. It
    does not use the Tailscale app on the Mac.
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
    users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
-4. The [fork](https://github.com/brianmacy/tailscale-rs/tree/porthole) carries six patches on top of upstream's commit
-   `a2a56c4`, with a copy in [patches/tailscale-rs](../../patches/tailscale-rs): peer users (#478), UDP buffer sizes (#489), reconnecting after a
-   network loss (#439), ignoring repeated handshakes (#441), not trusting a certificate authority whose keys leaked
-   (TS-2026-013), and announcing SSH host keys ([ADR 0008](0008-ssh-and-restarts.md)).
+4. We use [our own fork](#our-fork) of tailscale-rs, which follows upstream's `main`.
+
+## Our fork
+
+[Our fork](https://github.com/brianmacy/tailscale-rs)'s `main` is upstream's `main` with these change sets merged, each on its own
+branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are from v0.7.1 with the first four.
+
+| Branch | Change | Upstream |
+|---|---|---|
+| `user-of-a-peer` | tells which user a peer acts as | #478 |
+| `udp-buffer-sizes` | configurable UDP buffers | #489 |
+| `network-loss-recovery` | reconnects after a network loss | #439 |
+| `security-fixes` | ignores repeated handshakes; does not trust a certificate authority whose keys leaked | #441, TS-2026-013 |
+| `ssh-host-keys` | announces SSH host keys, see [ADR 0008](0008-ssh-and-restarts.md) | |
+| `post-quantum-handshake` | WireGuard's post-quantum handshake as in Tailscale 1.106, see [ADR 0009](0009-post-quantum.md) | #498, #531, #532 |
+| `require-post-quantum` | a setting that refuses devices without it | |
+
+Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
+branch goes away.
 
 ## Results
 
@@ -88,7 +103,7 @@ the core protocol.
 A device that signs in again gets a new key. From reading the code, the host may keep using the old key for part of the
 handshake until it restarts. This has not been tested.
 
-Before each release: rebase on upstream, run `cargo deny check`, and read new security bulletins.
+Before each release: merge upstream's `main`, run `cargo deny check`, and read new security bulletins.
 
 ## Not tested or not explained
 

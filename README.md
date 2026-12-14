@@ -19,7 +19,7 @@ goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
-| `tailnet` | the Tailscale node and the allowlist. Uses our [patched tailscale-rs](https://github.com/brianmacy/tailscale-rs/tree/porthole) in `forks/` |
+| `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) in `forks/` |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
 
 The reasons behind the design are in [docs/adr](docs/adr).
@@ -35,10 +35,13 @@ The reasons behind the design are in [docs/adr](docs/adr).
    with your macOS password. Both Macs then remember each other. See
    [ADR 0007](docs/adr/0007-finding-and-pairing.md).
 
-Building needs our fork of tailscale-rs, whose branch `porthole` is upstream's commit `a2a56c4` with our patches:
+Every device that connects needs Tailscale 1.106 or newer, because the host refuses connections without post-quantum encryption. See
+[ADR 0009](docs/adr/0009-post-quantum.md).
+
+Building needs our fork of tailscale-rs. Its `main` is upstream's with our changes, [one branch for each](docs/adr/0003-tailscale-node-in-the-host.md#our-fork):
 
 ```bash
-git clone -b porthole https://github.com/brianmacy/tailscale-rs forks/tailscale-rs
+git clone https://github.com/brianmacy/tailscale-rs forks/tailscale-rs
 ```
 
 This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
@@ -86,7 +89,7 @@ cargo test --workspace
 cargo deny check licenses bans sources
 ```
 
-`cargo deny check advisories` reports three, all from tailscale-rs and none of them a risk here. The
+`cargo deny check advisories` reports two, both from tailscale-rs and neither a risk here. The
 [S1 notes](spikes/s1-transport/README.md) explain why.
 
 Fuzzing needs `cargo-fuzz` and a nightly compiler. With a stable one, set `RUSTC_BOOTSTRAP=1` and add `-s none`:
@@ -106,4 +109,4 @@ settings of the agent, and in a copy of [config/viewer.yaml](config/viewer.yaml)
 
 ## License
 
-[Apache 2.0](LICENSE). The patches in [patches/tailscale-rs](patches/tailscale-rs) are for tailscale-rs, which has its own license.
+[Apache 2.0](LICENSE). tailscale-rs has its own license.

@@ -6,13 +6,7 @@ Tailscale user is calling? Plan and pass criteria: [docs/m0-plan.md](../../docs/
 The host runs our tailscale-rs fork and does not use the Tailscale app. The viewer uses ordinary sockets through the
 Tailscale app, like the real one will. Only users in `allowed_users` get answers; tagged and unknown devices do not.
 
-Set up the fork once with `../../patches/setup.sh`. It is upstream v0.7.1 plus our patches:
-
-1. Look up which user a peer acts as (upstream issue #478).
-2. Configurable UDP buffers (upstream issue #489).
-3. Reconnect to Tailscale's servers after a network loss (upstream issue #439).
-4. Stop trusting a certificate authority whose keys leaked (Tailscale bulletin TS-2026-013).
-5. Ignore repeated handshakes (upstream issue #441).
+Clone [the fork](../../docs/adr/0003-tailscale-node-in-the-host.md#our-fork) first, as in the [README](../../README.md#set-up).
 
 With `forward` set, the host also passes a tailnet port on to a server on its own machine, such as SSH. Only allowed
 users get through, and the server still does its own login. This keeps SSH working when the firewall blocks everything.
@@ -39,7 +33,7 @@ To drop the host's network during `watch`, run `sudo ./drop-network.sh 60` on th
 
 ## Known security advisories
 
-`cargo deny check advisories` reports three, all from tailscale-rs v0.7.1:
+`cargo deny check advisories` reports two, both from tailscale-rs:
 
 - RUSTSEC-2026-0620, curve25519-dalek: only the AVX-512 code is wrong. Apple silicon does not use it.
-- RUSTSEC-2026-0543 (chrono) and RUSTSEC-2024-0436 (paste): unmaintained. Upstream has already replaced chrono.
+- RUSTSEC-2024-0436, paste: unmaintained, without a known hole.

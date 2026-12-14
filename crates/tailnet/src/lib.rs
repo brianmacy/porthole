@@ -4,14 +4,7 @@ mod gate;
 mod listener;
 mod socket;
 
-use std::{
-    fs::{self, Permissions},
-    io::ErrorKind,
-    net::SocketAddr,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{fs, io::ErrorKind, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -57,14 +50,14 @@ pub async fn join(config: Config, ssh_host_keys: Vec<String>) -> Result<Tailnet>
         },
     };
     let mut settings = tailscale::Config::default_with_key_file(&config.state_file).await?;
-    // tailscale-rs creates it readable by everyone.
-    fs::set_permissions(&config.state_file, Permissions::from_mode(0o600))?;
     // Every device on the tailnet sees this, so viewers can find hosts without any setup.
     let version = env!("CARGO_PKG_VERSION");
     settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
     settings.ssh_host_keys = ssh_host_keys;
     settings.requested_hostname = Some(config.hostname.clone());
     settings.requested_tags = config.tags.clone();
+    // Not a setting on purpose: nobody can turn it off. See ADR 0009.
+    settings.require_post_quantum = true;
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 

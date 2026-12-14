@@ -12,5 +12,5 @@ rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 s1-transport = { version = "0.0.0", path = "../s1-transport" }
 serde = { version = "1.0.230", features = ["derive"] }
-tailscale = { version = "0.7.1", path = "../../forks/tailscale-rs" }
+tailscale = { version = "0.8.0", path = "../../forks/tailscale-rs" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

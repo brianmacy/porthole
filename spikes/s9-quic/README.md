@@ -4,7 +4,7 @@ Throwaway code that answers one question: can everything we send run over QUIC w
 keys, through the Tailscale node from S1? Results are in
 [ADR 0004](../../docs/adr/0004-post-quantum-quic.md).
 
-It needs the tailscale-rs fork (`patches/setup.sh`) and the [S1 spike](../s1-transport)'s host configuration.
+It needs the tailscale-rs fork ([ADR 0003](../../docs/adr/0003-tailscale-node-in-the-host.md#our-fork)) and the [S1 spike](../s1-transport)'s host configuration.
 
 ```bash
 cargo build --release -p s9-quic

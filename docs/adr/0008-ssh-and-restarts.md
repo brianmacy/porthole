@@ -8,8 +8,8 @@
    list and passes the bytes to a Unix socket. launchd then starts `rd-ssh` as root, which runs `sshd -i` for that one connection.
    `tailscale ssh` works too, because the node announces sshd's key.
 2. **Both logins are required:** a Tailscale user on the list, then the key or password of a macOS user. `root` cannot log in.
-3. **Only post-quantum key exchange** (ML-KEM-768 or NTRU Prime, each together with X25519). Signatures are still classical: somebody
-   with a quantum computer could fake them one day, but not read what was recorded today.
+3. **Only post-quantum key exchange** (ML-KEM-768 or NTRU Prime, each together with X25519). The host's key is still classical, see
+   [ADR 0009](0009-post-quantum.md).
 4. **The Mac restarts only over SSH**, with `restart.sh`. It checks that the service will be there afterwards, then runs
    `fdesetup authrestart`, which skips the disk password once.
 5. **Every other way to restart is turned off**, first by macOS's own settings for the login page and the Apple menu, then by the
