@@ -68,7 +68,7 @@ cargo deny check licenses bans sources
 `cargo deny check advisories` reports three, all from tailscale-rs and none of them a risk here. The
 [S1 notes](spikes/s1-transport/README.md) explain why.
 
-Fuzzing needs `cargo-fuzz` and a nightly compiler, or `RUSTC_BOOTSTRAP=1`:
+Fuzzing needs `cargo-fuzz` and a nightly compiler. With a stable one, set `RUSTC_BOOTSTRAP=1` and add `-s none`:
 
 ```bash
 cargo fuzz run messages -- -max_total_time=60
