@@ -6,7 +6,7 @@
 use std::fmt;
 
 /// Both sides must use the same version.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -159,6 +159,8 @@ pub enum Clipboard {
     Offer {
         /// Chosen by the sender.
         number: u64,
+        /// Marked as private, usually by a password manager.
+        private: bool,
     },
     /// Somebody pastes.
     Fetch {
@@ -183,7 +185,7 @@ impl Clipboard {
 impl fmt::Debug for Clipboard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Offer { number } => write!(f, "Offer({number})"),
+            Self::Offer { number, private } => write!(f, "Offer({number}, private: {private})"),
             Self::Fetch { number } => write!(f, "Fetch({number})"),
             Self::Text { number, text } => write!(f, "Text({number}, {} bytes)", text.len()),
         }
@@ -502,7 +504,8 @@ impl Input {
 impl Clipboard {
     fn limit(kind: u8) -> Option<usize> {
         Some(match kind {
-            CLIPBOARD_OFFER | CLIPBOARD_FETCH => 8,
+            CLIPBOARD_OFFER => 9,
+            CLIPBOARD_FETCH => 8,
             CLIPBOARD_TEXT => 8 + Self::MAX_TEXT,
             _ => return None,
         })
@@ -513,6 +516,7 @@ impl Clipboard {
         let message = match kind {
             CLIPBOARD_OFFER => Self::Offer {
                 number: reader.u64()?,
+                private: reader.bool()?,
             },
             CLIPBOARD_FETCH => Self::Fetch {
                 number: reader.u64()?,
@@ -530,7 +534,9 @@ impl Clipboard {
 
     fn write(&self) -> Writer {
         match self {
-            Self::Offer { number } => Writer::new(CLIPBOARD_OFFER).put(&number.to_le_bytes()),
+            Self::Offer { number, private } => Writer::new(CLIPBOARD_OFFER)
+                .put(&number.to_le_bytes())
+                .put(&[u8::from(*private)]),
             Self::Fetch { number } => Writer::new(CLIPBOARD_FETCH).put(&number.to_le_bytes()),
             Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
                 .put(&number.to_le_bytes())
@@ -781,7 +787,10 @@ mod tests {
             survives(ToAgent::Input(input));
         }
         let clipboards = [
-            Clipboard::Offer { number: 5 },
+            Clipboard::Offer {
+                number: 5,
+                private: true,
+            },
             Clipboard::Fetch { number: u64::MAX },
             Clipboard::Text {
                 number: 5,

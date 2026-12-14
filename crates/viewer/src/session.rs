@@ -92,7 +92,8 @@ impl Session {
                 let _ = send_input.send(event);
             }
         };
-        let clipboard = Clipboard::new(Board::general());
+        // Including passwords: whoever copies one here and goes to the host's window wants to use it there.
+        let clipboard = Clipboard::new(Board::general(), true);
         let (window, painter) = Window::open(&target.name, size, handler)?;
         let window = Arc::new(window);
         let session = Self {

@@ -419,7 +419,10 @@ mod tests {
         assert_eq!(ready, ToViewer::ClipboardReady);
         let text = "x".repeat(Clipboard::MAX_TEXT);
         for message in [
-            Clipboard::Offer { number: 3 },
+            Clipboard::Offer {
+                number: 3,
+                private: true,
+            },
             Clipboard::Fetch { number: 3 },
             Clipboard::Text { number: 3, text },
         ] {

@@ -28,6 +28,8 @@ const SOON: Duration = Duration::from_millis(250);
 /// This Mac's clipboard. It outlives connections, because a promise does too.
 pub struct Clipboard {
     board: Board,
+    /// Whether the other side may have text that a password manager has marked as private.
+    shares_private: bool,
     /// Held while the clipboard is looked at or changed, but never on the main thread.
     turn: Mutex<()>,
     /// Never held while waiting for the main thread.
@@ -40,8 +42,9 @@ struct State {
     peer: Option<UnboundedSender<Message>>,
     /// Whether the other side may know about our clipboard and change it.
     open: bool,
-    /// The clipboard's number when we last offered something, or were opened.
-    seen: Option<i64>,
+    /// The clipboard's number when we last found something or were opened, and whether we are done with it. Otherwise it
+    /// may still be marked as private.
+    seen: Option<(i64, bool)>,
     /// Its number after our own last change.
     own: Option<i64>,
     /// The only text that the other side may have.
@@ -56,10 +59,11 @@ struct State {
 pub struct Connection(Arc<Clipboard>);
 
 impl Clipboard {
-    /// Starts closed.
-    pub fn new(board: Board) -> Arc<Self> {
+    /// Starts closed. The other side can have text from password managers only if this one `shares_private`.
+    pub fn new(board: Board, shares_private: bool) -> Arc<Self> {
         Arc::new(Self {
             board,
+            shares_private,
             turn: Mutex::default(),
             state: Mutex::default(),
         })
@@ -91,29 +95,35 @@ impl Clipboard {
         let number = self.board.number()?;
         {
             let state = self.state();
-            if [state.seen, state.own].contains(&Some(number)) {
+            if state.own == Some(number) || state.seen == Some((number, true)) {
                 return Ok(());
             }
         }
         // Looks again next time if there is none, because it may still be on its way.
-        if !self.board.has_text()? {
+        let Some(private) = self.board.privacy()? else {
+            return Ok(());
+        };
+        let mut state = self.state();
+        // Offered again if the mark came late, so that the other side marks it too.
+        if state.seen == Some((number, private)) {
             return Ok(());
         }
-        let mut state = self.state();
-        state.seen = Some(number);
-        state.offered = Some(number);
-        if let Some(peer) = &state.peer {
+        state.seen = Some((number, private));
+        state.offered = (self.shares_private || !private).then_some(number);
+        if let (Some(peer), Some(number)) = (&state.peer, state.offered) {
             let number = number.cast_unsigned();
             // Nobody listens only when the connection has just ended.
-            let _ = peer.send(Message::Offer { number });
+            let _ = peer.send(Message::Offer { number, private });
         }
         Ok(())
     }
 
-    fn promise(self: &Arc<Self>, number: u64) -> Result<()> {
+    fn promise(self: &Arc<Self>, number: u64, private: bool) -> Result<()> {
         let _turn = self.turn();
         let clipboard = self.clone();
-        let own = self.board.promise(move || clipboard.fetch(number))?;
+        let own = self
+            .board
+            .promise(private, move || clipboard.fetch(number))?;
         self.state().own = Some(own);
         Ok(())
     }
@@ -158,7 +168,7 @@ impl Clipboard {
             state.busy = true;
             peer
         };
-        let found = self.board.text(number.cast_signed());
+        let found = self.board.text(number.cast_signed(), self.shares_private);
         let mut state = self.state();
         state.busy = false;
         // Reading may have taken long, because macOS asked the user.
@@ -188,7 +198,7 @@ impl Connection {
             let _turn = clipboard.turn();
             let number = clipboard.board.number()?;
             let mut state = clipboard.state();
-            state.seen = (!current).then_some(number);
+            state.seen = (!current).then_some((number, true));
             state.offered = None;
             state.open = true;
             Ok(())
@@ -215,8 +225,8 @@ impl Connection {
     pub async fn receive(&self, message: Message) {
         let clipboard = self.0.clone();
         match message {
-            Message::Offer { number } if clipboard.state().open => {
-                soon(move || clipboard.promise(number)).await;
+            Message::Offer { number, private } if clipboard.state().open => {
+                soon(move || clipboard.promise(number, private)).await;
             }
             Message::Offer { .. } => {}
             Message::Fetch { number } => {

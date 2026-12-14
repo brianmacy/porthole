@@ -9,6 +9,7 @@ use std::{
         unix::net::UnixStream,
     },
     process::{self, Child, Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -18,40 +19,50 @@ use clipboard::{Clipboard, Connection};
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{Clipboard as Message, HEADER, Message as _, ToAgent, header};
 
+/// Options for a side.
+const OPEN: &str = "open";
+const SHARES_PRIVATE: &str = "shares private";
+
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Long enough for something to happen that must not.
 const QUIET: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
     let arguments: Vec<_> = env::args().collect();
-    if let [_, role, name, open] = &arguments[..]
+    if let [_, role, name, options @ ..] = &arguments[..]
         && role == "side"
     {
-        return side(name.clone(), open == "open");
+        let has = |option| options.iter().any(|one| one == option);
+        return side(name.clone(), has(OPEN), has(SHARES_PRIVATE));
     }
     copied_text_can_be_pasted_on_the_other_mac()?;
     nothing_is_exchanged_before_the_user_has_logged_in()?;
     only_the_text_on_offer_can_be_fetched()?;
+    passwords_reach_only_the_host()?;
     println!("test result: ok");
     Ok(())
 }
 
 /// One of the two programs, with its connection as standard input.
-fn side(name: String, open: bool) -> Result<()> {
+fn side(name: String, open: bool, shares_private: bool) -> Result<()> {
     let stream = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
-        let result = runtime.block_on(serve(stream, Board::named(&name), open));
+        let result = runtime.block_on(serve(
+            stream,
+            Clipboard::new(Board::named(&name), shares_private),
+            open,
+        ));
         // The other side is gone, which is how every test ends.
         process::exit(result.is_ok().into());
     });
     app::run_in_background(None)
 }
 
-async fn serve(stream: UnixStream, board: Board, open: bool) -> Result<()> {
+async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Result<()> {
     stream.set_nonblocking(true)?;
     let (mut from, mut to) = tokio::net::UnixStream::from_std(stream)?.into_split();
-    let (connection, mut messages) = Clipboard::new(board).connect();
+    let (connection, mut messages) = clipboard.connect();
     if open {
         connection.open(false).await;
     }
@@ -89,12 +100,12 @@ struct Side {
 }
 
 impl Side {
-    fn start(name: &str, open: bool, connection: UnixStream) -> Result<Self> {
+    fn start(name: &str, options: &[&str], connection: UnixStream) -> Result<Self> {
         let name = format!("porthole-test-{}-{name}", process::id());
         let board = Board::named(&name);
-        let state = if open { "open" } else { "closed" };
         let mut child = Command::new(env::current_exe()?)
-            .args(["side", &name, state])
+            .args(["side", &name])
+            .args(options)
             .stdin(OwnedFd::from(connection))
             .stdout(Stdio::piped())
             .spawn()?;
@@ -105,7 +116,7 @@ impl Side {
     }
 
     fn paste(&self) -> Result<Option<String>> {
-        self.board.text(self.board.number()?)
+        self.board.text(self.board.number()?, true)
     }
 
     /// Waits until something new was copied here.
@@ -116,7 +127,7 @@ impl Side {
             thread::sleep(Duration::from_millis(5));
         }
         // Emptying it counts too, so the promise may be a moment away.
-        while !self.board.has_text()? {
+        while self.board.privacy()?.is_none() {
             ensure!(started.elapsed() < PATIENCE, "no text was copied");
         }
         Ok(())
@@ -132,7 +143,7 @@ impl Drop for Side {
 
 fn copied_text_can_be_pasted_on_the_other_mac() -> Result<()> {
     let (a, b) = UnixStream::pair()?;
-    let (a, b) = (Side::start("a", true, a)?, Side::start("b", true, b)?);
+    let (a, b) = (Side::start("a", &[OPEN], a)?, Side::start("b", &[OPEN], b)?);
     let long = "ü".repeat(Message::MAX_TEXT / 2);
     for text in ["one", "line\nline\t🎉", &long] {
         for (from, to) in [(&a, &b), (&b, &a)] {
@@ -149,10 +160,6 @@ fn copied_text_can_be_pasted_on_the_other_mac() -> Result<()> {
         }
     }
     let before = b.board.number()?;
-    a.board.copy("a password", true)?;
-    thread::sleep(QUIET);
-    ensure!(b.board.number()? == before, "private text was offered");
-    // What was promised before is gone too.
     a.board.copy(&format!("{long}ü"), false)?;
     b.changed(before)?;
     ensure!(b.paste()?.is_none(), "too much text arrived");
@@ -180,10 +187,16 @@ fn nothing(number: u64) -> ToAgent {
 
 fn nothing_is_exchanged_before_the_user_has_logged_in() -> Result<()> {
     let (mut peer, side) = UnixStream::pair()?;
-    let side = Side::start("closed", false, side)?;
+    let side = Side::start("closed", &[], side)?;
     side.board.copy("secret", false)?;
     let before = side.board.number()?;
-    send(&mut peer, Message::Offer { number: 1 })?;
+    send(
+        &mut peer,
+        Message::Offer {
+            number: 1,
+            private: false,
+        },
+    )?;
     let number = before.cast_unsigned();
     send(&mut peer, Message::Fetch { number })?;
     // Also shows that there was no offer.
@@ -194,9 +207,9 @@ fn nothing_is_exchanged_before_the_user_has_logged_in() -> Result<()> {
 
 fn only_the_text_on_offer_can_be_fetched() -> Result<()> {
     let (mut peer, side) = UnixStream::pair()?;
-    let side = Side::start("offer", true, side)?;
+    let side = Side::start("offer", &[OPEN], side)?;
     side.board.copy("for everyone", false)?;
-    let ToAgent::Clipboard(Message::Offer { number }) = receive(&mut peer)? else {
+    let ToAgent::Clipboard(Message::Offer { number, .. }) = receive(&mut peer)? else {
         anyhow::bail!("no offer");
     };
     send(&mut peer, Message::Fetch { number: number - 1 })?;
@@ -208,5 +221,24 @@ fn only_the_text_on_offer_can_be_fetched() -> Result<()> {
     thread::sleep(QUIET);
     send(&mut peer, Message::Fetch { number })?;
     ensure!(receive(&mut peer)? == nothing(number), "old text got out");
+    Ok(())
+}
+
+fn passwords_reach_only_the_host() -> Result<()> {
+    let (viewer, host) = UnixStream::pair()?;
+    let viewer = Side::start("viewer", &[OPEN, SHARES_PRIVATE], viewer)?;
+    let host = Side::start("host", &[OPEN], host)?;
+    let before = host.board.number()?;
+    viewer.board.copy("a password", true)?;
+    host.changed(before)?;
+    // The mark may come a moment after the text.
+    thread::sleep(QUIET);
+    ensure!(host.board.privacy()? == Some(true), "the mark got lost");
+    ensure!(host.paste()?.as_deref() == Some("a password"));
+
+    host.board.copy("another password", true)?;
+    // It may be offered before its mark is there, but it never arrives.
+    thread::sleep(QUIET);
+    ensure!(viewer.paste()?.as_deref() != Some("another password"));
     Ok(())
 }

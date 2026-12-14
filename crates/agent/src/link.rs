@@ -60,7 +60,8 @@ pub async fn run(config: crate::Config) -> Result<()> {
     };
     let running = version();
     let (deadline, deadlines) = watch::channel(None);
-    let clipboard = Clipboard::new(Board::general());
+    // A password manager's contents stay on this Mac.
+    let clipboard = Clipboard::new(Board::general(), false);
     tokio::spawn(guard::lock_when_left(deadlines, seat.clone()));
     while version() == running {
         if !seat.is_ours()? {

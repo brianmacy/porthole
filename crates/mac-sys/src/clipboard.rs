@@ -28,13 +28,13 @@ fn text_kind() -> &'static NSPasteboardType {
     unsafe { NSPasteboardTypeString }
 }
 
-/// Whether there is text, which no program has marked as private.
-fn has_text(board: &NSPasteboard) -> bool {
+/// Whether the text is marked as private. `None` if there is no text.
+fn privacy(board: &NSPasteboard) -> Option<bool> {
     let kinds = board.types().unwrap_or_default();
     let private = private_kinds()
         .iter()
         .any(|kind| kinds.containsObject(kind));
-    kinds.containsObject(text_kind()) && !private
+    kinds.containsObject(text_kind()).then_some(private)
 }
 
 type Source = Box<dyn Fn() -> Option<String> + Send>;
@@ -114,16 +114,18 @@ impl Clipboard {
         self.with(|_, board| Ok(board.changeCount() as i64))
     }
 
-    /// Whether there is text, which no program has marked as private. Does not read it. Programs empty the clipboard first
-    /// and may need a moment until the text is there.
-    pub fn has_text(&self) -> Result<bool> {
-        self.with(|_, board| Ok(has_text(board)))
+    /// Whether a program has marked the text as private. `None` if there is no text. Does not read it. Programs empty the
+    /// clipboard first, and may need a moment until the text is there, and another one until its mark is.
+    pub fn privacy(&self) -> Result<Option<bool>> {
+        self.with(|_, board| Ok(privacy(board)))
     }
 
-    /// The text, unless it is private or something else was copied since `number`. macOS may first ask the user whether we may read it.
-    pub fn text(&self, number: i64) -> Result<Option<String>> {
+    /// The text, unless something else was copied since `number`. Private text only if `private`. macOS may first ask the
+    /// user whether we may read it.
+    pub fn text(&self, number: i64, private: bool) -> Result<Option<String>> {
         self.with(|_, board| {
-            let current = || board.changeCount() as i64 == number && has_text(board);
+            let allowed = || privacy(board).is_some_and(|marked| private || !marked);
+            let current = || board.changeCount() as i64 == number && allowed();
             let text = current()
                 .then(|| board.stringForType(text_kind()))
                 .flatten();
@@ -132,16 +134,25 @@ impl Clipboard {
         })
     }
 
-    /// Puts text there that `source` finds only when somebody pastes it. It runs on the main thread. Returns the new number.
-    pub fn promise(&self, source: impl Fn() -> Option<String> + Send + 'static) -> Result<i64> {
+    /// Puts text there that `source` finds only when somebody pastes it. It runs on the main thread. Marks the text as
+    /// `private` if it is. Returns the new number.
+    pub fn promise(
+        &self,
+        private: bool,
+        source: impl Fn() -> Option<String> + Send + 'static,
+    ) -> Result<i64> {
         self.with(move |main, board| {
             let provider = Provider::alloc(main).set_ivars(Box::new(source));
             // SAFETY: plain NSObject init on a freshly allocated object.
             let provider: Retained<Provider> = unsafe { msg_send![super(provider), init] };
             let item = NSPasteboardItem::init(NSPasteboardItem::alloc());
             let kinds = NSArray::from_slice(&[text_kind()]);
-            let promised =
+            let mut promised =
                 item.setDataProvider_forTypes(ProtocolObject::from_ref(&*provider), &kinds);
+            if private {
+                let [concealed, _] = private_kinds();
+                promised &= item.setString_forType(ns_string!(""), concealed);
+            }
             ensure!(promised, "macOS takes no promises for text");
             // Not for the user's other devices, which would get it from Apple.
             board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
