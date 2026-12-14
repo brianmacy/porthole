@@ -7,7 +7,7 @@ use std::{
         Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -19,7 +19,7 @@ use mac_sys::{
 };
 use mux::{HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
-use quinn::{Connection, Endpoint, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::spawn_blocking,
@@ -32,6 +32,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
 /// The window counts as resized when its size has not changed for this long.
 const RESIZED: Duration = Duration::from_millis(300);
+/// Connections that end sooner than this did not work, even if there was a picture.
+const STABLE: Duration = Duration::from_secs(10);
+/// So many of those in a row are no accident. Trying again forever would only disturb the host and whoever else uses it.
+const MAX_FAILURES: u32 = 5;
 /// For telling the host that we leave.
 const FAREWELL: Duration = Duration::from_millis(500);
 /// Updates between the network and the painter. The host waits for the painter long before this many.
@@ -192,15 +196,18 @@ async fn run(
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let painter = Arc::new(Mutex::new(painter));
+    let mut failures = Failures::default();
     window.set_message(Some((&format!("Connecting to {}…", target.name.get()), "")));
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
         window.set_title(&format!("{}: connecting", target.name.get()));
         let connected = OnceLock::new();
+        let since = OnceLock::new();
         let session = async {
             let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
             let connection = connected.get_or_init(|| connection);
+            since.get_or_init(Instant::now);
             let result = show(
                 connection,
                 size,
@@ -220,20 +227,106 @@ async fn run(
             Ok(End::Closed) => break,
             Err(e) => {
                 warn!("{e:#}");
-                let name = target.name.get();
-                window.set_title(&format!("{name}: not connected"));
-                let title = format!("{name} isn’t connected. Trying again…");
-                window.set_message(Some((&title, &format!("{e:#}."))));
                 if *events.borrow() == Change::Closed {
                     break;
                 }
-                sleep(RETRY).await;
+                let name = target.name.get();
+                window.set_title(&format!("{name}: not connected"));
+                let lasted = since.get().map(Instant::elapsed);
+                let next = failures.next(lasted, is_replaced(connected.get()));
+                let (title, text) = match next {
+                    Next::Retry => (
+                        format!("{name} isn’t connected. Trying again…"),
+                        format!("{e:#}."),
+                    ),
+                    Next::Replaced => (
+                        format!("{name} is in use in another window"),
+                        "Another Porthole has connected, maybe on another Mac. Click here to take over."
+                            .to_owned(),
+                    ),
+                    Next::GiveUp => (
+                        format!("The connection to {name} keeps breaking"),
+                        format!("Click here to try again.\n\n{e:#}."),
+                    ),
+                };
+                window.set_message(Some((&title, &text)));
+                if next == Next::Retry {
+                    sleep(RETRY).await;
+                } else if clicked(&mut events, &mut input).await {
+                    window.set_message(Some((&format!("Connecting to {name}…"), "")));
+                } else {
+                    break;
+                }
             }
         }
     }
     // The host notices by itself if this does not arrive.
     let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
     Ok(())
+}
+
+/// Whether another viewer has taken our place.
+fn is_replaced(connection: Option<&Connection>) -> bool {
+    matches!(connection.and_then(Connection::close_reason), Some(ConnectionError::ApplicationClosed(reason))
+        if reason.error_code == mux::REPLACED.into())
+}
+
+/// What to do after a connection has ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    Retry,
+    /// Only if the user wants it. Otherwise two viewers would replace each other forever.
+    Replaced,
+    /// Only if the user wants it, too.
+    GiveUp,
+}
+
+/// Connections in a row that ended soon.
+#[derive(Default)]
+struct Failures(u32);
+
+impl Failures {
+    /// `lasted` is how long the host was connected. `None` if it did not answer, which it may do for as long as it wants,
+    /// for example because it restarts.
+    fn next(&mut self, lasted: Option<Duration>, replaced: bool) -> Next {
+        if replaced {
+            self.0 = 0;
+            return Next::Replaced;
+        }
+        match lasted {
+            Some(lasted) if lasted < STABLE => self.0 += 1,
+            Some(_) => self.0 = 0,
+            None => {}
+        }
+        if self.0 < MAX_FAILURES {
+            return Next::Retry;
+        }
+        self.0 = 0;
+        Next::GiveUp
+    }
+}
+
+/// Waits until the user clicks into the window. Returns false if they close it.
+async fn clicked(
+    events: &mut watch::Receiver<Change>,
+    input: &mut mpsc::UnboundedReceiver<Event>,
+) -> bool {
+    // What they did before they could read the message.
+    while input.try_recv().is_ok() {}
+    loop {
+        tokio::select! {
+            event = input.recv() => match event {
+                Some(Event::Button { down: true, .. }) => return true,
+                Some(_) => {}
+                None => return false,
+            },
+            changed = events.changed() => {
+                if changed.is_err() || *events.borrow_and_update() == Change::Closed {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 /// Shows the host until the `session` fails or the user does something. Tells the host if the user has left, so that it
@@ -502,9 +595,59 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use mux::Side;
-    use quinn::ConnectionError;
 
     use super::*;
+
+    #[test]
+    fn it_gives_up_only_when_trying_again_makes_no_sense() {
+        let (soon, late) = (Some(Duration::from_secs(1)), Some(STABLE));
+        let mut failures = Failures::default();
+        assert_eq!(failures.next(soon, true), Next::Replaced);
+        // A host that is off or restarts comes back some time.
+        for _ in 0..1000 {
+            assert_eq!(failures.next(None, false), Next::Retry);
+        }
+        for _ in 1..MAX_FAILURES {
+            assert_eq!(failures.next(soon, false), Next::Retry);
+        }
+        // That one worked.
+        assert_eq!(failures.next(late, false), Next::Retry);
+        for _ in 1..MAX_FAILURES {
+            assert_eq!(failures.next(soon, false), Next::Retry);
+            assert_eq!(failures.next(None, false), Next::Retry);
+        }
+        assert_eq!(failures.next(soon, false), Next::GiveUp);
+        // The user wants to try again.
+        assert_eq!(failures.next(soon, false), Next::Retry);
+    }
+
+    #[tokio::test]
+    async fn only_a_click_goes_on() {
+        let (changes, mut events) = watch::channel(Change::Resized);
+        let (send, mut input) = mpsc::unbounded_channel();
+        let click = || Event::Button {
+            button: 0,
+            down: true,
+            clicks: 1,
+        };
+        // Too early, so it was meant for the host.
+        send.send(click()).unwrap();
+        let mut wait = Box::pin(clicked(&mut events, &mut input));
+        let act = async {
+            sleep(Duration::from_millis(50)).await;
+            send.send(Event::Pointer(0.5, 0.5)).unwrap();
+            change(&changes, Change::Resized);
+            sleep(Duration::from_millis(50)).await;
+        };
+        tokio::select! {
+            _ = &mut wait => panic!("nobody has clicked"),
+            () = act => {}
+        }
+        send.send(click()).unwrap();
+        assert!(wait.await);
+        change(&changes, Change::Closed);
+        assert!(!clicked(&mut events, &mut input).await);
+    }
 
     /// What a host on this Mac hears when the user does `end` during a session.
     async fn farewell(end: End) -> ConnectionError {

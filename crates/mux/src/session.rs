@@ -34,6 +34,8 @@ use crate::{Identity, Keys};
 pub const HOST_NAME: &str = "remote-desktop-host";
 /// The viewer closes the connection with this code when its user has left for good.
 pub const LEFT: u8 = 2;
+/// The host closes the connection with this code when another viewer takes its place.
+pub const REPLACED: u8 = 1;
 const PROTOCOL: &[u8] = b"rdd/1";
 
 /// QUIC settings that depend on the network.

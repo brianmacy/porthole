@@ -73,7 +73,7 @@ impl Host {
     fn take_over(&self, viewer: &Connection) {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(before) = current.replace(viewer.clone()) {
-            before.close(1_u8.into(), b"another viewer connected");
+            before.close(mux::REPLACED.into(), b"another viewer connected");
         }
     }
 }
@@ -363,10 +363,15 @@ mod tests {
         let _agent = tokio::spawn(serve_pictures(daemon.agent().await, 1));
         let (first, _send, mut receive) = daemon.viewer(VERSION).await;
         mux::read::<ToViewer>(&mut receive).await.unwrap();
+        // The whole picture, because quinn 0.11.19 holds even the reason for closing back while too much is on its way, and
+        // the viewer then only learns that the connection is gone.
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
         // The agent has not noticed yet and connects later.
         let (_second, _send, mut receive) = daemon.viewer(VERSION).await;
-        let reason = first.closed().await.to_string();
-        assert!(reason.contains("another viewer"), "{reason}");
+        let reason = first.closed().await;
+        let is_replaced = matches!(&reason, ConnectionError::ApplicationClosed(why)
+            if why.error_code == mux::REPLACED.into());
+        assert!(is_replaced, "{reason}");
         let _agent = tokio::spawn(serve_pictures(daemon.agent().await, 1));
         let welcome = mux::read::<ToViewer>(&mut receive).await.unwrap();
         assert_eq!(welcome, ToViewer::Welcome { size: size() });
