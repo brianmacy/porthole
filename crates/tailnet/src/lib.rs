@@ -10,22 +10,15 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use tailscale::{AuthState, Device};
-use tokio::time::{sleep, timeout};
 use tracing::info;
 
 use crate::gate::Gate;
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
-
-/// How often to ask the node whether it still works.
-const CHECK: Duration = Duration::from_secs(30);
-/// It answers from memory.
-const PATIENCE: Duration = Duration::from_secs(20);
 
 /// How to join the tailnet.
 #[derive(Debug, Clone, Deserialize)]
@@ -104,24 +97,6 @@ pub async fn join(
 }
 
 impl Tailnet {
-    /// Returns only if a part of the node does not answer any more. The others may go on without it, but then nobody can
-    /// connect.
-    pub async fn watch(&self) -> Result<()> {
-        loop {
-            sleep(CHECK).await;
-            let check = async {
-                let address = self.address().await?;
-                self.device.peer_by_tailnet_ip(address.into()).await?;
-                anyhow::Ok(())
-            };
-            let answer = timeout(PATIENCE, check).await;
-            answer
-                .context("it does not answer")
-                .flatten()
-                .context("the Tailscale node")?;
-        }
-    }
-
     /// Where the others reach this node.
     pub async fn address(&self) -> Result<Ipv4Addr> {
         Ok(self.device.ipv4_addr().await?)

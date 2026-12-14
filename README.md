@@ -52,7 +52,7 @@ Every device that connects needs Tailscale 1.106 or newer, because the host refu
 The host does not check Tailnet Lock. If your tailnet uses it, the host also accepts devices that nobody has signed.
 
 The build fetches a fixed version of [our fork of tailscale-rs](docs/adr/0003-tailscale-node-in-the-host.md#our-fork), such as
-`0.8.0+brianmacy.4`.
+`0.8.0+brianmacy.5`.
 
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
 root at the login page, so whoever can write files as you can then also run programs as root.

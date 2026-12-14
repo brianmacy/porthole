@@ -16,8 +16,8 @@
    FileVault is on. Without it nothing waits for a password.
 6. **Automatic updates of macOS stay on** (the owner, 2026-12-14). The service has to cope with them.
 7. **SSH is the last thing to fail.** It needs only `choices.yaml`, `daemon.yaml` and the node's own key. If anything that the screen
-   needs fails, the service reports it and tries again every 10 s. If the node itself stops answering, the service ends, and launchd
-   starts it again.
+   needs fails, the service reports it and tries again every 10 s. If the node itself crashes, the service ends, and launchd starts it
+   again.
 
 ## Why not our own SSH server
 
@@ -59,9 +59,14 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 | On the mini: an automatic update to macOS 27.2.1, with FileVault on and somebody logged in | macOS skipped the disk password and logged the user in again. Our service did not start, because the folder for its sockets was gone, see [ADR 0011](0011-one-app-for-both-macs.md). Fixed |
 | On the mini: the host's key unreadable, the list of devices broken, something in place of the agent's socket, sshd's public key missing, the folder `run` missing | SSH through the node works each time. The screen comes back by itself within about 10 s of the repair, or is not affected |
 | On the mini, without a screen and with FileVault on: `restart.sh` over SSH through the node | nobody had to touch the Mac. The node was back 16 s after macOS had started, with SSH and the agent at the login page |
-| Log in with a password on the mini; the firewall closed | open |
+| On the mini, with "Block all incoming connections" on: SSH through the node, and an open session | both work, the session directly and not through DERP. macOS's own SSH port is closed |
+| Log in with a password on the mini; a new session with the firewall closed | open |
 
 ## Not chosen
 
 **The agent refuses when macOS asks it to quit for a restart.** We had this until 2026-12-14. The log of the update shows that it never
 did anything: macOS asks apps without a Dock icon only after the "point of no return".
+
+**Asking the node every 30 s whether it still works**, and ending the service if it doesn't answer. We had this for 25 minutes. The
+node does not answer while it looks for Tailscale's server, although it goes on serving whoever is connected. So a short loss of
+internet access ended a session that still worked.

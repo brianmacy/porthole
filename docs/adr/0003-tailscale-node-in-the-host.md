@@ -70,6 +70,7 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | A key that moved to another device caused a crash, and messages from Tailscale's server could take 4 GB of memory | only Tailscale's server could cause it | fixed in `0.8.0+brianmacy.3` |
 | Repeated post-quantum handshakes were not also sent through DERP | no connection over paths with small packets | fixed in `0.8.0+brianmacy.3` |
 | A busy or stopped part of the node made its registry crash ([kameo#307](https://github.com/tqwewe/kameo/issues/307)) | the node was dead while `rdd` went on: no connections until a restart. Happened once, on 2026-12-14 | fixed in `0.8.0+brianmacy.4`. `rdd` also ends with any crash now, and launchd starts it again |
+| Shutting down while the node reconnected caused a crash | only a crash report in the log, because the program was ending anyway | fixed in `0.8.0+brianmacy.5` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 

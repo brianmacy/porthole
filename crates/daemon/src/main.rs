@@ -119,11 +119,10 @@ async fn run(config: Config) -> Result<()> {
         let connections = tailnet.connections(config.ssh.port).await?;
         ssh::serve(&config.ssh, connections).await
     };
-    // All of them go on forever. Whatever ends one of them ends the program, and launchd starts it again.
+    // Both go on forever. Whatever ends one of them ends the program, and launchd starts it again.
     tokio::select! {
         result = screen => result,
         result = ssh => result,
-        result = tailnet.watch() => result,
     }
 }
 
