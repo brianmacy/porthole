@@ -45,6 +45,9 @@ fn main() -> Result<()> {
             "allow this program under Accessibility in System Settings, or typing and clicking do nothing"
         );
     }
+    if let Err(e) = mac_sys::animations::restore() {
+        warn!("{e:#}");
+    }
     let no_restart = config.no_restart.clone();
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {

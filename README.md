@@ -72,6 +72,10 @@ Whoever connects sees only the lock screen until they have typed the macOS passw
 lost connection locks it after `lock_after_seconds`, so a short interruption or a resized window changes nothing. See
 [ADR 0002](docs/adr/0002-lock-on-connect.md).
 
+While you are connected, windows on the host open without animations, which only look slow from far away. That is a setting of your
+account there (`NSAutomaticWindowAnimationsEnabled`), and it goes back when the session ends. If you have set it yourself,
+Porthole leaves it alone.
+
 ## Keys and shortcuts
 
 While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Command-Space,

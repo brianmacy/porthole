@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clipboard::{Clipboard, Connection};
 use mac_sys::{
+    animations,
     capture::{Capture, Captured, Event},
     clipboard::Clipboard as Board,
     power::Awake,
@@ -26,7 +27,7 @@ use tokio::{
     task::spawn_blocking,
     time::sleep,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{
     guard::{self, Deadline},
@@ -292,9 +293,10 @@ async fn pictures(
 }
 
 /// Lets the viewer use the clipboard, but only while its user sees the desktop: not at the login page, and not while the
-/// screen is locked.
+/// screen is locked. From the first time on, until the session ends, windows also appear without animations.
 async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> Result<End> {
     let mut shared = false;
+    let mut animations = None;
     loop {
         sleep(clipboard::POLL).await;
         let may = visible.get() && session::state()? == State::Unlocked;
@@ -302,6 +304,9 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
             (false, true) => {
                 clipboard.open(false).await;
                 ready.notify_one();
+                if animations.is_none() {
+                    animations = animations::Off::new().inspect_err(|e| warn!("{e:#}")).ok();
+                }
             }
             (true, true) => clipboard.look().await,
             (true, false) => clipboard.close(),
