@@ -9,7 +9,7 @@ mod guest;
 mod ssh;
 mod viewer;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{panic, path::PathBuf, process, sync::Arc};
 
 use anyhow::{Context, Result, bail};
 use mux::{Keys, Side, Transport};
@@ -56,8 +56,19 @@ async fn main() -> Result<()> {
     }
 }
 
+/// The Tailscale node runs in tasks of its own. If one of them fails, the others go on without it, and nobody can connect
+/// any more. Ending the program is better, because launchd starts it again.
+fn end_with_any_panic() {
+    let report = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        report(info);
+        process::exit(1);
+    }));
+}
+
 async fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
+    end_with_any_panic();
     let keys = Keys::open(&config.keys, Side::Host)?;
     info!(code = keys.identity().code(), "this Mac");
     let devices = Devices::load(config.devices)?;
@@ -93,5 +104,21 @@ mod tests {
     fn the_example_config_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/daemon.yaml");
         mux::load::<Config>(&path).unwrap();
+    }
+    #[test]
+    fn a_crash_in_any_task_ends_the_program() {
+        // Runs the next test in a process of its own.
+        let status = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "tests::crashes_in_a_task"])
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1));
+    }
+
+    #[tokio::test]
+    #[ignore = "ends the whole program, and is started by the test above"]
+    async fn crashes_in_a_task() {
+        end_with_any_panic();
+        let _ = tokio::spawn(async { panic!("on purpose") }).await;
     }
 }
