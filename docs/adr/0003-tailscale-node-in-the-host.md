@@ -27,7 +27,7 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `security-fixes` | ignores repeated handshakes; does not trust a certificate authority whose keys leaked | #441, TS-2026-013 |
 | `ssh-host-keys` | announces SSH host keys, see [ADR 0008](0008-ssh-and-restarts.md) | |
 | `post-quantum-handshake` | WireGuard's post-quantum handshake as in Tailscale 1.106, see [ADR 0009](0009-post-quantum.md) | #498, #531, #532 |
-| `require-post-quantum` | a setting that refuses devices without it | |
+| `require-post-quantum` | a build feature that leaves the classical handshake out | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.

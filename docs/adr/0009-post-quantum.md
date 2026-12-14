@@ -7,8 +7,8 @@
 
 1. The host's Tailscale node uses the same post-quantum handshake as the official client (X25519 with ML-KEM-768). We ported it and
    invented nothing: the cryptography is Tailscale's own unfinished Rust code, the rest follows their Go client.
-2. The node neither sends nor accepts the classical handshake, so a device with Tailscale older than 1.106 cannot reach the host at
-   all. This is built in and not a setting, so neither a changed file nor Tailscale's servers can turn it off.
+2. The classical handshake is not in the program: our fork's build feature `post-quantum-only` leaves its code out. A device with
+   Tailscale older than 1.106 cannot reach the host at all, and neither a setting nor Tailscale's servers can change that.
 3. Our own QUIC encryption inside the tunnel stays ([ADR 0004](0004-post-quantum-quic.md)). It does not rely on Tailscale.
 
 ## What is post-quantum
@@ -36,6 +36,7 @@ Inside the TLS to its control server, Tailscale runs a second, classical encrypt
 | The official client starts the handshake with our node | works, counted by its own `debug metrics` |
 | Our node starts it | works, counted the same way |
 | A device without it, or with it switched off on one side | refused, automatic test |
+| The finished `rdd` | has only the name of the post-quantum handshake in it, not the classical one's; `package/build.sh` fails otherwise |
 | Repeated attempts are marked as in the Go client | automatic test |
 | TLS to `controlplane.tailscale.com` and `derp1.tailscale.com` | both agreed on X25519MLKEM768 |
 

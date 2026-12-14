@@ -56,8 +56,6 @@ pub async fn join(config: Config, ssh_host_keys: Vec<String>) -> Result<Tailnet>
     settings.ssh_host_keys = ssh_host_keys;
     settings.requested_hostname = Some(config.hostname.clone());
     settings.requested_tags = config.tags.clone();
-    // Not a setting on purpose: nobody can turn it off. See ADR 0009.
-    settings.require_post_quantum = true;
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 
