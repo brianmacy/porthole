@@ -36,7 +36,7 @@ agent has the marker that lets it type at the login page.
 The same app is for both sides. Copy it to each Mac.
 
 The build fetches a fixed version of [our fork of tailscale-rs](adr/0003-tailscale-node-in-the-host.md#our-fork), such as
-`0.8.0+brianmacy.7`.
+`0.8.0+brianmacy.8`.
 
 ### The version
 
@@ -49,7 +49,7 @@ To release a new version, change it in `Cargo.toml` (and `Cargo.lock`), and nowh
 
 Over SSH, or for testing: adapt [config/choices.yaml](../config/choices.yaml), go to `Porthole.app/Contents/Resources/host`, and
 run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh` turns the service off, and
-`sudo ./uninstall.sh` also removes its keys. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
+`sudo ./uninstall.sh` also removes its keys and its user. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
 
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
 root at the login page, so whoever can write files as you can then also run programs as root.

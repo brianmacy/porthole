@@ -497,7 +497,7 @@ impl ThisMac {
                 if self.now.outdated {
                     "The service has another version than this app."
                 } else {
-                    "Another user of this Mac may have set it up."
+                    "Only administrators of this Mac can see it."
                 }
                 .to_owned(),
                 Control::None,
@@ -579,10 +579,7 @@ impl Change {
     pub async fn make(self) -> Result<bool> {
         let app = app()?;
         let requirement = requirement(&format!("+{}", process::id())).await?;
-        // It asks who the service shall belong to.
-        let user = fs::metadata(env::home_dir().context("no home folder")?)?;
-        let user = std::os::unix::fs::MetadataExt::uid(&user);
-        let command = self.command(&app, &requirement, user, PRIVATE)?;
+        let command = self.command(&app, &requirement, PRIVATE)?;
         let output = Command::new("/usr/bin/osascript")
             .args(["-e", AS_ROOT, &command, self.prompt()])
             .stdin(Stdio::null())
@@ -599,7 +596,7 @@ impl Change {
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check.
-    fn command(&self, app: &Path, requirement: &str, user: u32, private: &str) -> Result<String> {
+    fn command(&self, app: &Path, requirement: &str, private: &str) -> Result<String> {
         let app = quoted(
             app.to_str()
                 .context("the app’s folder has a strange name")?,
@@ -612,7 +609,7 @@ impl Change {
                 let choices = quoted(&mux::to_text(choices)?);
                 format!(
                     "printf %s {choices} > \"$new/choices.yaml\"\n\
-                     SUDO_UID={user} {script}/install.sh \"$new/choices.yaml\""
+                     {script}/install.sh \"$new/choices.yaml\""
                 )
             }
             Self::Off => format!("{script}/stop.sh"),
@@ -831,10 +828,7 @@ mod tests {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         };
         let log_word = quoted(log.to_str().unwrap());
-        script(
-            "install.sh",
-            &format!("{{ echo \"$SUDO_UID\"; cat \"$1\"; }} > {log_word}"),
-        );
+        script("install.sh", &format!("cat \"$1\" > {log_word}"));
         script("stop.sh", &format!("echo stopped > {log_word}"));
         let path = app.to_str().unwrap();
         output("/usr/bin/codesign", &["--force", "--sign", "-", path])
@@ -843,7 +837,7 @@ mod tests {
         let requirement = requirement(path).await.unwrap();
         let run = async |change: Change| {
             let private = private.to_str().unwrap();
-            let command = change.command(&app, &requirement, 501, private).unwrap();
+            let command = change.command(&app, &requirement, private).unwrap();
             output("/bin/sh", &["-c", &command]).await
         };
 
@@ -851,8 +845,6 @@ mod tests {
         nasty.name = "it's $(touch x) \\ \"mini\" `id`".into();
         run(Change::On(nasty.clone())).await.unwrap();
         let text = fs::read_to_string(&log).unwrap();
-        let (user, text) = text.split_once('\n').unwrap();
-        assert_eq!(user, "501");
         let copy = folder.join("choices.yaml");
         fs::write(&copy, text).unwrap();
         assert_eq!(Choices::load(&copy).unwrap(), nasty);

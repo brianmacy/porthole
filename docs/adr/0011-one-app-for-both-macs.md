@@ -13,8 +13,8 @@
    edit any more.
 4. **Every change needs an administrator's password.** macOS asks for it, Porthole never sees it. The app has no helper with
    lasting root rights.
-5. **Programs and settings belong to root.** The service runs as the user who set it up and can write only its keys, its state and
-   its socket. `install.sh --mine` gives the programs to that user instead, for testing without passwords.
+5. **Programs and settings belong to root, and the service has a user of its own,** see [below](#the-services-own-user). It can write
+   only its keys, its state and its socket. `install.sh --mine` gives the programs to you instead, for testing without passwords.
 6. **A new Mac joins by signing in.** The service gets a link from Tailscale, and the app opens it. An auth key still works.
 
 ## How a change is made
@@ -33,12 +33,23 @@ programs only if this app brings another build. Otherwise it writes the choices 
 | File | Readable by | Why |
 |---|---|---|
 | `choices.yaml` | everyone on the Mac | the settings show it, and the agent of every user needs it |
-| `state/status.yaml` | the service's user | a sign-in link lets whoever opens it take the node into their tailnet |
+| `state/status.yaml` | the service and administrators | the settings show it. A sign-in link lets whoever opens it take the node into their tailnet |
 | `keys`, `state/node.json` | the service's user | private keys |
 | `state/agent.sock` | everyone may connect, but the service answers only whoever is on the screen | the agents of all users |
 
 Only launchd uses `run`, for the SSH socket. An update of macOS removed that folder on 2026-12-14, launchd made a new one that belongs
 to root, and the service could not put its own socket there any more. So it does not depend on that folder now.
+
+## The service's own user
+
+The service talks to the network, so a flaw in it should not open an administrator's files. Until 2026-12-14 it ran as the
+administrator who had set it up. Now `install.sh` makes the user `_porthole`, as macOS does for its own services: hidden, without a
+password, a shell or a home folder, not an administrator, and with a number from 450 to 499.
+
+- An update from before gives the keys and the state to the new user. They stay the same, so nobody has to pair or sign in again.
+- The user is made before the old service stops. If macOS refuses it, nothing has changed and the Mac can still be reached.
+- Turning the service off keeps the user, because the keys belong to it. `uninstall.sh` removes both.
+- `package/test-service-user.sh` makes such a user, checks what it and others can read, and removes it. It needs root, so only CI runs it.
 
 ## Locking yourself out
 
@@ -59,4 +70,5 @@ Mac.
 | Do names with quotes, `$(…)` and spaces reach the installer unchanged? | yes, tested the same way |
 | Installing, changing, updating, turning off and on again, removing | works in a dry run with stand-ins for what needs root |
 | On the mini: an update with macOS's password window | works, also with somebody connected, who is back after about 10 s |
+| An update that gives the service its own user | not tested on the mini yet |
 | Signing in a new node, the permissions of `Porthole Host` | not tested yet |
