@@ -49,7 +49,7 @@ To release a new version, change it in `Cargo.toml` (and `Cargo.lock`), and nowh
 
 Over SSH, or for testing: adapt [config/choices.yaml](../config/choices.yaml), go to `Porthole.app/Contents/Resources/host`, and
 run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh` turns the service off, and
-`sudo ./uninstall.sh` also removes its keys. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
+`sudo ./uninstall.sh` also removes its keys and its user. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
 
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
 root at the login page, so whoever can write files as you can then also run programs as root.

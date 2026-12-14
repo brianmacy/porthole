@@ -79,6 +79,9 @@ jobs:
         run: |
           cargo build --workspace --locked
           package/check-post-quantum.sh target/debug/rdd
+      # Needs root, so it cannot be one of the tests above.
+      - name: The service's user
+        run: sudo package/test-service-user.sh
 
   # The one name for branch protection to ask for. It also fails when a job above was cancelled or skipped.
   check:

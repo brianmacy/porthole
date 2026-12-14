@@ -136,6 +136,7 @@ service starts with the Mac.
   There is no setting that turns this off.
 - **Your administrator's password is never seen.** macOS asks for it, and Porthole never sees it. Every change to the service
   needs it.
+- **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
 - **What it does not check.** If your tailnet uses *Tailnet Lock*, the other Mac does not check it, and accepts devices that nobody
   has signed. The login page is still protected by the password.
 - **Gaps.** If somebody logs in at the Mac itself while a new device is watching its login page, that device sees the desktop and is
@@ -155,7 +156,7 @@ service starts with the Mac.
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click the window to try again. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
 | Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard & Clipboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
-| The settings say **Status unknown** | Another user of that Mac may have set it up, or the service has another version than the app. Use **Update Service…** if it is there. |
+| The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
 | Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
@@ -173,7 +174,7 @@ and directions and the names of copied files, never what you type or what is in 
    cd /Applications/Porthole.app/Contents/Resources/host
    sudo ./uninstall.sh
    ```
-   This removes the service, its settings, keys and logs. Then remove **Porthole Host** from **Screen & System Audio Recording** and
+   This removes the service, its user, its settings, keys and logs. Then remove **Porthole Host** from **Screen & System Audio Recording** and
    **Accessibility** in System Settings, and delete the Mac from the machines of your tailnet in the Tailscale admin page.
 3. **Delete the app** from Applications on both Macs. Your own Mac's key and its list of Macs are in
    `~/Library/Application Support/Porthole`. Delete that folder too if you want to forget them.

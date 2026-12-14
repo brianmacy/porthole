@@ -17,17 +17,14 @@ CHOICES=${1:-}
 [[ -z $CHOICES || $CHOICES == /* ]] || CHOICES=$CHOICES_FROM/$CHOICES
 cd "$(dirname "$0")"
 source common.sh
-[[ $EUID -eq 0 && -n ${SUDO_UID:-} ]] || { echo "run with sudo" >&2; exit 1; }
+[[ $EUID -eq 0 ]] || { echo "run with sudo" >&2; exit 1; }
 INSTALLED=$ROOT/choices.yaml
 : "${CHOICES:=$INSTALLED}"
 # Before anything changes.
 ./rdd check "$CHOICES"
 
-# Whoever turned the service on first keeps it, because the keys belong to them.
-SERVICE_UID=$(stat -f %u "$ROOT/keys" 2>/dev/null || echo "$SUDO_UID")
-SERVICE_USER=$(id -nu "$SERVICE_UID")
-OWNER=${MINE:+$SERVICE_UID}
-OWNER=${OWNER:-0}
+OWNER=0
+if [[ -n $MINE ]]; then OWNER=${SUDO_UID:?run with sudo}; fi
 
 # Without FileVault, nothing waits for a password after a restart.
 restarts_are_blocked() { grep -q '^block_restarts: *true' "$INSTALLED" && fdesetup isactive >/dev/null; }
@@ -46,6 +43,11 @@ if is_loaded "system/$DAEMON_ID" && cmp -s build "$ROOT/build"; then
     exit
 fi
 
+# Before the service stops, because this may be the only way to reach this Mac, and macOS may ask about a new user or refuse it.
+make_service_user
+SERVICE_UID=$(id -u "$SERVICE_USER")
+sudo -u "$SERVICE_USER" true
+
 stop_all
 unlock_log
 # launchd makes the folder for the SSH socket anew, as after an update of macOS that removed it.
@@ -59,7 +61,10 @@ cp daemon.yaml common.sh restart.sh "$ROOT/"
 sed "s/uid: 501 /uid: $SERVICE_UID /" agent.yaml > "$ROOT/agent.yaml"
 choose
 chown -R "$OWNER":wheel "$ROOT"
-chown -R "$SERVICE_UID":wheel "$ROOT"/{keys,state}
+# Also what belonged to an administrator before the service had a user of its own. New files get the group of their folder, and
+# the service lets that group read its status.
+chown -R "$SERVICE_UID":wheel "$ROOT/keys"
+chown -R "$SERVICE_UID":admin "$ROOT/state"
 chmod 700 "$ROOT/keys"
 # The agents of all users connect to a socket in there. The files are only for their owner.
 chmod 711 "$ROOT/state"
@@ -75,7 +80,6 @@ chflags uappnd "$AGENT_LOG"
 
 install -o root -g wheel -m 644 agent.plist "$AGENT_PLIST"
 install -o root -g wheel -m 644 daemon.plist "$DAEMON_PLIST"
-plutil -replace UserName -string "$SERVICE_USER" "$DAEMON_PLIST"
 install -d -o root -g wheel -m 755 "$(dirname "$SSH_HELPER")"
 install -o root -g wheel -m 755 rd-ssh "$SSH_HELPER"
 install -o root -g wheel -m 644 ssh.plist "$SSH_PLIST"
