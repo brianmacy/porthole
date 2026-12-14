@@ -11,93 +11,17 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSMenu, NSMenuItem, NSWorkspace,
 };
-use objc2_core_foundation::{CFString, CFUserNotification};
-use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSObject, NSObjectProtocol,
-    NSString, NSURL, ns_string,
-};
-use tracing::{info, warn};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string};
 
 /// Handles macOS events until the program ends. Everything else belongs on other threads. Without this macOS neither
 /// creates virtual displays nor notices changes to displays.
-///
-/// While `no_restart` returns a text, macOS cannot restart or shut down in the usual way, and shows that text instead.
-/// Logging out still works, and so does `shutdown`.
-pub fn run_in_background(no_restart: impl Fn() -> Option<String> + 'static) -> Result<()> {
+pub fn run_in_background() -> Result<()> {
     let main = MainThreadMarker::new().context("only the main thread can handle events")?;
     let app = NSApplication::sharedApplication(main);
     // No Dock icon and no menus.
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let guard = Guard::alloc(main).set_ivars(Box::new(no_restart));
-    // SAFETY: plain NSObject init on a freshly allocated object.
-    let guard: Retained<Guard> = unsafe { msg_send![super(guard), init] };
-    app.setDelegate(Some(ProtocolObject::from_ref(&*guard)));
     app.run();
     Ok(())
-}
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements, and Guard does not implement Drop.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[ivars = Box<dyn Fn() -> Option<String>>]
-    struct Guard;
-
-    // SAFETY: NSObjectProtocol has no safety requirements.
-    unsafe impl NSObjectProtocol for Guard {}
-
-    // SAFETY: the signature matches NSApplicationDelegate.
-    unsafe impl NSApplicationDelegate for Guard {
-        #[unsafe(method(applicationShouldTerminate:))]
-        fn quitting(&self, _: &NSApplication) -> NSApplicationTerminateReply {
-            let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
-            let reason = event.as_deref().and_then(quit_reason);
-            info!(reason = %reason.map_or("none".into(), name), "macOS wants this program to quit");
-            match self.ivars()() {
-                Some(text) if reason.is_some_and(is_restart) => {
-                    notify("This Mac did not restart", &text);
-                    NSApplicationTerminateReply::TerminateCancel
-                }
-                _ => NSApplicationTerminateReply::TerminateNow,
-            }
-        }
-    }
-);
-
-/// `kAEQuitReason`: why macOS asks an app to quit.
-fn quit_reason(event: &NSAppleEventDescriptor) -> Option<u32> {
-    let key = u32::from_be_bytes(*b"why?");
-    event
-        .attributeDescriptorForKeyword(key)
-        .or_else(|| event.paramDescriptorForKeyword(key))
-        .map(|reason| reason.typeCodeValue())
-}
-
-/// `kAERestart`, `kAEShutDown` and the variants that ask the user first.
-fn is_restart(reason: u32) -> bool {
-    [b"rest", b"shut", b"rrst", b"rsdn"].contains(&&reason.to_be_bytes())
-}
-
-fn name(code: u32) -> String {
-    code.to_be_bytes().escape_ascii().to_string()
-}
-
-/// Shows a text in a window of macOS, without waiting for an answer.
-fn notify(title: &str, text: &str) {
-    let (title, text) = (CFString::from_str(title), CFString::from_str(text));
-    let failed = CFUserNotification::display_notice(
-        0.0,
-        0,
-        None,
-        None,
-        None,
-        Some(&title),
-        Some(&text),
-        None,
-    );
-    if failed != 0 {
-        warn!(code = failed, "could not show why this Mac did not restart");
-    }
 }
 
 /// What the user does with the app as a whole.
@@ -236,29 +160,4 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         ],
     );
     bar
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tells_a_restart_from_a_logout() {
-        let quit = |reason: &[u8; 4]| {
-            let code = |text: &[u8; 4]| u32::from_be_bytes(*text);
-            let event = NSAppleEventDescriptor::appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(
-                code(b"aevt"),
-                code(b"quit"),
-                None,
-                -1,
-                0,
-            );
-            let reason = NSAppleEventDescriptor::descriptorWithEnumCode(code(reason));
-            event.setAttributeDescriptor_forKeyword(&reason, code(b"why?"));
-            quit_reason(&event)
-        };
-        assert!(quit(b"rest").is_some_and(is_restart));
-        assert!(quit(b"shut").is_some_and(is_restart));
-        assert_eq!(quit(b"rlgo").map(is_restart), Some(false));
-    }
 }

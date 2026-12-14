@@ -29,11 +29,14 @@ SERVICE_USER=$(id -nu "$SERVICE_UID")
 OWNER=${MINE:+$SERVICE_UID}
 OWNER=${OWNER:-0}
 
+# Without FileVault, nothing waits for a password after a restart.
+restarts_are_blocked() { grep -q '^block_restarts: *true' "$INSTALLED" && fdesetup isactive >/dev/null; }
+
 choose() {
     # Everyone may read it. It becomes the new one at once or not at all.
     install -o "$OWNER" -g wheel -m 644 "$CHOICES" "$INSTALLED.new"
     mv "$INSTALLED.new" "$INSTALLED"
-    if grep -q '^block_restarts: *true' "$INSTALLED"; then block_restarts; else allow_restarts; fi
+    if restarts_are_blocked; then block_restarts; else allow_restarts; fi
 }
 
 if is_loaded "system/$DAEMON_ID" && cmp -s build "$ROOT/build"; then
@@ -88,10 +91,6 @@ install -o "$OWNER" -g wheel -m 644 build "$ROOT/build"
 echo "Installed. Allow $APP_NAME under Screen & System Audio Recording and Accessibility, if you have not yet."
 echo "If this Mac is not on your tailnet yet, $ROOT/state/status.yaml shows a link for signing in."
 echo "When you first connect, $VIEWER_NAME on your other Mac must show this code: $CODE"
-if grep -q '^block_restarts: *true' "$INSTALLED"; then
+if restarts_are_blocked; then
     echo "Restart this Mac only over SSH, with $ROOT/restart.sh. Otherwise it waits for the disk password."
-fi
-if [[ $(defaults read /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates 2>/dev/null) == 1 ]]; then
-    echo "WARNING: macOS installs its updates by itself on this Mac, and may restart for them. Turn that off in"
-    echo "System Settings > General > Software Update."
 fi

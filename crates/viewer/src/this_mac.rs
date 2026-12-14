@@ -50,6 +50,10 @@ pub struct Installed {
     /// Whether this app brings another version of the service.
     outdated: bool,
     choices: Choices,
+    /// FileVault is on, so this Mac waits for its disk password after a restart.
+    encrypted: bool,
+    /// Whether macOS offers no ordinary restarts at the moment.
+    blocked: bool,
 }
 
 /// What the user sees in the settings, which changes nothing until they apply it.
@@ -88,6 +92,7 @@ impl Config {
         } else {
             None
         };
+        let encrypted = is_encrypted().await?;
         let on = self.service.try_exists()?;
         // An installation that did not get to its end has none, and one from before this file neither.
         let installed = if self.build.try_exists()? {
@@ -98,12 +103,14 @@ impl Config {
         let outdated = on && (choices.is_none() || installed != Some(fs::read(&build)?));
         let choices = match choices {
             Some(choices) => choices,
-            None => suggested().await?,
+            None => suggested(encrypted).await?,
         };
         let now = Installed {
             on,
             outdated,
             choices,
+            encrypted,
+            blocked: restarts_are_blocked().await?,
         };
         Ok(Some(ThisMac::new(self, now)))
     }
@@ -129,16 +136,8 @@ impl Config {
 }
 
 /// For a Mac that has never had the service. The user still has to say who may connect.
-async fn suggested() -> Result<Choices> {
+async fn suggested(encrypted: bool) -> Result<Choices> {
     let name = output("/usr/sbin/scutil", &["--get", "LocalHostName"]).await?;
-    // Ends with an error if the answer is no.
-    let encrypted = Command::new("/usr/bin/fdesetup")
-        .arg("isactive")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()
-        .await?
-        .success();
     Ok(Choices {
         // The Tailscale app already uses the Mac's own name.
         name: format!("{}-porthole", name.trim().to_lowercase()),
@@ -148,6 +147,33 @@ async fn suggested() -> Result<Choices> {
         block_restarts: encrypted,
         tags: Vec::new(),
     })
+}
+
+/// Whether FileVault is on.
+async fn is_encrypted() -> Result<bool> {
+    // Ends with an error if the answer is no.
+    let answer = Command::new("/usr/bin/fdesetup")
+        .arg("isactive")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .await?;
+    Ok(answer.success())
+}
+
+/// One of the settings that `install.sh` makes stands for all.
+async fn restarts_are_blocked() -> Result<bool> {
+    let output = Command::new("/usr/bin/defaults")
+        .args([
+            "read",
+            "/Library/Preferences/com.apple.loginwindow",
+            "RestartDisabled",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    // Ends with an error if there is no such setting.
+    Ok(output.status.success() && output.stdout.trim_ascii() == b"1")
 }
 
 async fn output(program: &str, arguments: &[&str]) -> Result<String> {
@@ -242,7 +268,12 @@ impl ThisMac {
             ..self.now.choices.clone()
         };
         choices.check()?;
-        let is_new = !self.now.on || self.now.outdated || choices != self.now.choices;
+        // Somebody has turned FileVault on or off since.
+        let blocks = choices.block_restarts && self.now.encrypted;
+        let is_new = !self.now.on
+            || self.now.outdated
+            || choices != self.now.choices
+            || blocks != self.now.blocked;
         Ok(is_new.then_some(Change::On(choices)))
     }
 
@@ -347,13 +378,17 @@ impl ThisMac {
                 }),
                 check(SSH, "Allow Tailscale SSH", *ssh),
                 note("For the same people. macOS still asks for a key or a password."),
-                check(BLOCK_RESTARTS, "Block ordinary restarts", *block_restarts),
-                note(
-                    "After a restart, a Mac with FileVault waits for its disk password, and nobody can connect until \
-                     somebody types it there. This takes Restart and Shut Down out of the Apple menu. You can still \
-                     restart over SSH.",
-                ),
             ]);
+            if self.now.encrypted {
+                rows.extend([
+                    check(BLOCK_RESTARTS, "Block ordinary restarts", *block_restarts),
+                    note(
+                        "FileVault is on, so after a restart this Mac waits for its disk password, and nobody can \
+                         connect until somebody types it there. This turns off Restart and Shut Down in the Apple menu. \
+                         Restarting over SSH still works, and so do updates of macOS.",
+                    ),
+                ]);
+            }
         }
         if *on || self.now.on {
             let only_update = self.now.outdated
@@ -475,6 +510,8 @@ mod tests {
                 on,
                 outdated,
                 choices,
+                encrypted: true,
+                blocked: true,
             },
         )
     }
@@ -539,6 +576,27 @@ mod tests {
             button(&this_mac(true, false, choices())),
             Some(("Apply…".into(), false))
         );
+    }
+
+    #[test]
+    fn restarts_are_blocked_only_with_filevault() {
+        let mut mac = this_mac(true, false, choices());
+        let offers = |mac: &ThisMac| {
+            let rows = mac.rows(None);
+            rows.iter()
+                .any(|row| matches!(row, Row::Check { id, .. } if *id == BLOCK_RESTARTS))
+        };
+        assert!(offers(&mac));
+        assert_eq!(mac.change().unwrap(), None);
+        // Turned off later: the block has to go, but the choice stays for the next time.
+        mac.now.encrypted = false;
+        assert!(!offers(&mac));
+        assert_eq!(mac.change().unwrap(), Some(Change::On(choices())));
+        mac.now.blocked = false;
+        assert_eq!(mac.change().unwrap(), None);
+        // And on again.
+        mac.now.encrypted = true;
+        assert_eq!(mac.change().unwrap(), Some(Change::On(choices())));
     }
 
     #[test]

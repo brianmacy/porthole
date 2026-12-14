@@ -2,5 +2,5 @@
 name: my-mac                        # on the tailnet
 users: [alice@example.com]          # Tailscale login names; everyone else is ignored
 ssh: true                           # for the same users, by macOS's own sshd, which still asks for a key or a password
-block_restarts: true                # a restart would wait for the disk password, see the README
+block_restarts: true                # only while FileVault is on, see the README
 tags: []                            # for the rules of your tailnet, such as ["tag:server"]

@@ -13,7 +13,6 @@ mod seat;
 use std::{path::PathBuf, process, thread};
 
 use anyhow::{Context, Result};
-use host::Choices;
 use serde::Deserialize;
 use tracing::{error, warn};
 
@@ -23,15 +22,11 @@ struct Config {
     /// How much to log.
     log: String,
     daemon: link::Config,
-    /// What the user wants, which can change at any time.
-    choices: PathBuf,
     /// Belongs to whoever is on the screen.
     console: PathBuf,
     screen: screen::Config,
     /// How often to log speed and delay. 0 is never.
     report_seconds: u64,
-    /// Shown when macOS may not restart or shut down.
-    no_restart: String,
 }
 
 fn main() -> Result<()> {
@@ -51,7 +46,6 @@ fn main() -> Result<()> {
     if let Err(e) = mac_sys::animations::restore() {
         warn!("{e:#}");
     }
-    let (no_restart, choices) = (config.no_restart.clone(), config.choices.clone());
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
         if let Err(e) = runtime.block_on(link::run(config)) {
@@ -60,14 +54,7 @@ fn main() -> Result<()> {
         // launchd starts it again.
         process::exit(1);
     });
-    mac_sys::app::run_in_background(move || match Choices::load(&choices) {
-        Ok(choices) => choices.block_restarts.then(|| no_restart.clone()),
-        // Being locked out is worse than having to try again.
-        Err(e) => {
-            error!("{e:#}");
-            Some(no_restart.clone())
-        }
-    })
+    mac_sys::app::run_in_background()
 }
 
 #[cfg(test)]

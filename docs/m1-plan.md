@@ -69,16 +69,17 @@ stops at the FileVault password means a trip to the Mac. What the owner asked fo
 
 1. **Restart only by SSH, never from the remote desktop.** Our node passes SSH on to macOS's own `sshd`. `restart.sh` there asks
    for the password and runs macOS's `fdesetup authrestart`, which skips the disk password once.
-2. **A guard against every other restart.** macOS's own settings turn off Restart and Shut Down, and the agent refuses them too and
-   says what to do instead. See [ADR 0008](adr/0008-ssh-and-restarts.md).
-3. **As few other ways to get stuck as possible.** The installer should warn about automatic macOS updates. `authrestart` with a
+2. **No other restart from the menus while FileVault is on.** macOS's own settings turn off Restart and Shut Down. See
+   [ADR 0008](adr/0008-ssh-and-restarts.md).
+3. **As few other ways to get stuck as possible.** Automatic updates of macOS stay on, and the service has to survive
+   them. `authrestart` with a
    delay of -1 might prepare the next restart in advance, whoever starts it.
 
 | To find out on the mini | Why it matters |
 |---|---|
 | Does `authrestart` work without anyone at the Mac, and does our login page then come up? | Everything depends on it |
-| Does `authrestart -delayminutes -1` make the next ordinary restart skip the password? | It would cover restarts that the guard cannot stop |
-| Do the settings and the agent really stop a restart from the Apple menu? | `shutdown`, updates and crashes cannot be stopped this way |
+| Does `authrestart -delayminutes -1` make the next ordinary restart skip the password? | It would cover restarts that the settings cannot stop |
+| Do the settings really stop a restart from the Apple menu? | `shutdown` and crashes cannot be stopped this way |
 | Does macOS 26's unlocking by SSH at the disk password work with the firewall closed? | The only remote way in after a power failure, and only from the local network. Probably blocked |
 
 `authrestart` keeps a key to the disk in memory until the restart is over, so it lowers FileVault's protection for that time.

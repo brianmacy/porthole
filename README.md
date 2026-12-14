@@ -62,16 +62,22 @@ root at the login page, so whoever can write files as you can then also run prog
 `ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. If the host's settings allow Tailscale SSH, the Tailscale users on your list get
 through to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
 
-**Restart the host only like this**, over SSH:
+**Restart the host from anywhere on your tailnet** like this:
 
 ```bash
-/Library/RemoteDesktop/restart.sh
+ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh
 ```
 
 With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it. This one
-skips that once. To keep you from locking yourself out, **Block ordinary restarts** in the host's settings turns off Restart, Shut Down and Sleep at the login page,
-and Restart and Shut Down in the Apple menu. After a power failure, somebody still has to unlock the disk at the Mac. Turn off
-automatic macOS updates, because they may restart it too. See [ADR 0008](docs/adr/0008-ssh-and-restarts.md).
+skips that once, so it asks for your password. After a minute or two the login page is there again.
+
+To keep you from locking yourself out, **Block ordinary restarts** in the host's settings turns off Restart, Shut Down and Sleep at
+the login page, and Restart and Shut Down in the Apple menu. It exists only while FileVault is on. After a power failure, somebody
+still has to unlock the disk at the Mac.
+
+Automatic updates of macOS can stay on. macOS skips the disk password for them by itself, and logs the user in again. The service
+starts with the Mac. If a part of it fails, SSH goes on working, and the rest is tried again every ten seconds. See
+[ADR 0008](docs/adr/0008-ssh-and-restarts.md).
 
 ## Locking
 

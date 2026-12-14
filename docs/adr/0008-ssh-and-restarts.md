@@ -1,6 +1,6 @@
 # ADR 0008: SSH through our node, and restarts that do not lock anybody out
 
-- **Status:** in use on the mini since 2026-12-14. SSH is tested there, restarting is not, see below
+- **Status:** in use on the mini since 2026-12-14. SSH and an update of macOS are tested there, `restart.sh` is not, see below
 
 ## Decision
 
@@ -12,8 +12,12 @@
    [ADR 0009](0009-post-quantum.md).
 4. **The Mac restarts only over SSH**, with `restart.sh`. It checks that the service will be there afterwards, then runs
    `fdesetup authrestart`, which skips the disk password once.
-5. **Every other way to restart is turned off**, first by macOS's own settings for the login page and the Apple menu, then by the
-   agent, which refuses when macOS asks apps to quit for a restart.
+5. **The other ways to restart are turned off** by macOS's own settings for the login page and the Apple menu, but only while
+   FileVault is on. Without it nothing waits for a password.
+6. **Automatic updates of macOS stay on** (the owner, 2026-12-14). The service has to cope with them.
+7. **SSH is the last thing to fail.** It needs only `choices.yaml`, `daemon.yaml` and the node's own key. If anything that the screen
+   needs fails, the service reports it and tries again every 10 s. If the node itself stops answering, the service ends, and launchd
+   starts it again.
 
 ## Why not our own SSH server
 
@@ -35,8 +39,9 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 ## Limits
 
 - sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log.
-- An ordinary `shutdown` by an administrator, a crash, a power failure or a forced update still end at the disk password.
-- The guard also applies to somebody who sits at the Mac. They can use the power button.
+- An ordinary `shutdown` by an administrator, a crash or a power failure still end at the disk password.
+- Blocking restarts also applies to somebody who sits at the Mac. They can use the power button.
+- If FileVault is turned on or off later, the block follows only once somebody clicks Apply in the settings.
 - `authrestart` keeps a key to the disk in memory until the restart is over.
 - The apps and folders that macOS protects separately, such as Documents, may be refused to SSH users until `rd-ssh` is allowed under
   Full Disk Access. Not tested.
@@ -51,5 +56,12 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 | On the mini: `root`, or a client with only classical key exchange | refused |
 | Listening ports of our programs on the mini | none |
 | The settings against restarting on the mini | set by the installer; their effect is not tested |
-| Telling a restart from a logout | automatic test with the codes from Apple's headers |
-| Log in with a password on the mini; the agent's refusal; a real restart; the firewall closed | open |
+| On the mini: an automatic update to macOS 27.2.1, with FileVault on and somebody logged in | macOS skipped the disk password and logged the user in again. Our service did not start, because the folder for its sockets was gone, see [ADR 0011](0011-one-app-for-both-macs.md). Fixed |
+| On the mini: the host's key unreadable, the list of devices broken, something in place of the agent's socket, sshd's public key missing, the folder `run` missing | SSH through the node works each time. The screen comes back by itself within about 10 s of the repair, or is not affected |
+| On the mini: what `restart.sh` needs | `authrestart` is supported, and the user may unlock the disk |
+| Log in with a password on the mini; `restart.sh`; the firewall closed | open |
+
+## Not chosen
+
+**The agent refuses when macOS asks it to quit for a restart.** We had this until 2026-12-14. The log of the update shows that it never
+did anything: macOS asks apps without a Dock icon only after the "point of no return".

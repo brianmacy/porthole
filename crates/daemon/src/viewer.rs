@@ -1,6 +1,7 @@
 //! Connects each viewer to the agent.
 
 use std::{
+    convert::Infallible,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -26,7 +27,7 @@ pub async fn serve(
     agents: Arc<Agents>,
     devices: Devices,
     lock_after: u16,
-) -> Result<()> {
+) -> Result<Infallible> {
     let host = Arc::new(Host {
         agents,
         devices,

@@ -43,9 +43,9 @@ pub fn host_keys(config: &Config) -> Result<Vec<String>> {
 }
 
 /// Serves until the node stops accepting connections.
-pub async fn serve(config: Config, mut connections: TailnetListener) -> Result<()> {
+pub async fn serve(config: &Config, mut connections: TailnetListener) -> Result<()> {
     let room = Arc::new(Semaphore::new(config.max_connections));
-    let socket: Arc<Path> = config.socket.into();
+    let socket: Arc<Path> = config.socket.as_path().into();
     loop {
         let (stream, from) = connections.accept().await?;
         let Ok(place) = room.clone().try_acquire_owned() else {

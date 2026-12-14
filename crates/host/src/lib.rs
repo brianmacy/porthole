@@ -20,7 +20,7 @@ pub struct Choices {
     pub users: Vec<String>,
     /// Whether they reach macOS's own sshd too, which still asks for a key or a password.
     pub ssh: bool,
-    /// Whether macOS refuses restarts that would leave it waiting for the disk password.
+    /// Whether macOS offers no restarts that would leave it waiting for the disk password. Ignored without FileVault.
     pub block_restarts: bool,
     /// For the rules of the tailnet, such as `tag:server`. The user who signs in must own them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

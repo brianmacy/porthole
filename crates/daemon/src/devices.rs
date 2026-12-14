@@ -12,7 +12,7 @@ use mux::Identity;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Written by rdd. Remove a device's lines to forget it.

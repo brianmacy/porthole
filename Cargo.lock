@@ -29,7 +29,6 @@ dependencies = [
  "anyhow",
  "clipboard",
  "engine",
- "host",
  "mac-sys",
  "mux",
  "proto",

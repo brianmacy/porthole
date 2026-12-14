@@ -9,17 +9,21 @@ mod guest;
 mod ssh;
 mod viewer;
 
-use std::{panic, path::PathBuf, process, sync::Arc};
+use std::{convert::Infallible, panic, path::PathBuf, process, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use host::{Choices, Phase, Status};
 use mux::{Keys, Side, Transport};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 use serde::Deserialize;
-use tailnet::Identity;
-use tracing::info;
+use tailnet::{Identity, Tailnet};
+use tokio::time::sleep;
+use tracing::{error, info};
 
 use crate::devices::Devices;
+
+/// After something has failed that SSH does not need.
+const RETRY: Duration = Duration::from_secs(10);
 
 const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml | rdd check CHOICES.yaml";
 
@@ -73,47 +77,74 @@ fn end_with_any_panic() {
     }));
 }
 
+/// SSH is the way in when something else is broken, for example after an update of macOS. So as much as possible may fail
+/// without stopping it.
 async fn run(config: Config) -> Result<()> {
     mux::start_logging(&config.log)?;
     end_with_any_panic();
-    let keys = Keys::open(&config.keys, Side::Host)?;
-    let code = keys.identity().code();
+    let choices = Choices::load(&config.choices)?;
+    let code = attempt("this Mac's key", Keys::open(&config.keys, Side::Host));
+    let code = code.map_or_else(String::new, |keys| keys.identity().code());
     info!(code, "this Mac");
     let status = |phase| {
         let code = code.clone();
-        Status { code, phase }.save(&config.status)
+        let saved = Status { code, phase }.save(&config.status);
+        attempt("the status for Porthole's settings", saved);
     };
-    status(Phase::Joining)?;
-    let choices = Choices::load(&config.choices)?;
-    let devices = Devices::load(config.devices)?;
-    let server = mux::host_config(keys, &config.transport)?;
-    let agents = agent::listen(&config.agent)?;
-    let ssh = choices.ssh.then_some(config.ssh);
+    status(Phase::Joining);
+    let host_keys = || attempt("the keys of macOS's sshd", ssh::host_keys(&config.ssh));
     let identity = Identity {
         name: choices.name,
         tags: choices.tags,
         allowed_users: choices.users,
-        ssh_host_keys: ssh.as_ref().map_or(Ok(Vec::new()), ssh::host_keys)?,
+        ssh_host_keys: choices.ssh.then(host_keys).flatten().unwrap_or_default(),
     };
     let sign_in = |link| status(Phase::SignIn(link));
-    let tailnet = tailnet::join(config.tailnet, identity, sign_in).await?;
+    let tailnet = tailnet::join(&config.tailnet, identity, sign_in).await?;
+    status(Phase::Ready(tailnet.address().await?));
+    let screen = async {
+        loop {
+            let Err(e) = serve_screen(&config, &tailnet).await;
+            if !choices.ssh {
+                return Err::<(), _>(e);
+            }
+            error!("nobody can see the screen: {e:#}");
+            sleep(RETRY).await;
+        }
+    };
+    let ssh = async {
+        if !choices.ssh {
+            return std::future::pending().await;
+        }
+        let connections = tailnet.connections(config.ssh.port).await?;
+        ssh::serve(&config.ssh, connections).await
+    };
+    // All of them go on forever. Whatever ends one of them ends the program, and launchd starts it again.
+    tokio::select! {
+        result = screen => result,
+        result = ssh => result,
+        result = tailnet.watch() => result,
+    }
+}
+
+/// Reports an error in something that the service can do without.
+fn attempt<T>(what: &str, result: Result<T>) -> Option<T> {
+    result.inspect_err(|e| error!("{what}: {e:#}")).ok()
+}
+
+/// Returns only if something fails.
+async fn serve_screen(config: &Config, tailnet: &Tailnet) -> Result<Infallible> {
+    let keys = Keys::open(&config.keys, Side::Host)?;
+    let devices = Devices::load(config.devices.clone())?;
+    let server = mux::host_config(keys, &config.transport)?;
+    let agents = agent::listen(&config.agent)?;
     let endpoint = Endpoint::new_with_abstract_socket(
         EndpointConfig::default(),
         Some(server),
         Arc::new(tailnet.datagrams().await?),
         Arc::new(TokioRuntime),
     )?;
-    status(Phase::Ready(tailnet.address().await?))?;
-    let viewers = viewer::serve(endpoint, agents, devices, config.lock_after_seconds);
-    let Some(ssh) = ssh else {
-        return viewers.await;
-    };
-    let connections = tailnet.connections(ssh.port).await?;
-    // Both go on forever. Whatever ends one of them ends the program, and launchd starts it again.
-    tokio::select! {
-        result = viewers => result,
-        result = ssh::serve(ssh, connections) => result,
-    }
+    viewer::serve(endpoint, agents, devices, config.lock_after_seconds).await
 }
 
 #[cfg(test)]

@@ -8,7 +8,6 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-host.workspace = true
 clipboard.workspace = true
 engine.workspace = true
 mac-sys.workspace = true
