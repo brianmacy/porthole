@@ -1,7 +1,7 @@
 # Porthole
 
-A remote desktop for a Mac without a screen. It is a Tailscale node of its own, so it is reachable only over your tailnet. Pure
-Rust, for macOS 26 and newer on Apple silicon. SSH through the same node is planned.
+A remote desktop for a Mac without a screen. It is a Tailscale node of its own, so it is reachable only over your tailnet. SSH
+goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 
 **Status:** you can log in at the login page, and see and use the screen. See the [M1 plan](docs/m1-plan.md) for what is missing.
 
@@ -11,6 +11,7 @@ Rust, for macOS 26 and newer on Apple silicon. SSH through the same node is plan
 |---|---|---|
 | `rdd` | on the host, as a service | is a Tailscale node of its own, hears only users on your list, encrypts with post-quantum QUIC |
 | `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed, types and clicks for you |
+| `rd-ssh` | on the host, as root, once for each SSH connection | connects macOS's own `sshd` to `rdd` |
 | `rd-viewer` | on your Mac, as `Porthole.app` | lists your Macs that run Porthole, and shows each one's screen in a window |
 
 | Crate | Holds |
@@ -34,12 +35,34 @@ The reasons behind the design are in [docs/adr](docs/adr).
    with your macOS password. Both Macs then remember each other. See
    [ADR 0007](docs/adr/0007-finding-and-pairing.md).
 
-With FileVault on, nothing runs after a restart until somebody unlocks the disk. `sudo fdesetup authrestart` skips that once.
+The patched tailscale-rs is upstream's commit `a2a56c4` with our patches:
+
+```bash
+git clone https://github.com/tailscale/tailscale-rs forks/tailscale-rs
+git -C forks/tailscale-rs checkout -b patched a2a56c4
+git -C forks/tailscale-rs am "$PWD"/patches/tailscale-rs/*.patch
+```
 
 This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
 write files as that admin can therefore also run programs as root.
 
 `sudo ./uninstall.sh` removes everything, including the keys.
+
+## SSH and restarts
+
+`ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. Only the Tailscale users on your list get through
+to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
+
+**Restart the host only like this**, over SSH:
+
+```bash
+/Library/RemoteDesktop/restart.sh
+```
+
+With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it. This one
+skips that once. To keep you from locking yourself out, the installer turns off Restart, Shut Down and Sleep at the login page,
+and Restart and Shut Down in the Apple menu. After a power failure, somebody still has to unlock the disk at the Mac. Turn off
+automatic macOS updates, because they may restart it too. See [ADR 0008](docs/adr/0008-ssh-and-restarts.md).
 
 ## Locking
 
@@ -59,7 +82,7 @@ The viewer does not see the host's wallpaper, because a moving one costs more th
 ## Checks
 
 ```bash
-cargo fmt --check -p proto -p engine -p mux -p tailnet -p mac-sys -p daemon -p agent -p viewer
+cargo fmt --check -p proto -p engine -p mux -p tailnet -p mac-sys -p daemon -p agent -p viewer -p ssh
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo deny check licenses bans sources

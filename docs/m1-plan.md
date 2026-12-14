@@ -2,8 +2,8 @@
 
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
 starts at boot are installed; a restart has not been tested. Locking on connect works, and the
-mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the window changes its size, are not tested on the
-mini yet. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
+mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the
+window changes its size, are not tested on the mini yet. Step 3b is built, but not tested on the mini beyond the node's SSH port. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the
@@ -63,10 +63,10 @@ Keys and mouse have their own stream and never wait behind pixels.
 The point of the project is a Mac with **all incoming connections blocked**. The usual ways in are then gone, so a restart that
 stops at the FileVault password means a trip to the Mac. What the owner asked for:
 
-1. **Restart only by SSH, never from the remote desktop.** Our node gets its own SSH server, because the Tailscale app cannot be
-   one. A command there asks for the password and runs macOS's `fdesetup authrestart`, which skips the disk password once.
-2. **A guard against every other restart.** The agent is an app in the user's session, so it should be able to refuse Restart and
-   Shut Down from the Apple menu, and say what to do instead.
+1. **Restart only by SSH, never from the remote desktop.** Our node passes SSH on to macOS's own `sshd`. `restart.sh` there asks
+   for the password and runs macOS's `fdesetup authrestart`, which skips the disk password once.
+2. **A guard against every other restart.** macOS's own settings turn off Restart and Shut Down, and the agent refuses them too and
+   says what to do instead. See [ADR 0008](adr/0008-ssh-and-restarts.md).
 3. **As few other ways to get stuck as possible.** The installer should warn about automatic macOS updates. `authrestart` with a
    delay of -1 might prepare the next restart in advance, whoever starts it.
 
@@ -74,13 +74,13 @@ stops at the FileVault password means a trip to the Mac. What the owner asked fo
 |---|---|
 | Does `authrestart` work without anyone at the Mac, and does our login page then come up? | Everything depends on it |
 | Does `authrestart -delayminutes -1` make the next ordinary restart skip the password? | It would cover restarts that the guard cannot stop |
-| Can the agent really stop a restart from the Apple menu? | `shutdown`, updates and crashes cannot be stopped this way |
+| Do the settings and the agent really stop a restart from the Apple menu? | `shutdown`, updates and crashes cannot be stopped this way |
 | Does macOS 26's unlocking by SSH at the disk password work with the firewall closed? | The only remote way in after a power failure, and only from the local network. Probably blocked |
 
 `authrestart` keeps a key to the disk in memory until the restart is over, so it lowers FileVault's protection for that time.
 After a power failure somebody has to unlock the disk at the Mac, unless the last row turns out well. A UPS helps.
 
-Open: what SSH asks for besides the Tailscale user. The rule so far is both, Tailscale and the macOS password.
+SSH asks for both: the Tailscale user on the list, and the key or password of the macOS user. Decided by the owner on 2026-12-14.
 
 ## Code
 

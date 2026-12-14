@@ -10,11 +10,12 @@ fail() { echo "Not restarting: $1" >&2; exit 1; }
 id -Gn | tr ' ' '\n' | grep -qx admin || fail "only an administrator can do this"
 
 # Whatever is missing now would be missing afterwards.
+disabled=$(launchctl print-disabled system)
 for service in "$DAEMON_ID" "$SSH_ID"; do
-    launchctl print "system/$service" &>/dev/null || fail "$service is not running"
-    launchctl print-disabled system | grep -q "\"$service\" => disabled" && fail "$service is switched off"
+    launchctl print "system/$service" &>/dev/null || fail "$service is not installed"
+    [[ $disabled != *"\"$service\" => disabled"* ]] || fail "$service is switched off"
 done
-launchctl print "system/$DAEMON_ID" | grep -q 'state = running' || fail "$DAEMON_ID is not running"
+[[ $(launchctl print "system/$DAEMON_ID") == *"state = running"* ]] || fail "$DAEMON_ID is not running"
 [[ -f $AGENT_PLIST ]] || fail "$AGENT_PLIST is missing"
 
 others=$(logged_in | xargs -n 1 id -un 2>/dev/null | paste -s -d , -)
