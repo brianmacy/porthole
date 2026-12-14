@@ -14,7 +14,7 @@ The virtual displays use private CoreGraphics classes (`CGVirtualDisplay`). macO
 
 ## Run it on the test Mac
 
-1. Build and copy: `./package/build.sh && scp -r out/S3Capture minimac:`
+1. Build and copy: `./package/build.sh && scp -r out/S3Capture MINI:`
 2. Log in as `s7test` on the test Mac's screen. From an admin account, over SSH: `cd ~/S3Capture && sudo ./install.sh`
 3. On the test Mac's screen, allow **S3Capture** under Screen & System Audio Recording.
 4. Start a run: `touch /Library/S3Capture/start`. It takes about 40 minutes. Results go to `/Library/S3Capture/out`.
