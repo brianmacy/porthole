@@ -4,7 +4,7 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -39,9 +39,30 @@ const WAITING: usize = 64;
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
+/// What the user calls a host. They can change it at any time.
+#[derive(Clone)]
+pub struct Name(Arc<RwLock<String>>);
+
+impl Name {
+    pub fn new(name: String) -> Self {
+        Self(Arc::new(RwLock::new(name)))
+    }
+
+    fn get(&self) -> String {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, name: String) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = name;
+    }
+}
+
 /// The host to show.
 pub struct Target {
-    pub name: String,
+    pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
 }
@@ -62,6 +83,7 @@ enum End {
 /// A host's window.
 pub struct Session {
     window: Arc<Window>,
+    name: Name,
     changes: watch::Sender<Change>,
 }
 
@@ -94,10 +116,11 @@ impl Session {
         };
         // Including passwords: whoever copies one here and goes to the host's window wants to use it there.
         let clipboard = Clipboard::new(Board::general(), true);
-        let (window, painter) = Window::open(&target.name, size, handler)?;
+        let (window, painter) = Window::open(&target.name.get(), size, handler)?;
         let window = Arc::new(window);
         let session = Self {
             window: window.clone(),
+            name: target.name.clone(),
             changes,
         };
         Ok((
@@ -116,6 +139,12 @@ impl Session {
     /// Puts the window in front.
     pub fn show(&self) {
         self.window.show();
+    }
+
+    /// Changes what the window is called.
+    pub fn rename(&self, name: &str) {
+        self.name.set(name.to_owned());
+        self.window.set_title(name);
     }
 
     /// As if the user had closed the window.
@@ -166,7 +195,7 @@ async fn run(
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
-        window.set_title(&format!("{}: connecting", target.name));
+        window.set_title(&format!("{}: connecting", target.name.get()));
         let connected = OnceLock::new();
         let session = async {
             let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
@@ -190,7 +219,7 @@ async fn run(
             Ok(End::Closed) => break,
             Err(e) => {
                 warn!("{e:#}");
-                window.set_title(&format!("{}: {e}", target.name));
+                window.set_title(&format!("{}: {e}", target.name.get()));
                 if *events.borrow() == Change::Closed {
                     break;
                 }
@@ -261,7 +290,7 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
 async fn show(
     connection: &Connection,
     size: Size,
-    (window, host): (&Window, &str),
+    (window, name): (&Window, &Name),
     painter: &Arc<Mutex<Painter>>,
     (clipboard, in_use): (&Arc<Clipboard>, &AtomicBool),
     input: &mut mpsc::UnboundedReceiver<Event>,
@@ -278,7 +307,7 @@ async fn show(
         _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
-    window.set_title(host);
+    window.set_title(&name.get());
 
     // Nothing typed before there was a picture may reach the host.
     while input.try_recv().is_ok() {}

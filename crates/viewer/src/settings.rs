@@ -1,15 +1,18 @@
 //! What the user has chosen in the app.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Contents {
     /// Whether macOS's own shortcuts go to the hosts. `None` until the user has been asked.
     shortcuts: Option<bool>,
+    /// The user's own names for hosts, by Tailscale's id. Nobody else sees them.
+    #[serde(default)]
+    names: BTreeMap<String, String>,
 }
 
 pub struct Settings {
@@ -32,9 +35,29 @@ impl Settings {
     }
 
     pub fn set_shortcuts(&mut self, on: bool) -> Result<()> {
-        let contents = Contents {
-            shortcuts: Some(on),
-        };
+        self.change(|contents| contents.shortcuts = Some(on))
+    }
+
+    pub fn name(&self, id: &str) -> Option<&str> {
+        self.contents.names.get(id).map(String::as_str)
+    }
+
+    /// An empty name brings the host's own one back.
+    pub fn set_name(&mut self, id: String, name: &str) -> Result<()> {
+        // Always a single line.
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.change(|contents| {
+            if name.is_empty() {
+                contents.names.remove(&id);
+            } else {
+                contents.names.insert(id, name);
+            }
+        })
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Contents)) -> Result<()> {
+        let mut contents = self.contents.clone();
+        change(&mut contents);
         mux::save(&self.file, &contents)?;
         self.contents = contents;
         Ok(())
@@ -57,6 +80,21 @@ mod tests {
             load().set_shortcuts(on).unwrap();
             assert_eq!(load().shortcuts(), Some(on));
         }
+        fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn names_stay_until_they_are_empty() {
+        let file = std::env::temp_dir().join(format!("viewer-{}-names.yaml", std::process::id()));
+        // As written by the version before names.
+        fs::write(&file, "shortcuts: true\n").unwrap();
+        let load = || Settings::load(file.clone()).unwrap();
+        load().set_name("n1".into(), " Basement\n mini ").unwrap();
+        assert_eq!(load().name("n1"), Some("Basement mini"));
+        assert_eq!(load().name("n2"), None);
+        assert_eq!(load().shortcuts(), Some(true));
+        load().set_name("n1".into(), "  ").unwrap();
+        assert_eq!(load().name("n1"), None);
         fs::remove_file(file).unwrap();
     }
 }

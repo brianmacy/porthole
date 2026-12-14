@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Config,
     known::Known,
-    session::{self, Session, Target},
+    session::{self, Name, Session, Target},
     settings::Settings,
     tailnet::{self, Host, Tailnet},
 };
@@ -40,6 +40,8 @@ pub enum Event {
     /// Whether macOS's own shortcuts shall go to the hosts.
     Shortcuts(bool),
     Found(Result<Option<Tailnet>>),
+    /// The user's name for the host with this id.
+    Named(String, String),
     /// Which key a host has.
     Met(Host, Result<Identity>),
     /// Whether the user trusts the key of a new host.
@@ -157,9 +159,11 @@ impl Desk {
             Event::Choice(Choice::Connect(id)) => self.connect(&id),
             Event::Choice(Choice::Forget(id)) => {
                 if let Err(e) = self.known.forget(&id) {
-                    self.tell("This Mac could not be forgotten", &e);
+                    self.tell("The code could not be forgotten", &e);
                 }
             }
+            Event::Choice(Choice::Rename(id)) => self.ask_name(id),
+            Event::Named(id, name) => self.rename(id, &name),
             Event::Choice(Choice::Act) => self.open("tailscale://"),
             Event::Found(found) => {
                 self.searching = false;
@@ -274,10 +278,7 @@ impl Desk {
             session.show();
             return;
         }
-        let Some(Ok(Some(tailnet))) = &self.found else {
-            return;
-        };
-        let host = tailnet.hosts.iter().find(|host| host.id == id).cloned();
+        let host = self.host(id).cloned();
         let Some(host) = host.filter(|_| !self.meeting.iter().any(|busy| busy == id)) else {
             return;
         };
@@ -291,8 +292,51 @@ impl Desk {
         });
     }
 
+    /// What the user calls `host`.
+    fn name<'a>(&'a self, host: &'a Host) -> &'a str {
+        self.settings.name(&host.id).unwrap_or(&host.name)
+    }
+
+    fn host(&self, id: &str) -> Option<&Host> {
+        let tailnet = self.found.as_ref()?.as_ref().ok()?.as_ref()?;
+        tailnet.hosts.iter().find(|host| host.id == id)
+    }
+
+    fn ask_name(&self, id: String) {
+        let Some(host) = self.host(&id) else {
+            return;
+        };
+        let now = self.name(host);
+        let text = format!(
+            "Only you see this name, on this Mac. Leave it empty to use its own name, {}.",
+            host.name
+        );
+        let send = self.send.clone();
+        // Nobody listens only while the program ends.
+        let answer = move |name| drop(send.send(Event::Named(id, name)));
+        let title = format!("Rename {now}");
+        self.window
+            .ask_text(&title, &text, ("Rename", "Cancel"), now, answer);
+    }
+
+    fn rename(&mut self, id: String, name: &str) {
+        // Its own name is not one of the user's.
+        let own = self.host(&id).is_some_and(|host| host.name == name.trim());
+        let name = if own { "" } else { name };
+        if let Err(e) = self.settings.set_name(id.clone(), name) {
+            return self.tell("The name could not be saved", &e);
+        }
+        if let (Some(session), Some(host)) = (self.sessions.get(&id), self.host(&id)) {
+            session.rename(self.name(host));
+        }
+    }
+
     fn met(&mut self, host: Host, key: Result<Identity>) {
-        let name = &host.name;
+        // Both names, because only the host's own one says which Mac this is.
+        let name = &match self.settings.name(&host.id) {
+            Some(name) => format!("{name} ({})", host.name),
+            None => host.name.clone(),
+        };
         let key = match key {
             Ok(key) => key,
             Err(e) => {
@@ -310,7 +354,7 @@ impl Desk {
                 warn!(name, "the host has another key than before");
                 let text = format!(
                     "It has a different key than last time, so Porthole did not connect. If you have set up {name} \
-                     again, right-click it, choose Forget This Mac, and compare the new code."
+                     again, right-click it, choose Forget Its Code, and compare the new one."
                 );
                 let title = format!("This may not be {name}");
                 self.window.ask(&title, &text, None, |_| {});
@@ -332,9 +376,8 @@ impl Desk {
 
     fn start(&mut self, host: Host, key: Identity) {
         info!(name = host.name, "connecting");
-        let Host {
-            id, name, address, ..
-        } = host;
+        let name = Name::new(self.name(&host).to_owned());
+        let Host { id, address, .. } = host;
         let target = Target { name, address, key };
         let size = self.config.window.into();
         let transport = self.config.transport.clone();
@@ -401,7 +444,8 @@ impl Desk {
             };
             Item {
                 id: host.id.clone(),
-                name: host.name.clone(),
+                name: self.name(host).to_owned(),
+                real_name: self.settings.name(&host.id).map(|_| host.name.clone()),
                 detail: detail.to_owned(),
                 online: host.online,
                 known,

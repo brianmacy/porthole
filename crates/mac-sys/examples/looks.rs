@@ -38,11 +38,15 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     let item = |name: &str, detail: &str, online| Item {
         id: name.to_owned(),
         name: name.to_owned(),
+        real_name: None,
         detail: detail.to_owned(),
         online,
         known: online,
     };
-    let one = item("mac-mini", "Ready", true);
+    let one = Item {
+        real_name: Some("remote-desktop-s1".to_owned()),
+        ..item("Basement mini", "Ready", true)
+    };
     window.show(Contents::Items(vec![one.clone()]));
     save("one.png")?;
     window.show(Contents::Items(vec![

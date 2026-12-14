@@ -181,7 +181,7 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         let item = NSMenuItem::new(main);
         let menu = NSMenu::initWithTitle(NSMenu::alloc(main), title);
         for (title, action, key) in items {
-            // SAFETY: NSApplication, its delegate and NSWindow implement these for a menu item.
+            // SAFETY: NSApplication, its delegate, windows and text fields implement these for a menu item.
             unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
         }
         item.setSubmenu(Some(&menu));
@@ -206,6 +206,17 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
                 sel!(terminate:),
                 ns_string!("q"),
             ),
+        ],
+    );
+    // Without these, the shortcuts do nothing in text fields.
+    add(
+        ns_string!("Edit"),
+        &[
+            (ns_string!("Undo"), sel!(undo:), ns_string!("z")),
+            (ns_string!("Cut"), sel!(cut:), ns_string!("x")),
+            (ns_string!("Copy"), sel!(copy:), ns_string!("c")),
+            (ns_string!("Paste"), sel!(paste:), ns_string!("v")),
+            (ns_string!("Select All"), sel!(selectAll:), ns_string!("a")),
         ],
     );
     add(

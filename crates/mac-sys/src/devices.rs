@@ -12,16 +12,17 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment, NSView,
-    NSWindow, NSWindowDelegate,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication,
+    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSButton, NSCellImagePosition,
+    NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
+    NSTextField, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSObject,
-    NSObjectProtocol, NSString, ns_string,
+    NSAttributedString, NSCopying, NSDictionary, NSMutableAttributedString, NSNotification,
+    NSObject, NSObjectProtocol, NSString, ns_string,
 };
 
 use crate::{
@@ -32,6 +33,9 @@ use crate::{
 const PICTURE: f64 = 120.0;
 const TILE: CGSize = CGSize::new(168.0, 188.0);
 const MARGIN: f64 = 20.0;
+/// Width of a field for text.
+const FIELD: f64 = 230.0;
+const PENCIL: f64 = 20.0;
 
 /// One Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,8 @@ pub struct Item {
     pub id: String,
     /// What the user calls it.
     pub name: String,
+    /// What it calls itself, if the user has given it another name.
+    pub real_name: Option<String>,
     /// Its state in a few words.
     pub detail: String,
     /// Whether anybody is there.
@@ -71,6 +77,8 @@ pub enum Choice {
     Connect(String),
     /// Forget the Mac with this id.
     Forget(String),
+    /// Give the Mac with this id another name.
+    Rename(String),
     /// The button of [`Contents::Message`].
     Act,
     /// The window was closed.
@@ -110,6 +118,11 @@ define_class!(
         #[unsafe(method(forget:))]
         fn forget(&self, sender: &NSMenuItem) {
             self.choose(sender.tag(), Choice::Forget);
+        }
+
+        #[unsafe(method(rename:))]
+        fn rename(&self, sender: &NSButton) {
+            self.choose(sender.tag(), Choice::Rename);
         }
 
         #[unsafe(method(act:))]
@@ -217,24 +230,34 @@ impl Devices {
         answer: impl FnOnce(bool) + Send + 'static,
     ) {
         run_on_main(|main| {
+            let is_question = buttons.is_some();
+            let alert = alert(main, title, text, buttons);
             let window = &self.0.get(main).window;
-            window.makeKeyAndOrderFront(None);
-            let alert = NSAlert::new(main);
-            alert.setMessageText(&NSString::from_str(title));
-            alert.setInformativeText(&NSString::from_str(text));
-            let (first, second) = buttons.unzip();
-            alert.addButtonWithTitle(&NSString::from_str(first.unwrap_or("OK")));
-            if let Some(second) = second {
-                alert.addButtonWithTitle(&NSString::from_str(second));
-            }
-            let is_question = second.is_some();
-            let answer = Cell::new(Some(answer));
-            let done = RcBlock::new(move |button| {
-                if let Some(answer) = answer.take() {
-                    answer(is_question && button == NSAlertFirstButtonReturn);
+            show_alert(&alert, window, move |first| answer(is_question && first));
+        });
+    }
+
+    /// Asks for one line of text, which is `value` at first. `answer` gets it only if the user chose the first button.
+    pub fn ask_text(
+        &self,
+        title: &str,
+        text: &str,
+        buttons: (&str, &str),
+        value: &str,
+        answer: impl FnOnce(String) + Send + 'static,
+    ) {
+        run_on_main(|main| {
+            let alert = alert(main, title, text, Some(buttons));
+            let field = NSTextField::textFieldWithString(&NSString::from_str(value), main);
+            field.setFrameSize(CGSize::new(FIELD, field.fittingSize().height));
+            alert.setAccessoryView(Some(&field));
+            alert.window().setInitialFirstResponder(Some(&field));
+            let window = &self.0.get(main).window;
+            show_alert(&alert, window, move |first| {
+                if first {
+                    answer(field.stringValue().to_string());
                 }
             });
-            alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
         });
     }
 
@@ -244,8 +267,37 @@ impl Devices {
     }
 }
 
-/// Two centered lines, the second one quieter.
-fn caption(name: &str, detail: &str) -> Retained<NSAttributedString> {
+fn alert(
+    main: MainThreadMarker,
+    title: &str,
+    text: &str,
+    buttons: Option<(&str, &str)>,
+) -> Retained<NSAlert> {
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(text));
+    let (first, second) = buttons.unzip();
+    for button in [Some(first.unwrap_or("OK")), second].into_iter().flatten() {
+        alert.addButtonWithTitle(&NSString::from_str(button));
+    }
+    alert
+}
+
+/// `answer` gets whether the user chose the first button.
+fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce(bool) + 'static) {
+    window.makeKeyAndOrderFront(None);
+    let answer = Cell::new(Some(answer));
+    let done = RcBlock::new(move |button| {
+        if let Some(answer) = answer.take() {
+            answer(button == NSAlertFirstButtonReturn);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&done));
+}
+
+/// Centered lines, all but the first one quieter. Leaves room for the pencil next to the first one, and says how big that
+/// one is.
+fn caption(name: &str, details: &str) -> (Retained<NSAttributedString>, CGSize) {
     let style = NSMutableParagraphStyle::new();
     style.setAlignment(NSTextAlignment::Center);
     style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -259,6 +311,8 @@ fn caption(name: &str, detail: &str) -> Retained<NSAttributedString> {
                 NSParagraphStyleAttributeName,
             ]
         };
+        // The style changes between the lines.
+        let style = style.copy();
         let values: [&AnyObject; 3] = [font, color, &style];
         let attributes = NSDictionary::from_slices(&keys, &values);
         // SAFETY: each value has the type that its key wants.
@@ -267,11 +321,17 @@ fn caption(name: &str, detail: &str) -> Retained<NSAttributedString> {
     // SAFETY: an immutable constant.
     let medium = NSFont::systemFontOfSize_weight(14.0, unsafe { NSFontWeightMedium });
     let both = NSMutableAttributedString::new();
-    let name = format!("{name}\n");
-    both.appendAttributedString(&line(&name, &medium, &NSColor::labelColor()));
+    // On both sides, so that the name stays in the middle.
+    style.setFirstLineHeadIndent(PENCIL);
+    style.setTailIndent(-PENCIL);
+    let name = line(&format!("{name}\n"), &medium, &NSColor::labelColor());
+    both.appendAttributedString(&name);
+    let size = CGSize::new(name.size().width, medium.ascender() - medium.descender());
+    style.setFirstLineHeadIndent(0.0);
+    style.setTailIndent(0.0);
     let small = NSFont::systemFontOfSize(12.0);
-    both.appendAttributedString(&line(detail, &small, &NSColor::secondaryLabelColor()));
-    Retained::into_super(both)
+    both.appendAttributedString(&line(details, &small, &NSColor::secondaryLabelColor()));
+    (Retained::into_super(both), size)
 }
 
 impl Parts {
@@ -343,7 +403,7 @@ impl Parts {
         Retained::into_super(scroll)
     }
 
-    fn item(&self, main: MainThreadMarker, tag: isize, item: &Item) -> Retained<NSButton> {
+    fn item(&self, main: MainThreadMarker, tag: isize, item: &Item) -> Retained<NSView> {
         let image = porthole::image(item.online, &item.id, PICTURE);
         let target: &AnyObject = &self.controller;
         // SAFETY: the controller implements `connect:` for a button, and lives as long as the window.
@@ -358,8 +418,13 @@ impl Parts {
         button.setTag(tag);
         button.setBordered(false);
         button.setImagePosition(NSCellImagePosition::ImageAbove);
-        button.setAttributedTitle(&caption(&item.name, &item.detail));
-        let spoken = format!("{}, {}", item.name, item.detail);
+        let details = [item.real_name.as_deref(), Some(&item.detail)];
+        let details = details.into_iter().flatten().collect::<Vec<_>>();
+        // All names at the same height.
+        let blank = if item.real_name.is_none() { "\n " } else { "" };
+        let (text, name) = caption(&item.name, &format!("{}{blank}", details.join("\n")));
+        button.setAttributedTitle(&text);
+        let spoken = format!("{}, {}", item.name, details.join(", "));
         button.setAccessibilityLabel(Some(&NSString::from_str(&spoken)));
         button.setToolTip(Some(&NSString::from_str(&format!(
             "Connect to {}",
@@ -370,7 +435,7 @@ impl Parts {
             // SAFETY: the controller implements `forget:` for a menu item.
             let entry = unsafe {
                 let entry = menu.addItemWithTitle_action_keyEquivalent(
-                    ns_string!("Forget This Mac"),
+                    ns_string!("Forget Its Code"),
                     Some(sel!(forget:)),
                     ns_string!(""),
                 );
@@ -381,6 +446,47 @@ impl Parts {
             // SAFETY: an ordinary menu, which the button keeps.
             unsafe { button.setMenu(Some(&menu)) };
         }
+        let tile = CGRect::new(CGPoint::ZERO, TILE);
+        let pencil = self.pencil(main, tag, &item.name);
+        let tile = NSView::initWithFrame(NSView::alloc(main), tile);
+        tile.addSubview(&button);
+        tile.addSubview(&pencil);
+        button.setFrame(tile.bounds());
+        // Right after the name. The button counts from the top, and its neighbour from the bottom.
+        if let Some(cell) = button.cell() {
+            let text = cell.titleRectForBounds(button.bounds());
+            let width = name.width.min(text.size.width - 2.0 * PENCIL);
+            let corner = CGPoint::new(
+                (TILE.width + width) / 2.0,
+                TILE.height - text.origin.y - (name.height + PENCIL) / 2.0,
+            );
+            pencil.setFrame(CGRect::new(corner, CGSize::new(PENCIL, PENCIL)));
+        }
+        tile
+    }
+
+    /// Changes the name of a Mac.
+    fn pencil(&self, main: MainThreadMarker, tag: isize, name: &str) -> Retained<NSButton> {
+        let title = NSString::from_str(&format!("Rename {name}"));
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            ns_string!("square.and.pencil"),
+            Some(&title),
+        );
+        let target: &AnyObject = &self.controller;
+        // SAFETY: the controller implements `rename:` for a button, and lives as long as the window.
+        let button = unsafe {
+            NSButton::buttonWithImage_target_action(
+                &image.unwrap_or_default(),
+                Some(target),
+                Some(sel!(rename:)),
+                main,
+            )
+        };
+        button.setTag(tag);
+        button.setBordered(false);
+        button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        button.setToolTip(Some(&title));
+        button.setAccessibilityLabel(Some(&title));
         button
     }
 

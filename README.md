@@ -34,7 +34,8 @@ The reasons behind the design are in [docs/adr](docs/adr).
    Accessibility. Note the code it shows; `./rdd code daemon.yaml` in `/Library/RemoteDesktop` shows it again.
 4. On your own Mac: open `Porthole.app`. It finds the host through the Tailscale app. Click the host, compare the code, and log in
    with your macOS password. Both Macs then remember each other. See
-   [ADR 0007](docs/adr/0007-finding-and-pairing.md).
+   [ADR 0007](docs/adr/0007-finding-and-pairing.md). The pencil next to a host's name gives it a name that only you see. If you
+   have set up the host again, right-click it, choose Forget Its Code, and compare the new one.
 
 Every device that connects needs Tailscale 1.106 or newer, because the host refuses connections without post-quantum encryption. See
 [ADR 0009](docs/adr/0009-post-quantum.md).
