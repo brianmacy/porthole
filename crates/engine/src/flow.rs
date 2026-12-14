@@ -8,6 +8,9 @@ const MIN_WINDOW: usize = 64 * 1024;
 const MEMORY: f64 = 10.0;
 /// How much more than exactly fills the connection may be on the way. Less would leave it idle at times.
 const FILL: f64 = 1.25;
+/// Big changes are sent in pieces that take the connection about this long.
+const PIECE: f64 = 0.05;
+const MAX_PIECE: usize = 1024 * 1024;
 
 /// Counts what is on the way to the viewer, and measures how much fits without waiting in a queue: the highest speed
 /// times the shortest delay. The network's own limit is no help, because it grows until something gets lost.
@@ -45,9 +48,19 @@ struct Measured {
 }
 
 impl Flow {
+    /// In bytes per second, or 0 as long as it is not known.
+    fn speed(&self) -> f64 {
+        self.speeds.iter().map(|m| m.value).fold(0.0, f64::max)
+    }
+
+    /// About how many bytes a single update should have at most, so that the viewer sees something soon.
+    pub fn piece(&self) -> usize {
+        ((self.speed() * PIECE) as usize).clamp(MIN_WINDOW, MAX_PIECE)
+    }
+
     /// How many bytes may be on the way.
     pub fn window(&self) -> usize {
-        let speed = self.speeds.iter().map(|m| m.value).fold(0.0, f64::max);
+        let speed = self.speed();
         let delay = self.delays.iter().map(|m| m.value).reduce(f64::min);
         ((speed * delay.unwrap_or(0.0) * FILL) as usize).max(MIN_WINDOW)
     }
@@ -158,6 +171,42 @@ mod tests {
             let alone = delay + update as f64 / speed;
             assert!(worst < alone * 3.0, "{worst} s instead of {alone} s");
             assert!(reached > speed * 0.6, "{reached} of {speed} bytes/s");
+        }
+    }
+    /// Sends one change of `bytes` through the same kind of connection. Returns the longest time in which the viewer
+    /// shows nothing new, and how long it takes altogether.
+    fn refresh(speed: f64, delay: f64, mut bytes: usize) -> (f64, f64) {
+        let mut flow = Flow::default();
+        let mut arrivals = VecDeque::new();
+        let (mut free_at, mut last, mut longest) = (0.0_f64, 0.0, 0.0_f64);
+        for step in 0.. {
+            let now = f64::from(step) / 10_000.0;
+            while let Some((sequence, _)) = arrivals.pop_front_if(|(_, at)| *at <= now) {
+                flow.shown(sequence, now);
+                longest = longest.max(now - last);
+                last = now;
+            }
+            if bytes == 0 && arrivals.is_empty() {
+                break;
+            }
+            if bytes > 0 && flow.has_room(now) {
+                let piece = flow.piece().min(bytes);
+                bytes -= piece;
+                free_at = free_at.max(now) + piece as f64 / speed;
+                arrivals.push_back((flow.send(piece, now), free_at + delay));
+            }
+        }
+        (longest, last)
+    }
+
+    #[test]
+    fn a_big_change_shows_up_bit_by_bit() {
+        let bytes = 4_100_000;
+        for (speed, delay) in [(20e6, 0.008), (5e6, 0.03), (2e6, 0.08), (700e3, 0.02)] {
+            let (longest, total) = refresh(speed, delay, bytes);
+            assert!(longest < 0.15, "{longest} s at {speed} bytes/s");
+            let at_once = bytes as f64 / speed + delay;
+            assert!(total < at_once * 1.5, "{total} s instead of {at_once} s");
         }
     }
 }

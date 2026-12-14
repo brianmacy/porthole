@@ -18,6 +18,10 @@ use crate::picture::{Frame, Grid, Picture, Rect};
 /// The fastest of zstd's normal levels.
 const LEVEL: i32 = 1;
 const DISTANCE: usize = 4;
+/// Changes of up to this many tiles are never split, because they are small in any case.
+const FEW: usize = 64;
+/// A guess for the first big change: half of a tile's pixels.
+const TILE_BYTES: usize = 2048;
 
 /// Why a change could not be made or applied.
 #[derive(Debug)]
@@ -57,6 +61,8 @@ pub struct Sent {
     pub moved: usize,
     /// Tiles with new pixels.
     pub replaced: usize,
+    /// Tiles that are still different at the viewer, because the change was too big for one piece.
+    pub left: usize,
 }
 
 /// The host's side.
@@ -65,6 +71,10 @@ pub struct Sender {
     /// What the viewer has after applying everything sent.
     viewer: Picture,
     compressor: Compressor<'static>,
+    /// How many bytes a new tile took last time, after compression.
+    tile_bytes: usize,
+    /// Where the next piece of a big change begins, so that every part of the screen gets its turn.
+    next: usize,
 }
 
 impl Sender {
@@ -74,6 +84,8 @@ impl Sender {
             grid: Grid::new(size.width(), size.height()),
             viewer: Picture::new(size.width(), size.height()),
             compressor: Compressor::new(LEVEL)?,
+            tile_bytes: TILE_BYTES,
+            next: 0,
         })
     }
 
@@ -82,8 +94,9 @@ impl Sender {
         self.viewer.fingerprint()
     }
 
-    /// What the viewer needs to show `now`, or `None` if it already does.
-    pub fn update(&mut self, now: &Frame<'_>) -> Result<Option<Sent>, Error> {
+    /// What the viewer needs to show `now`, or `None` if it already does. A change that takes many more bytes than `piece`
+    /// comes in several pieces. Call this again for the next one, with the newest frame.
+    pub fn update(&mut self, now: &Frame<'_>, piece: usize) -> Result<Option<Sent>, Error> {
         let before = self.viewer.frame();
         if now.size() != before.size() {
             return Err(Error::WrongSize);
@@ -93,9 +106,20 @@ impl Sender {
             return Ok(None);
         }
         let distance = self.grid.scrolled(now, &before, &changed).unwrap_or(0);
-        let (moved, replaced): (Vec<usize>, Vec<usize>) = changed
+        let (moved, mut replaced): (Vec<usize>, Vec<usize>) = changed
             .iter()
             .partition(|tile| distance != 0 && self.grid.moved(now, &before, **tile, distance));
+
+        let most = (piece / self.tile_bytes.max(1)).max(FEW);
+        let left = replaced.len().saturating_sub(most);
+        if left > 0 {
+            let first = replaced.partition_point(|tile| *tile < self.next);
+            replaced.rotate_left(first);
+            replaced.truncate(most);
+            self.next = replaced.last().map_or(0, |tile| tile + 1);
+            // The viewer reads them in this order.
+            replaced.sort_unstable();
+        }
 
         // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
         let mut body = (distance as i32).to_le_bytes().to_vec();
@@ -113,13 +137,17 @@ impl Sender {
             }
         }
         let body = self.compressor.compress(&body)?;
-        for tile in &changed {
+        if replaced.len() >= FEW {
+            self.tile_bytes = body.len() / replaced.len();
+        }
+        for tile in moved.iter().chain(&replaced) {
             self.viewer.take_tile(now, &self.grid.area(*tile));
         }
         Ok(Some(Sent {
             body,
             moved: moved.len(),
             replaced: replaced.len(),
+            left,
         }))
     }
 }
@@ -267,7 +295,7 @@ mod tests {
         #[track_caller]
         fn show(&mut self, bytes: &[u8]) -> Option<(Sent, Vec<Rect>)> {
             let frame = Frame::new(bytes, WIDTH * 4, WIDTH, HEIGHT).unwrap();
-            let sent = self.sender.update(&frame).unwrap()?;
+            let sent = self.sender.update(&frame, usize::MAX).unwrap()?;
             let areas = self.receiver.apply(&sent.body).unwrap();
             let shown = self.receiver.picture().frame();
             for y in 0..HEIGHT {
@@ -295,6 +323,49 @@ mod tests {
         assert_eq!((sent.moved, sent.replaced), (0, 1));
         assert_eq!(areas.len(), 1);
         assert!(sent.body.len() < 2000, "{} bytes", sent.body.len());
+    }
+
+    #[test]
+    fn a_big_change_comes_in_pieces_that_add_up() {
+        let piece = 40_000;
+        let mut pair = Pair::new();
+        let noise = |seed: u32| {
+            let mut state = seed;
+            let next = || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            };
+            std::iter::repeat_with(next)
+                .take(WIDTH * HEIGHT * 4)
+                .collect::<Vec<u8>>()
+        };
+        let mut bytes = noise(1);
+        let mut changed_last = 0;
+        for step in 1.. {
+            // The top never stands still, and still the bottom arrives.
+            if step < 30 {
+                let top = WIDTH * 32 * 4;
+                bytes[..top].copy_from_slice(&noise(step)[..top]);
+            }
+            let frame = Frame::new(&bytes, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+            let Some(sent) = pair.sender.update(&frame, piece).unwrap() else {
+                break;
+            };
+            assert!(sent.replaced <= FEW, "{sent:?}");
+            let areas = pair.receiver.apply(&sent.body).unwrap();
+            assert!(!areas.is_empty());
+            let bottom = pair.receiver.picture().frame().row(0, HEIGHT - 1, WIDTH);
+            if changed_last == 0 && bottom == frame.row(0, HEIGHT - 1, WIDTH) {
+                changed_last = step;
+            }
+        }
+        // 22 x 16 tiles.
+        assert!((1..=8).contains(&changed_last), "{changed_last}");
+        assert!(pair.show(&bytes).is_none());
+        assert_eq!(
+            pair.sender.fingerprint(),
+            pair.receiver.picture().fingerprint()
+        );
     }
 
     #[test]
@@ -356,7 +427,7 @@ mod tests {
     fn a_frame_of_another_size_is_refused() {
         let bytes = vec![0; 640 * 400 * 4];
         let frame = Frame::new(&bytes, 640 * 4, 640, 400).unwrap();
-        let result = Sender::new(size()).unwrap().update(&frame);
+        let result = Sender::new(size()).unwrap().update(&frame, usize::MAX);
         assert!(matches!(result, Err(Error::WrongSize)));
     }
 }

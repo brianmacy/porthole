@@ -55,7 +55,8 @@ the encryption are on from step 1.
 2. It compares each frame with **what the viewer has confirmed or will surely get**, not just with the last frame. So a
    slow connection skips frames and never builds a queue.
 3. It sends moved areas and changed tiles in the post-quantum QUIC connection from S9.
-4. The viewer applies a change as one piece, so you never see half of it.
+4. The viewer applies a change as one piece, so you never see half of it. Only big changes come in several pieces, so that
+   something happens on a slow connection.
 
 Keys and mouse have their own stream and never wait behind pixels.
 

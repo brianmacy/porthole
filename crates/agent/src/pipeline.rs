@@ -90,16 +90,17 @@ impl<P: Picture> Pipeline<P> {
         self.changed.notify_one();
     }
 
-    fn next(&self) -> Result<Option<(P, f64)>> {
+    /// The newest picture, when it arrived, and how much of it to send at once.
+    fn next(&self) -> Result<Option<(P, f64, usize)>> {
         let mut state = self.lock();
         loop {
             if let Some(result) = state.end.take() {
                 return result.map(|()| None);
             }
             if state.flow.has_room(mac_sys::now())
-                && let Some(newest) = state.newest.take()
+                && let Some((picture, arrived)) = state.newest.take()
             {
-                return Ok(Some(newest));
+                return Ok(Some((picture, arrived, state.flow.piece())));
             }
             state = self
                 .changed
@@ -111,14 +112,19 @@ impl<P: Picture> Pipeline<P> {
     /// Sends updates until [`Pipeline::end`].
     pub fn run(&self, size: Size, updates: &UnboundedSender<Update>) -> Result<()> {
         let mut sender = Sender::new(size)?;
-        while let Some((picture, arrived)) = self.next()? {
+        while let Some((picture, arrived, piece)) = self.next()? {
             let started = mac_sys::now();
-            let sent = picture.read(|frame| sender.update(frame))??;
+            let sent = picture.read(|frame| sender.update(frame, piece))??;
             let displayed = picture.displayed();
-            // Give it back to macOS.
-            drop(picture);
             let Some(sent) = sent else { continue };
             let mut state = self.lock();
+            if sent.left > 0 && state.newest.is_none() {
+                // The rest comes from this one, unless there is a newer one by then.
+                state.newest = Some((picture, arrived));
+            } else {
+                // Give it back to macOS.
+                drop(picture);
+            }
             let sequence = state.flow.send(sent.body.len(), mac_sys::now());
             state
                 .report
@@ -146,12 +152,20 @@ mod tests {
 
     use super::*;
 
-    /// A picture with a single color.
-    struct Plain(Vec<u8>);
+    struct Plain {
+        bytes: Vec<u8>,
+        width: usize,
+        height: usize,
+    }
 
     impl Plain {
+        /// With a single color.
         fn new(color: u8) -> Self {
-            Self(vec![color; 640 * 400 * 4])
+            Self {
+                bytes: vec![color; 640 * 400 * 4],
+                width: 640,
+                height: 400,
+            }
         }
     }
 
@@ -161,7 +175,8 @@ mod tests {
         }
 
         fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
-            let frame = Frame::new(&self.0, 640 * 4, 640, 400).context("too short")?;
+            let frame = Frame::new(&self.bytes, self.width * 4, self.width, self.height)
+                .context("too short")?;
             Ok(look(&frame))
         }
     }
@@ -194,10 +209,51 @@ mod tests {
                 y: 0,
                 width: 640,
                 height: 400
-            }) == expected.0
+            }) == expected.bytes
         );
 
         pipeline.end(Err(anyhow::anyhow!("no more pictures")));
         assert!(worker.join().unwrap().is_err());
+    }
+    #[test]
+    fn a_big_picture_arrives_in_pieces_without_another_one() {
+        let (width, height) = (1280, 800);
+        let size = Size::new(width as u16, height as u16).unwrap();
+        // Noise, which does not get any smaller.
+        let mut state = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        });
+        let picture = Plain {
+            bytes: noise.take(width * height * 4).collect(),
+            width,
+            height,
+        };
+        let expected = picture.bytes.clone();
+        let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+        let (send, mut updates) = unbounded_channel();
+        let worker = thread::spawn({
+            let pipeline = pipeline.clone();
+            move || pipeline.run(size, &send)
+        });
+        let mut viewer = Receiver::new(size).unwrap();
+        pipeline.show(picture);
+        let all = engine::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut pieces = 0;
+        while viewer.picture().from(&all) != expected {
+            let update = updates.blocking_recv().unwrap();
+            viewer.apply(&update.body).unwrap();
+            pipeline.shown(update.sequence);
+            pieces += 1;
+        }
+        assert!(pieces > 2, "{pieces}");
+        pipeline.end(Ok(()));
+        worker.join().unwrap().unwrap();
     }
 }

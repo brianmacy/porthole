@@ -14,6 +14,9 @@
    window, or switching windows on a slow WAN. The exact pixels follow once the picture settles.
 4. **When we use video, we use normal rate control tuned for speed, not Apple's low-latency mode,** which is slower.
 5. **The exact path moves from M2 to M1 and comes before video.** It is both faster and simpler.
+6. **A big change travels in pieces** (added 2026-12-14). Each takes the connection about 50 ms, and the viewer shows it as
+   soon as it arrives. In the first real sessions 4.1 MB went out as one change, and the window stood still for 5.8 s.
+   The price is that a big change appears from top to bottom instead of all at once.
 
 ## Results
 

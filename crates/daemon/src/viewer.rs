@@ -309,7 +309,7 @@ mod tests {
         for number in 0..count {
             let pixels = pixels(number);
             let frame = Frame::new(&pixels, 800 * 4, 800, 600).unwrap();
-            let body = sender.update(&frame)?.unwrap().body;
+            let body = sender.update(&frame, usize::MAX)?.unwrap().body;
             let sequence = number as u64;
             let update = FromAgent::Update(Update { sequence, body });
             mux::write(&mut stream, &update).await?;
