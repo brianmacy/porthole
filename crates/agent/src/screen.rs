@@ -51,10 +51,10 @@ impl Screen {
             Some(display) => display,
             none => {
                 let max = (Size::MAX.width(), Size::MAX.height());
-                none.insert(Virtual::create(&self.config.name, max)?)
+                none.insert(Virtual::create(&self.config.name, max, self.config.hertz)?)
             }
         };
-        display.resize(size.width(), size.height(), self.config.hertz)?;
+        display.resize(size.width(), size.height())?;
         // Attached displays show exactly what the viewer does.
         let attached = others(display.id)?;
         if !attached.is_empty() {

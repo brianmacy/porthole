@@ -23,6 +23,9 @@ use objc2_foundation::{NSArray, NSString};
 const SETTLE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
 const MAX_DISPLAYS: u32 = 32;
+/// Every new display starts with this many pixels, which macOS remembers as a Retina display. Any other first size would
+/// have twice as many points for a moment, and apps would save window positions that are off the real screen.
+const FIRST_SIZE: (usize, usize) = (2560, 1600);
 
 /// Displays that show something now.
 pub fn active() -> Result<Vec<u32>> {
@@ -51,25 +54,36 @@ pub fn origin(display: u32) -> (f64, f64) {
 
 /// Makes `copies` show what `original` shows, until this program ends or `original` is gone.
 pub fn mirror(original: u32, copies: &[u32]) -> Result<()> {
+    configure(cg::CGConfigureOption::ForAppOnly, |change| {
+        for copy in copies {
+            // SAFETY: `configure` passes a configuration that was begun.
+            let error = unsafe { cg::CGConfigureDisplayMirrorOfDisplay(change, *copy, original) };
+            check("mirror a display", error)?;
+        }
+        Ok(())
+    })
+}
+
+/// Applies all changes of `prepare` at once, or none of them.
+fn configure(
+    option: cg::CGConfigureOption,
+    prepare: impl FnOnce(cg::CGDisplayConfigRef) -> Result<()>,
+) -> Result<()> {
     let mut change: cg::CGDisplayConfigRef = std::ptr::null_mut();
     // SAFETY: `change` is a valid place for the new configuration.
-    check("begin mirroring", unsafe {
+    check("begin a display change", unsafe {
         cg::CGBeginDisplayConfiguration(&mut change)
     })?;
-    for copy in copies {
-        // SAFETY: `change` was begun above and not completed or cancelled yet.
-        let error = unsafe { cg::CGConfigureDisplayMirrorOfDisplay(change, *copy, original) };
-        if let Err(e) = check("mirror a display", error) {
-            // SAFETY: as above. It is not used after this.
-            check("cancel mirroring", unsafe {
-                cg::CGCancelDisplayConfiguration(change)
-            })?;
-            return Err(e);
-        }
+    if let Err(e) = prepare(change) {
+        // SAFETY: `change` was begun above and not completed or cancelled yet. It is not used after this.
+        check("cancel a display change", unsafe {
+            cg::CGCancelDisplayConfiguration(change)
+        })?;
+        return Err(e);
     }
     // SAFETY: as above. Completing ends the use of `change`.
-    check("apply mirroring", unsafe {
-        cg::CGCompleteDisplayConfiguration(change, cg::CGConfigureOption::ForAppOnly)
+    check("apply a display change", unsafe {
+        cg::CGCompleteDisplayConfiguration(change, option)
     })
 }
 
@@ -95,19 +109,28 @@ pub struct Virtual {
     display: MainThreadBound<Retained<AnyObject>>,
     /// For the other functions here.
     pub id: u32,
+    hertz: f64,
 }
 
 impl Virtual {
-    /// Creates a display that can have up to `max` pixels. [`Virtual::resize`] makes it usable.
+    /// Creates a display that can have up to `max` pixels and shows `hertz` pictures per second, and waits until macOS uses
+    /// it. [`Virtual::resize`] gives it the right size.
     ///
     /// Uses private CoreGraphics classes. Their method names and types were read from the Objective-C runtime of
     /// macOS itself.
-    pub fn create(name: &str, max: (usize, usize)) -> Result<Self> {
+    pub fn create(name: &str, max: (usize, usize), hertz: f64) -> Result<Self> {
         let max = (u32::try_from(max.0)?, u32::try_from(max.1)?);
-        run_on_main(|main| Self::create_on(main, name, max))
+        let display = run_on_main(|main| Self::create_on(main, name, max, hertz))?;
+        display.change(FIRST_SIZE, cg::CGConfigureOption::Permanently)?;
+        Ok(display)
     }
 
-    fn create_on(main: MainThreadMarker, name: &str, (width, height): (u32, u32)) -> Result<Self> {
+    fn create_on(
+        main: MainThreadMarker,
+        name: &str,
+        (width, height): (u32, u32),
+        hertz: f64,
+    ) -> Result<Self> {
         let descriptor_class = class(c"CGVirtualDisplayDescriptor")?;
         let display_class = class(c"CGVirtualDisplay")?;
         let queue: *const DispatchQueue = DispatchQueue::main();
@@ -140,16 +163,21 @@ impl Virtual {
             Ok(Self {
                 display: MainThreadBound::new(display, main),
                 id,
+                hertz,
             })
         }
     }
 
     /// Switches to a size in pixels, if necessary, and waits until macOS uses it. Everything is drawn at twice the size, as on a
     /// Retina display.
-    pub fn resize(&self, width: usize, height: usize, hertz: f64) -> Result<()> {
+    pub fn resize(&self, width: usize, height: usize) -> Result<()> {
+        self.change((width, height), cg::CGConfigureOption::ForAppOnly)
+    }
+
+    fn change(&self, (width, height): (usize, usize), option: cg::CGConfigureOption) -> Result<()> {
         if pixels(self.id) != Some((width, height)) {
             let points = (u32::try_from(width / 2)?, u32::try_from(height / 2)?);
-            run_on_main(|main| self.offer(main, points, hertz))?;
+            run_on_main(|main| self.offer(main, points))?;
         }
         until("list the virtual display", || {
             Ok(active()?.contains(&self.id))
@@ -160,11 +188,16 @@ impl Virtual {
             let Some(mode) = find_mode(self.id, width, height) else {
                 return Ok(false);
             };
-            // SAFETY: the mode belongs to this display, and no options are passed. The change ends with this
-            // program.
-            let error = unsafe { cg::CGDisplaySetDisplayMode(self.id, Some(&mode), None) };
             // For a moment, macOS may still list a size that it no longer has.
-            refused = check("switch the virtual display's size", error).err();
+            refused = configure(option, |change| {
+                // SAFETY: `configure` passes a configuration that was begun, the mode belongs to this display, and no
+                // options are passed.
+                let error = unsafe {
+                    cg::CGConfigureDisplayWithDisplayMode(change, self.id, Some(&mode), None)
+                };
+                check("switch the virtual display's size", error)
+            })
+            .err();
             Ok(refused.is_none())
         });
         switched.map_err(|e| refused.unwrap_or(e))?;
@@ -174,14 +207,14 @@ impl Virtual {
     }
 
     /// Replaces the sizes that the display offers.
-    fn offer(&self, main: MainThreadMarker, (width, height): (u32, u32), hertz: f64) -> Result<()> {
+    fn offer(&self, main: MainThreadMarker, (width, height): (u32, u32)) -> Result<()> {
         let settings_class = class(c"CGVirtualDisplaySettings")?;
         let mode_class = class(c"CGVirtualDisplayMode")?;
         // SAFETY: as in `create_on`.
         let applied: Bool = unsafe {
             let mode: Allocated<AnyObject> = msg_send![mode_class, alloc];
             let mode: Option<Retained<AnyObject>> =
-                msg_send![mode, initWithWidth: width, height: height, refreshRate: hertz];
+                msg_send![mode, initWithWidth: width, height: height, refreshRate: self.hertz];
             let mode = mode.context("macOS refused the virtual display's size")?;
             let settings: Retained<AnyObject> = msg_send![settings_class, new];
             let _: () = msg_send![&settings, setHiDPI: 1_u32];

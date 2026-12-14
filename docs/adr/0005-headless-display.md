@@ -89,7 +89,11 @@ make typing cheap to send.
 ## What this means for the design
 
 - **The process that makes a virtual display must handle app events**, or it never sees the display's modes.
-- **Select the HiDPI mode after creating the display.** macOS may start it without HiDPI.
+- **Select the HiDPI mode after creating the display, for good and always for the same first size.** Otherwise macOS starts
+  each new display without HiDPI, so with twice as many points for 0.1 to 0.4 s. On 2026-12-14 Siri's window (Command-Space)
+  saved a position on such a display. It was off the real screen, and the window then jumped in and out seven times per
+  second whenever it was open. After a HiDPI display, macOS switches to other sizes directly. Only the very first display on
+  a Mac still starts wrong. `cargo run -p mac-sys --example sizes` checks this.
 - **Mirror for this process only** (`kCGConfigureForAppOnly`). The virtual display and the mirroring end with the process,
   so a crash gives an attached monitor its normal picture back.
 - **Read changed areas as dictionaries.** Apple's header promises `NSValue`. Others see the same on macOS 27
