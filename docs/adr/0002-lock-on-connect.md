@@ -63,8 +63,8 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The agent locks by itself when the time is up, even if the daemon is gone.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
-- Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, and the host locked
-  only after 30 s. Now it locks within 10 ms.
+- Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host
+  would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far.
 - Known gap: if the connection is lost in the second or two between logging in at the login page and the first picture of the
   desktop, nothing locks that desktop until the next viewer connects or macOS does it.
 

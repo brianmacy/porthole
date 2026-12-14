@@ -41,6 +41,6 @@ remembered.
 | The mini appears in the list without any settings | yes |
 | The code in the app equals the one on the mini, read over SSH | yes |
 | A device is not remembered before the login | yes |
-| The second connection asks nothing | yes, the picture came 0.15 s after the click |
+| The second connection asks nothing | yes, the host answered 0.2 s after the window opened |
 | A host with another key, a stolen certificate, a classical key | refused, in tests on one Mac |
 | A device is remembered after the login | in tests on one Mac; not yet on the mini |

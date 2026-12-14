@@ -1,8 +1,8 @@
 # M1 plan: a first version you can use
 
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
-starts at boot are installed; a restart has not been tested. Locking on connect and on closing
-the window work. Locking after a lost connection, and staying unlocked while the window changes its size, are not tested on the
+starts at boot are installed; a restart has not been tested. Locking on connect works, and the
+mini hears when the window is closed. Locking from an unlocked desktop, after a lost connection, and staying unlocked while the window changes its size, are not tested on the
 mini yet. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 Measurements with named apps are still to come.
 
