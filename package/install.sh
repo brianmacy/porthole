@@ -44,7 +44,9 @@ if is_loaded "system/$DAEMON_ID" && cmp -s build "$ROOT/build"; then
 fi
 
 stop_all
-mkdir -p "$ROOT"/{keys,state,run,log}
+# launchd makes the folder for the SSH socket anew, as after an update of macOS that removed it.
+rm -rf "$ROOT/run"
+mkdir -p "$ROOT"/{keys,state,log}
 # New files, because an old one would keep its permissions. The second app is its name from before.
 rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build,common.sh,restart.sh,agent.yaml,daemon.yaml}
 ditto --noqtn "$APP_NAME.app" "$ROOT/$APP_NAME.app"
@@ -53,8 +55,11 @@ cp daemon.yaml common.sh restart.sh "$ROOT/"
 sed "s/uid: 501 /uid: $SERVICE_UID /" agent.yaml > "$ROOT/agent.yaml"
 choose
 chown -R "$OWNER":wheel "$ROOT"
-chown -R "$SERVICE_UID":wheel "$ROOT"/{keys,state,run}
-chmod 700 "$ROOT"/{keys,state}
+chown -R "$SERVICE_UID":wheel "$ROOT"/{keys,state}
+chmod 700 "$ROOT/keys"
+# The agents of all users connect to a socket in there. The files are only for their owner.
+chmod 711 "$ROOT/state"
+find "$ROOT/state" -type f -exec chmod 600 {} +
 touch "$ROOT"/log/{agent,rdd,ssh}.log
 chown root:wheel "$ROOT/log" "$ROOT"/log/{agent,ssh}.log
 chown "$SERVICE_UID":wheel "$ROOT/log/rdd.log"
@@ -81,7 +86,7 @@ restart_login_page
 # Last, so that the next try does everything again if something above went wrong.
 install -o "$OWNER" -g wheel -m 644 build "$ROOT/build"
 echo "Installed. Allow $APP_NAME under Screen & System Audio Recording and Accessibility, if you have not yet."
-echo "If this Mac is not on your tailnet yet, $ROOT/run/status.yaml shows a link for signing in."
+echo "If this Mac is not on your tailnet yet, $ROOT/state/status.yaml shows a link for signing in."
 echo "When you first connect, $VIEWER_NAME on your other Mac must show this code: $CODE"
 if grep -q '^block_restarts: *true' "$INSTALLED"; then
     echo "Restart this Mac only over SSH, with $ROOT/restart.sh. Otherwise it waits for the disk password."

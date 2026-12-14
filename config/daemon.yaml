@@ -1,7 +1,7 @@
 # Technical settings of rdd, the service on the host. Paths are relative to where it starts.
 log: warn,rdd=info,tailnet=info
 choices: choices.yaml               # who may connect; written by Porthole's settings
-status: run/status.yaml             # for Porthole's settings; written by rdd
+status: state/status.yaml           # for Porthole's settings; written by rdd
 tailnet:
   auth_key_file: keys/auth-key      # joins without signing in, if it exists; delete it afterwards
   state_file: state/node.json       # the node's own keys
@@ -19,13 +19,13 @@ transport:
   mtu: 1252                         # fits Tailscale's 1280-byte packets
   idle_timeout_ms: 10000
 agent:
-  socket: run/agent.sock
+  socket: state/agent.sock
   console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen
 # SSH, if it is among the choices, by macOS's own sshd. It asks for the key or the password of a macOS user as always, and
 # never listens on a port itself.
 ssh:
   port: 22
-  socket: run/ssh.sock              # launchd starts sshd for each connection to it
+  socket: run/ssh.sock              # launchd makes it, and starts sshd for each connection
   host_keys: [/etc/ssh/ssh_host_ed25519_key.pub]  # announced to the tailnet for `tailscale ssh`
   max_connections: 10
 # Closing the viewer's window locks the Mac at once. A lost connection locks it after this time, unless the viewer is back

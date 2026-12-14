@@ -33,8 +33,12 @@ programs only if this app brings another build. Otherwise it writes the choices 
 | File | Readable by | Why |
 |---|---|---|
 | `choices.yaml` | everyone on the Mac | the settings show it, and the agent of every user needs it |
-| `run/status.yaml` | the service's user | a sign-in link lets whoever opens it take the node into their tailnet |
-| `keys`, `state` | the service's user | private keys |
+| `state/status.yaml` | the service's user | a sign-in link lets whoever opens it take the node into their tailnet |
+| `keys`, `state/node.json` | the service's user | private keys |
+| `state/agent.sock` | everyone may connect, but the service answers only whoever is on the screen | the agents of all users |
+
+Only launchd uses `run`, for the SSH socket. An update of macOS removed that folder on 2026-12-14, launchd made a new one that belongs
+to root, and the service could not put its own socket there any more. So it does not depend on that folder now.
 
 ## Locking yourself out
 

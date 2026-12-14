@@ -1,7 +1,7 @@
 # Settings of rd-agent, which runs at the host's login page and in each user's login session.
 log: warn,rd_agent=info,mac_sys::app=info
 daemon:
-  socket: /Library/RemoteDesktop/run/agent.sock
+  socket: /Library/RemoteDesktop/state/agent.sock
   uid: 501                          # the user that rdd runs as (`id -u`)
 choices: /Library/RemoteDesktop/choices.yaml
 console: /dev/console               # belongs to whoever is on the screen
