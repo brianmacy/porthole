@@ -17,6 +17,10 @@
 6. **A big change travels in pieces** (added 2026-12-14). Each takes the connection about 50 ms, and the viewer shows it as
    soon as it arrives. In the first real sessions 4.1 MB went out as one change, and the window stood still for 5.8 s.
    The price is that a big change appears from top to bottom instead of all at once.
+7. **The mouse pointer is not part of the picture** (added 2026-12-14). The viewer draws it, so it follows the hand at once. The
+   host sends its shape whenever that changes, such as at the edge of a window, but not before the user has logged in. Asking
+   macOS whether it has changed takes 1 µs, so the host does that every 20 ms. Reading the shape (about 1 ms) uses
+   `NSCursor.currentSystemCursor`, which Apple wants to remove one day. Then the pointer would stay an arrow.
 
 ## Results
 

@@ -17,8 +17,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
-    NSFontWeightSemibold, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindow,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSCursor, NSEvent, NSEventMask, NSEventType,
+    NSFont, NSFontWeightSemibold, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -33,7 +33,7 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
-use crate::{keyboard, porthole};
+use crate::{cursor::Image, keyboard, porthole};
 
 /// Blue, green, red, unused: the order in which the host captures.
 const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
@@ -131,11 +131,47 @@ define_class!(
     }
 );
 
+define_class!(
+    /// The contents, which have the host's pointer instead of this Mac's.
+    // SAFETY: NSView may be subclassed, and Contents does not implement Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RefCell<Option<Retained<NSCursor>>>]
+    struct Contents;
+
+    impl Contents {
+        // SAFETY: the signature matches NSView, which lets subclasses override it.
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if let Some(pointer) = &*self.ivars().borrow() {
+                self.addCursorRect_cursor(self.bounds(), pointer);
+            }
+        }
+    }
+);
+
+impl Contents {
+    /// `None` is this Mac's own arrow.
+    fn set_pointer(&self, window: &NSWindow, pointer: Option<Retained<NSCursor>>) {
+        let at = window.mouseLocationOutsideOfEventStream();
+        let size = self.bounds().size;
+        let inside = (0.0..size.width).contains(&at.x) && (0.0..size.height).contains(&at.y);
+        if inside && window.isKeyWindow() {
+            // At once, and while a button is pressed, when macOS does not look at the areas.
+            let arrow = NSCursor::arrowCursor;
+            pointer.clone().unwrap_or_else(arrow).set();
+        }
+        self.ivars().replace(pointer);
+        window.invalidateCursorRectsForView(self);
+    }
+}
+
 /// An open window, usable from any thread except the main one. Dropping it closes it.
 pub struct Window(MainThreadBound<Parts>);
 
 struct Parts {
     window: Retained<NSWindow>,
+    contents: Retained<Contents>,
     /// The window does not keep it.
     _delegate: Retained<Delegate>,
     monitor: Retained<AnyObject>,
@@ -174,14 +210,27 @@ impl Window {
         });
     }
 
+    /// Makes the mouse pointer look like the host's while it is in the window, until there is a message.
+    pub fn set_pointer(&self, pointer: &Image) -> Result<()> {
+        run_on_main(|main| {
+            let Parts {
+                window, contents, ..
+            } = self.0.get(main);
+            contents.set_pointer(window, Some(pointer.cursor()?));
+            Ok(())
+        })
+    }
+
     /// Says in the middle of the window why there is no picture, or why it stands still. `None` takes that away.
     pub fn set_message(&self, message: Option<(&str, &str)>) {
         run_on_main(|main| {
             let Parts {
                 window,
+                contents,
                 message: old,
                 ..
             } = self.0.get(main);
+            contents.set_pointer(window, None);
             if let Some(old) = old.take() {
                 old.removeFromSuperview();
             }
@@ -235,7 +284,10 @@ impl Parts {
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
         let painter = Painter::new()?;
-        let view = window.contentView().context("the window has no contents")?;
+        let view = Contents::alloc(main).set_ivars(RefCell::default());
+        // SAFETY: plain NSView init on a freshly allocated object.
+        let view: Retained<Contents> = unsafe { msg_send![super(view), init] };
+        window.setContentView(Some(&view));
         painter.layer.setFrame(view.bounds());
         painter.layer.setContentsScale(window.backingScaleFactor());
         painter.layer.setAutoresizingMask(
@@ -253,6 +305,7 @@ impl Parts {
         NSApplication::sharedApplication(main).activate();
         let parts = Self {
             window,
+            contents: view,
             _delegate: delegate,
             monitor,
             message: RefCell::default(),

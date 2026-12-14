@@ -16,7 +16,7 @@ use zstd::bulk::{Compressor, Decompressor};
 use crate::picture::{Frame, Grid, Picture, Rect};
 
 /// The fastest of zstd's normal levels.
-const LEVEL: i32 = 1;
+pub(crate) const LEVEL: i32 = 1;
 const DISTANCE: usize = 4;
 /// Changes of up to this many tiles are never split, because they are small in any case.
 const FEW: usize = 64;

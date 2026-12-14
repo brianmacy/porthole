@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use mux::Identity;
-use proto::{Clipboard, FromAgent, FromViewer, Size, ToAgent, ToViewer, VERSION};
+use proto::{Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, VERSION};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -88,13 +88,13 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     let device = Identity::of_peer(connection)?;
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
     let hello = greet(&mut from_viewer).await;
-    let result = match hello.and_then(|size| host.devices.check(device).map(|()| size)) {
-        Ok(size) => {
+    let result = match hello.and_then(|hello| host.devices.check(device).map(|()| hello)) {
+        Ok(hello) => {
             // Not before, because a new device connects once only to learn who we are.
             host.take_over(connection);
             let number = host.guest().arrive(device);
             let streams = (&mut to_viewer, &mut from_viewer);
-            let result = pictures(connection, host, (device, number), size, streams).await;
+            let result = pictures(connection, host, (device, number), hello, streams).await;
             host.guest().leave(number, has_left(connection));
             result
         }
@@ -120,14 +120,15 @@ fn log_text(direction: &str, clipboard: &Clipboard) {
     }
 }
 
-async fn greet(from_viewer: &mut RecvStream) -> Result<Size> {
+/// Returns the viewer's version and the screen it would like.
+async fn greet(from_viewer: &mut RecvStream) -> Result<(u16, Size)> {
     match timeout(PATIENCE, mux::read(from_viewer)).await?? {
         FromViewer::Hello { version, size } => {
             ensure!(
-                version == VERSION,
+                (OLDEST..=VERSION).contains(&version),
                 "the host speaks version {VERSION}, the viewer {version}"
             );
-            Ok(size)
+            Ok((version, size))
         }
         other => bail!("expected a hello, not {other:?}"),
     }
@@ -137,7 +138,7 @@ async fn pictures(
     connection: &Connection,
     host: &Host,
     (device, number): (Identity, u64),
-    size: Size,
+    (version, size): (u16, Size),
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
     let Ok(mut agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
@@ -172,6 +173,11 @@ async fn pictures(
                         host.devices
                             .pair(device, connection.remote_address().ip())?;
                     }
+                }
+                // An older viewer would not know what that is.
+                FromAgent::Cursor(_) if version < VERSION => {}
+                FromAgent::Cursor(cursor) => {
+                    mux::write(to_viewer, &ToViewer::Cursor(cursor)).await?;
                 }
                 FromAgent::ClipboardReady => {
                     mux::write(to_viewer, &ToViewer::ClipboardReady).await?;
@@ -218,7 +224,7 @@ mod tests {
 
     use engine::{Frame, Picture, Receiver, Sender};
     use mux::{HOST_NAME, Keys, Side, Transport};
-    use proto::Update;
+    use proto::{Cursor, Update};
     use tokio::net::UnixStream;
 
     use super::*;
@@ -446,6 +452,34 @@ mod tests {
             );
             sent.unwrap();
             assert!(there.unwrap() == ToAgent::Clipboard(message));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_viewers_hear_about_the_pointer() {
+        let daemon = Daemon::start("pointer", None);
+        let cursor = Cursor {
+            width: 2,
+            height: 1,
+            x: 1,
+            y: 0,
+            body: vec![1, 2, 3],
+        };
+        for (version, expected) in [
+            (OLDEST, ToViewer::ClipboardReady),
+            (VERSION, ToViewer::Cursor(cursor.clone())),
+        ] {
+            let mut agent = daemon.agent().await;
+            let (_connection, _send, mut receive) = daemon.viewer(version).await;
+            mux::read::<ToAgent>(&mut agent).await.unwrap();
+            let started = FromAgent::Started { size: size() };
+            let pointer = FromAgent::Cursor(cursor.clone());
+            for message in [started, pointer, FromAgent::ClipboardReady] {
+                mux::write(&mut agent, &message).await.unwrap();
+            }
+            mux::read::<ToViewer>(&mut receive).await.unwrap();
+            let next = mux::read::<ToViewer>(&mut receive).await.unwrap();
+            assert_eq!(next, expected);
         }
     }
 

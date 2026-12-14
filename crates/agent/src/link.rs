@@ -13,10 +13,11 @@ use mac_sys::{
     animations,
     capture::{Capture, Captured, Event},
     clipboard::Clipboard as Board,
+    cursor,
     power::Awake,
     session::{self, State},
 };
-use proto::{FromAgent, Size, ToAgent, Update};
+use proto::{Cursor, FromAgent, Size, ToAgent, Update};
 use serde::Deserialize;
 use tokio::{
     net::{
@@ -40,6 +41,8 @@ use crate::{
 
 /// How soon to try again after a problem, or while the daemon does not run.
 const RETRY: Duration = Duration::from_secs(1);
+/// How soon to notice that the mouse pointer looks different.
+const POINTER_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,6 +247,7 @@ async fn pictures(
     });
     let (clipboard, mut copied) = clipboard.connect();
     let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
+    let (pointer, mut pointers) = watch::channel(None);
     let outgoing = async {
         let mut open = Some(open);
         loop {
@@ -266,6 +270,11 @@ async fn pictures(
                     visible.set(true);
                     FromAgent::Open
                 }
+                // Only the newest one counts.
+                Ok(()) = pointers.changed() => match pointers.borrow_and_update().clone() {
+                    Some(cursor) => FromAgent::Cursor(cursor),
+                    None => continue,
+                },
                 () = clipboard_ready.notified() => FromAgent::ClipboardReady,
                 Some(message) = copied.recv() => FromAgent::Clipboard(message),
             };
@@ -287,9 +296,44 @@ async fn pictures(
         result = outgoing => result,
         result = incoming => result,
         result = share(&clipboard, &visible, &clipboard_ready) => result,
+        result = follow(&visible, &pointer) => result,
     };
     pipeline.end(Ok(()));
     worker.await?.and(result)
+}
+
+/// Tells the viewer what the mouse pointer looks like, but only once its user may see the desktop.
+async fn follow(visible: &Cell<bool>, pointer: &watch::Sender<Option<Cursor>>) -> Result<End> {
+    let (mut seed, mut last) = (None, None);
+    loop {
+        sleep(POINTER_POLL).await;
+        let now = cursor::seed();
+        if !visible.get() || (now.is_some() && now == seed) {
+            continue;
+        }
+        seed = now;
+        let image = spawn_blocking(|| cursor::current(Cursor::MAX_SIDE)).await?;
+        let image = match image {
+            Ok(image) => image,
+            Err(e) => {
+                // The old one stays, and the next one may work.
+                warn!("no pointer: {e:#}");
+                continue;
+            }
+        };
+        if image != last {
+            if let Some(image) = &image {
+                pointer.send_replace(Some(Cursor {
+                    width: image.width,
+                    height: image.height,
+                    x: image.x,
+                    y: image.y,
+                    body: engine::pack(&image.pixels)?,
+                }));
+            }
+            last = image;
+        }
+    }
 }
 
 /// Lets the viewer use the clipboard, but only while its user sees the desktop: not at the login page, and not while the

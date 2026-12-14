@@ -65,6 +65,9 @@ root at the login page, so whoever can write files as you can then also run prog
 `ssh YOU@HOST` and `tailscale ssh YOU@HOST` work with the host's Tailscale name. If the host's settings allow Tailscale SSH, the Tailscale users on your list get
 through to it, and then macOS asks for your key or password as always. Nothing listens on a port of the Mac itself.
 
+`scp FILE YOU@HOST:Desktop/` copies a file the same way, and so do `sftp` and `rsync`. They all go through Tailscale without its command
+in front.
+
 **Restart the host from anywhere on your tailnet** like this:
 
 ```bash

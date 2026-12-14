@@ -4,6 +4,7 @@ pub mod animations;
 pub mod app;
 pub mod capture;
 pub mod clipboard;
+pub mod cursor;
 pub mod devices;
 pub mod display;
 pub mod input;

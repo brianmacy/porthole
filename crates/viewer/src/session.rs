@@ -15,6 +15,7 @@ use clipboard::Clipboard;
 use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
+    cursor::Image,
     window::{Event, Painter, Window},
 };
 use mux::{HOST_NAME, Identity, Keys, Transport};
@@ -436,6 +437,13 @@ async fn show(
                 // What the user copied before they logged in, too.
                 ToViewer::ClipboardReady => clipboard.open(true).await,
                 ToViewer::Clipboard(message) => clipboard.receive(message).await,
+                ToViewer::Cursor(cursor) => window.set_pointer(&Image {
+                    width: cursor.width,
+                    height: cursor.height,
+                    x: cursor.x,
+                    y: cursor.y,
+                    pixels: engine::unpack(&cursor)?,
+                })?,
                 ToViewer::Goodbye { reason } => bail!(reason),
                 ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
             }

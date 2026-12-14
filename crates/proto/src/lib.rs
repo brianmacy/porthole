@@ -5,8 +5,10 @@
 
 use std::fmt;
 
-/// Both sides must use the same version.
-pub const VERSION: u16 = 3;
+/// The viewer must use this version, or at least [`OLDEST`].
+pub const VERSION: u16 = 4;
+/// Viewers that the host still understands, so that it can be updated first. They get no [`Cursor`].
+pub const OLDEST: u16 = 3;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -93,6 +95,59 @@ pub struct Update {
     pub sequence: u64,
     /// Compressed change.
     pub body: Vec<u8>,
+}
+
+/// What the host's mouse pointer looks like. The viewer draws it, so that it follows the hand at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cursor {
+    /// In pixels, with 2x2 for every point. At least 1, at most [`Cursor::MAX_SIDE`].
+    pub width: u16,
+    /// The same.
+    pub height: u16,
+    /// The pixel that points at something, from the left.
+    pub x: u16,
+    /// The same, from the top.
+    pub y: u16,
+    /// Compressed pixels, for the engine.
+    pub body: Vec<u8>,
+}
+
+impl Cursor {
+    /// Longest side in pixels.
+    pub const MAX_SIDE: u16 = 512;
+    /// Bytes per pixel.
+    pub const PIXEL: usize = 4;
+    const MAX_BODY: usize =
+        Self::MAX_SIDE as usize * Self::MAX_SIDE as usize * Self::PIXEL * 17 / 16;
+
+    /// How many bytes its pixels have.
+    pub fn bytes(&self) -> usize {
+        usize::from(self.width) * usize::from(self.height) * Self::PIXEL
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let numbers = [self.width, self.height, self.x, self.y];
+        let writer = numbers.iter().fold(Writer::new(CURSOR), |writer, number| {
+            writer.put(&number.to_le_bytes())
+        });
+        writer.put(&self.body).finish()
+    }
+
+    fn decode(contents: Vec<u8>) -> Result<Self, Error> {
+        let mut reader = Reader(&contents);
+        let (width, height) = (reader.u16()?, reader.u16()?);
+        let (x, y) = (reader.u16()?, reader.u16()?);
+        if width.max(height) > Self::MAX_SIDE || x >= width || y >= height {
+            return Err(Error::Malformed);
+        }
+        Ok(Self {
+            width,
+            height,
+            x,
+            y,
+            body: reader.0.to_vec(),
+        })
+    }
 }
 
 /// What the user does. Coordinates are pixels of the picture.
@@ -223,6 +278,8 @@ pub enum ToViewer {
     },
     /// The picture changed.
     Update(Update),
+    /// The mouse pointer looks like this from now on.
+    Cursor(Cursor),
     /// The user has logged in, so the host's clipboard can be used from now on.
     ClipboardReady,
     /// From the agent.
@@ -271,6 +328,8 @@ pub enum FromAgent {
     Open,
     /// The picture changed.
     Update(Update),
+    /// The mouse pointer looks like this from now on.
+    Cursor(Cursor),
     /// For the viewer.
     ClipboardReady,
     /// For the viewer.
@@ -323,6 +382,7 @@ const CLIPBOARD_READY: u8 = 15;
 const CLIPBOARD_OFFER: u8 = 16;
 const CLIPBOARD_FETCH: u8 = 17;
 const CLIPBOARD_TEXT: u8 = 18;
+const CURSOR: u8 = 19;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -592,6 +652,7 @@ impl Message for ToViewer {
             UPDATE => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
+            CURSOR => Some(8 + Cursor::MAX_BODY),
             _ => Clipboard::limit(kind),
         }
     }
@@ -604,6 +665,7 @@ impl Message for ToViewer {
                 reader.finish(Self::Welcome { size })
             }
             UPDATE => Update::decode(contents).map(Self::Update),
+            CURSOR => Cursor::decode(contents).map(Self::Cursor),
             GOODBYE => Ok(Self::Goodbye {
                 reason: text(contents)?,
             }),
@@ -616,6 +678,7 @@ impl Message for ToViewer {
         match self {
             Self::Welcome { size } => Writer::new(WELCOME).size(*size).finish(),
             Self::Update(update) => update.encode(),
+            Self::Cursor(cursor) => cursor.encode(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Goodbye { reason } => Writer::new(GOODBYE).text(reason).finish(),
@@ -680,6 +743,7 @@ impl Message for FromAgent {
             UPDATE => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
+            CURSOR => Some(8 + Cursor::MAX_BODY),
             _ => Clipboard::limit(kind),
         }
     }
@@ -695,6 +759,7 @@ impl Message for FromAgent {
             }
             OPEN => Reader(&contents).finish(Self::Open),
             UPDATE => Update::decode(contents).map(Self::Update),
+            CURSOR => Cursor::decode(contents).map(Self::Cursor),
             GOODBYE => Ok(Self::Failed {
                 reason: text(contents)?,
             }),
@@ -708,6 +773,7 @@ impl Message for FromAgent {
             Self::Started { size } => Writer::new(STARTED).size(*size).finish(),
             Self::Open => Writer::new(OPEN).finish(),
             Self::Update(update) => update.encode(),
+            Self::Cursor(cursor) => cursor.encode(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
@@ -803,6 +869,15 @@ mod tests {
             survives(FromAgent::Clipboard(clipboard.clone()));
             survives(ToViewer::Clipboard(clipboard));
         }
+        let cursor = Cursor {
+            width: 56,
+            height: 80,
+            x: 55,
+            y: 0,
+            body: vec![1, 2, 3],
+        };
+        survives(FromAgent::Cursor(cursor.clone()));
+        survives(ToViewer::Cursor(cursor));
         survives(FromAgent::ClipboardReady);
         survives(ToViewer::ClipboardReady);
         survives(ToViewer::Welcome { size: size() });
@@ -872,6 +947,21 @@ mod tests {
             repeated: false,
         };
         assert_eq!(format!("{:?}", FromViewer::Input(key)), "Input(Key)");
+    }
+
+    #[test]
+    fn refuses_impossible_pointers() {
+        let decode = |numbers: [u16; 4]| {
+            let contents = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+            ToViewer::decode(CURSOR, contents).map(|_| ())
+        };
+        assert_eq!(decode([512, 1, 511, 0]), Ok(()));
+        for numbers in [[0, 1, 0, 0], [1, 0, 0, 0], [513, 1, 0, 0], [1, 513, 0, 0]] {
+            assert_eq!(decode(numbers), Err(Error::Malformed));
+        }
+        for numbers in [[8, 8, 8, 0], [8, 8, 0, 8]] {
+            assert_eq!(decode(numbers), Err(Error::Malformed));
+        }
     }
 
     #[test]
