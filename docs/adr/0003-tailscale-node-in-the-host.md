@@ -32,6 +32,12 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
 
+Versions are upstream's number and the number of our release on top of it, such as `0.8.0+brianmacy.1`. The node reports that to
+Tailscale, and the release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The tag has no `v` in front, because
+upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
+raise the version there, tag it, and change the tag here. To try a change before that, build with
+`--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`.
+
 ## Results
 
 | Measurement | Result |

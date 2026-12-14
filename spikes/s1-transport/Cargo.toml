@@ -8,6 +8,6 @@ license.workspace = true
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
-tailscale = { version = "0.8.0", path = "../../forks/tailscale-rs" }
+tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.1" }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

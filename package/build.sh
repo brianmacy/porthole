@@ -9,7 +9,7 @@ APP=$OUT/$APP_NAME.app
 VIEWER=$OUT/$VIEWER_NAME.app
 export MACOSX_DEPLOYMENT_TARGET=26.0
 
-cargo build --release --workspace
+cargo build --release --workspace --locked
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/MacOS "$VIEWER/Contents/Resources"
 cp target/release/rd-agent "$APP/Contents/MacOS/"

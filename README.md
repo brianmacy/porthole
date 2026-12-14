@@ -19,7 +19,7 @@ goes through the same node. Pure Rust, for macOS 26 and newer on Apple silicon.
 | `proto` | the messages, with size limits |
 | `engine` | finding and applying changes |
 | `mux` | keys, encryption and sending messages |
-| `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) in `forks/` |
+| `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
 
 The reasons behind the design are in [docs/adr](docs/adr).
@@ -38,11 +38,8 @@ The reasons behind the design are in [docs/adr](docs/adr).
 Every device that connects needs Tailscale 1.106 or newer, because the host refuses connections without post-quantum encryption. See
 [ADR 0009](docs/adr/0009-post-quantum.md).
 
-Building needs our fork of tailscale-rs. Its `main` is upstream's with our changes, [one branch for each](docs/adr/0003-tailscale-node-in-the-host.md#our-fork):
-
-```bash
-git clone https://github.com/brianmacy/tailscale-rs forks/tailscale-rs
-```
+The build fetches a fixed version of [our fork of tailscale-rs](docs/adr/0003-tailscale-node-in-the-host.md#our-fork), such as
+`0.8.0+brianmacy.1`.
 
 This installer is for testing: the admin who runs it owns the programs, and the agent runs as root at the login page. Whoever can
 write files as that admin can therefore also run programs as root.

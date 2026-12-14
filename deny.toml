@@ -26,3 +26,5 @@ wildcards = "deny"
 [sources]
 unknown-git = "deny"
 unknown-registry = "deny"
+allow-git = ["https://github.com/brianmacy/tailscale-rs"]
+required-git-spec = "tag"
