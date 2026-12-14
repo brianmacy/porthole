@@ -300,8 +300,7 @@ impl ThisMac {
         }
         let mut text = match change {
             Change::Off => {
-                "Nobody can reach this Mac through Porthole any more, and neither over its SSH."
-                    .to_owned()
+                "Nobody can reach this Mac through Porthole any more, not even with SSH.".to_owned()
             }
             Change::Update(_) => return None,
             Change::On(new) => {
@@ -329,6 +328,19 @@ impl ThisMac {
         Some(text)
     }
 
+    /// Asks whether the user wants `change`, and how to answer yes.
+    pub fn question(change: &Change) -> (&'static str, &'static str) {
+        match change {
+            Change::Off => ("Turn off connections to this Mac?", "Turn Off"),
+            Change::On(_) | Change::Update(_) => ("Apply these settings?", "Apply"),
+        }
+    }
+
+    /// Whether others can connect to this Mac.
+    pub fn is_on(&self) -> bool {
+        self.now.on
+    }
+
     /// Forgets what the user has changed and not applied.
     pub fn revert(&mut self) {
         *self = Self::new(self.config.clone(), self.now.clone());
@@ -350,9 +362,14 @@ impl ThisMac {
             title: "Update".to_owned(),
             rows: vec![Row {
                 mark: None,
-                title: "This app comes with another version of the service".to_owned(),
-                note: "Updating keeps your settings. Whoever is connected is cut off for a few seconds."
-                    .to_owned(),
+                title: "The service has a different version".to_owned(),
+                note: if self.is_edited() {
+                    "Apply or revert your changes first. Applying them also updates the service."
+                } else {
+                    "Updating keeps your settings. Whoever is connected is cut off for a few seconds."
+                }
+                .to_owned(),
+                is_wrong: false,
                 control: Control::Button(Button {
                     id: UPDATE,
                     title: title.to_owned(),
@@ -368,6 +385,7 @@ impl ThisMac {
             mark: None,
             title: title.to_owned(),
             note: note.to_owned(),
+            is_wrong: false,
             control,
         };
         let enabled = self.busy.is_none();
@@ -397,6 +415,7 @@ impl ThisMac {
         }];
         if *on {
             let problem = self.change().err().filter(|_| !users.trim().is_empty());
+            let is_wrong = problem.is_some();
             let note = match problem {
                 Some(e) => format!("{e:#}."),
                 None => {
@@ -410,7 +429,10 @@ impl ThisMac {
                 enabled,
             };
             let mut rows = vec![
-                row("People who can connect", &note, field),
+                Row {
+                    is_wrong,
+                    ..row("People who can connect", &note, field)
+                },
                 row(
                     "Allow Tailscale SSH",
                     "For the same people. macOS still asks for a key or a password.",
@@ -420,8 +442,8 @@ impl ThisMac {
             if self.now.encrypted {
                 rows.push(row(
                     "Block ordinary restarts",
-                    "With FileVault, nobody can connect after one until somebody types the disk password here. \
-                     Restarting over SSH and updates of macOS still work.",
+                    "After a restart, nobody can connect until somebody types the disk password here. Updates of macOS and \
+                     Porthole’s own restart command over SSH still work.",
                     switch(BLOCK_RESTARTS, *block_restarts),
                 ));
             }
@@ -439,6 +461,7 @@ impl ThisMac {
             mark: Some(mark),
             title: title.to_owned(),
             note,
+            is_wrong: false,
             control,
         };
         let name = &self.now.choices.name;
@@ -447,11 +470,14 @@ impl ThisMac {
                 Mark::Good,
                 "Ready",
                 format!("Your other Macs show it as {name}, with this code."),
-                Control::Value(code.clone()),
+                Control::Value {
+                    name: "Code of this Mac".to_owned(),
+                    text: code.clone(),
+                },
             )],
             Some((Phase::SignIn(_), _)) => vec![row(
                 Mark::Attention,
-                "Not on your tailnet yet",
+                "Not signed in to Tailscale yet",
                 "Sign in to Tailscale to add this Mac.".to_owned(),
                 Control::Button(Button {
                     id: SIGN_IN,
@@ -461,13 +487,13 @@ impl ThisMac {
             )],
             Some((Phase::Joining, _)) => vec![row(
                 Mark::Attention,
-                "Connecting to your tailnet…",
+                "Connecting to Tailscale…",
                 String::new(),
                 Control::None,
             )],
             None => vec![row(
                 Mark::Attention,
-                "Porthole can’t see how it is doing",
+                "Status unknown",
                 if self.now.outdated {
                     "The service has another version than this app."
                 } else {
@@ -486,19 +512,23 @@ impl ThisMac {
         }
         let change = self.change();
         let is_edited = self.is_edited();
+        // An update does that too.
+        let is_pending = is_edited || self.update().is_none();
         let note = match &change {
             _ if self.busy.is_some() => "macOS asks for the password of an administrator.",
-            Ok(Some(Change::On(_))) if is_edited && self.update().is_some() => {
-                "Applying your changes also updates the service."
+            Err(_) => "Enter who can connect before you apply this.",
+            Ok(Some(_)) if !is_pending => "Nothing to apply.",
+            Ok(None) => "Nothing to apply.",
+            Ok(Some(_)) if !self.now.on => "Not applied yet.",
+            Ok(Some(_)) if is_edited => {
+                "Not applied yet. Applying cuts off whoever is connected for a few seconds."
             }
-            Ok(Some(_)) if !is_edited => {
-                "FileVault has been turned on or off. Apply the settings again."
+            Ok(Some(_)) if self.now.blocked => {
+                "Restarts are still blocked. Apply the settings again."
             }
-            Ok(Some(_)) => "Your changes are not applied yet.",
-            Err(_) => "Check who can connect before you apply this.",
-            Ok(None) => "Changes need the password of an administrator.",
+            Ok(Some(_)) => "Restarts are not blocked yet. Apply the settings again.",
         };
-        let can_apply = matches!(change, Ok(Some(_)));
+        let can_apply = is_pending && matches!(change, Ok(Some(_)));
         let apply = if self.busy == Some(APPLY) {
             "Applying…"
         } else {
@@ -712,9 +742,13 @@ mod tests {
         assert_eq!(buttons(&mac), (false, true));
         mac.revert();
         assert_eq!(buttons(&mac), (true, false));
-        // Not something that the user has changed.
+        // An update makes up for this too.
         mac.now.encrypted = false;
-        assert_eq!(buttons(&mac), (true, true));
+        assert_eq!(buttons(&mac), (true, false));
+        mac.now.outdated = false;
+        assert!(button(&mac, APPLY).unwrap().1);
+        assert!(!button(&mac, REVERT).unwrap().1);
+        mac.now.outdated = true;
         mac.now.encrypted = true;
         mac.set_busy(Some(UPDATE));
         assert_eq!(buttons(&mac), (false, false));

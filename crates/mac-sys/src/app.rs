@@ -9,7 +9,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSMenu, NSMenuItem, NSWorkspace,
+    NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuItem, NSWorkspace,
 };
 use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string};
 
@@ -105,12 +105,24 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         let item = NSMenuItem::new(main);
         let menu = NSMenu::initWithTitle(NSMenu::alloc(main), title);
         for (title, action, key) in items {
+            if title.is_empty() {
+                menu.addItem(&NSMenuItem::separatorItem(main));
+                continue;
+            }
             // SAFETY: NSApplication, its delegate, windows and text fields implement these for a menu item.
-            unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
+            let item =
+                unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
+            if *action == sel!(hideOtherApplications:) {
+                item.setKeyEquivalentModifierMask(
+                    NSEventModifierFlags::Command | NSEventModifierFlags::Option,
+                );
+            }
         }
         item.setSubmenu(Some(&menu));
         bar.addItem(&item);
+        menu
     };
+    let line = (ns_string!(""), sel!(hide:), ns_string!(""));
     add(
         ns_string!("Porthole"),
         &[
@@ -119,12 +131,25 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
                 sel!(orderFrontStandardAboutPanel:),
                 ns_string!(""),
             ),
+            line,
             (
                 ns_string!("Settings…"),
                 sel!(showSettings:),
                 ns_string!(","),
             ),
+            line,
             (ns_string!("Hide Porthole"), sel!(hide:), ns_string!("h")),
+            (
+                ns_string!("Hide Others"),
+                sel!(hideOtherApplications:),
+                ns_string!("h"),
+            ),
+            (
+                ns_string!("Show All"),
+                sel!(unhideAllApplications:),
+                ns_string!(""),
+            ),
+            line,
             (
                 ns_string!("Quit Porthole"),
                 sel!(terminate:),
@@ -137,13 +162,16 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         ns_string!("Edit"),
         &[
             (ns_string!("Undo"), sel!(undo:), ns_string!("z")),
+            // A capital letter means Shift.
+            (ns_string!("Redo"), sel!(redo:), ns_string!("Z")),
+            line,
             (ns_string!("Cut"), sel!(cut:), ns_string!("x")),
             (ns_string!("Copy"), sel!(copy:), ns_string!("c")),
             (ns_string!("Paste"), sel!(paste:), ns_string!("v")),
             (ns_string!("Select All"), sel!(selectAll:), ns_string!("a")),
         ],
     );
-    add(
+    let windows = add(
         ns_string!("Window"),
         &[
             (ns_string!("Close"), sel!(performClose:), ns_string!("w")),
@@ -159,5 +187,7 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
             ),
         ],
     );
+    // macOS lists the open windows there.
+    NSApplication::sharedApplication(main).setWindowsMenu(Some(&windows));
     bar
 }

@@ -10,6 +10,7 @@ use mac_sys::{
     settings::{
         self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
     },
+    window::Answers,
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
@@ -33,6 +34,8 @@ const FAREWELL: Duration = Duration::from_secs(1);
 /// Where the user can allow it.
 const ACCESSIBILITY: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+const SCREEN_RECORDING: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
 
 /// The settings window shows how this Mac is doing.
 const REFRESH: Duration = Duration::from_secs(1);
@@ -41,14 +44,17 @@ const SEND_SHORTCUTS: Id = 1;
 const ASK_MACOS: Id = 2;
 const KEYBOARD: Id = 3;
 const THIS_MAC: Id = 4;
+/// Buttons of the main window.
+const OPEN_TAILSCALE: Id = 1;
+const SET_UP: Id = 2;
 const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
 
 pub enum Event {
     App(app::Event),
     Choice(Choice),
     Setting(settings::Choice),
-    /// Whether macOS's own shortcuts shall go to the hosts.
-    Shortcuts(bool),
+    /// Whether macOS's own shortcuts shall go to the hosts. The user wants to connect to the one with this id.
+    Shortcuts(String, bool),
     Found(Result<Option<Tailnet>>),
     /// The user's name for the host with this id.
     Named(String, String),
@@ -60,6 +66,8 @@ pub enum Event {
     Looked(Result<Option<ThisMac>>),
     /// The user knows what this change means.
     Confirmed(Change),
+    /// The user wants to allow it for the service.
+    ScreenRecording,
     /// Whether the user went through with the change.
     Changed(Result<bool>),
 }
@@ -128,7 +136,9 @@ pub async fn run(
         running: JoinSet::new(),
     };
     desk.show();
-    desk.offer_shortcuts();
+    desk.set_up_shortcuts();
+    // The main window helps with setting it up.
+    desk.look_at_this_mac();
     loop {
         tokio::select! {
             _ = ticks.tick() => desk.look_around(),
@@ -166,16 +176,13 @@ impl Desk {
             }
             // They may have been in System Settings.
             Event::App(app::Event::Returned) => self.show_settings(),
-            Event::App(app::Event::Settings) => {
-                if !self.settings_open {
-                    self.settings_open = true;
-                    self.look_at_this_mac();
-                }
-                self.show_settings();
-                self.settings_window.bring_forward();
-            }
+            Event::App(app::Event::Settings) => self.open_settings(),
             Event::Setting(choice) => self.set(choice),
-            Event::Shortcuts(on) => self.use_shortcuts(on),
+            Event::ScreenRecording => self.open(SCREEN_RECORDING),
+            Event::Shortcuts(id, on) => {
+                self.use_shortcuts(on);
+                self.meet(&id);
+            }
             Event::Looked(Ok(this_mac)) => {
                 // Nobody would look for an update under Keyboard.
                 if this_mac.as_ref().is_some_and(|it| it.update().is_some()) {
@@ -184,6 +191,8 @@ impl Desk {
                 self.this_mac = this_mac;
                 self.show_settings();
             }
+            // It does not matter to whoever only wants to connect.
+            Event::Looked(Err(e)) if !self.settings_open => warn!("{e:#}"),
             Event::Looked(Err(e)) => {
                 self.tell_in_settings("Porthole can’t tell how this Mac is set up", &e)
             }
@@ -198,7 +207,18 @@ impl Desk {
             }
             Event::Choice(Choice::Rename(id)) => self.ask_name(id),
             Event::Named(id, name) => self.rename(id, &name),
-            Event::Choice(Choice::Act) => self.open("tailscale://"),
+            Event::Choice(Choice::Act(SET_UP)) => {
+                self.pane = THIS_MAC;
+                self.open_settings();
+            }
+            Event::Choice(Choice::Act(_)) => {
+                if let Err(e) = app::open("tailscale://") {
+                    warn!("{e:#}");
+                    let text = "Install it from the App Store or from tailscale.com, and sign in.";
+                    self.window
+                        .ask("Tailscale did not open", text, Answers::Ok, |_| {});
+                }
+            }
             Event::Found(mut found) => {
                 self.searching = false;
                 match &mut found {
@@ -229,6 +249,15 @@ impl Desk {
         true
     }
 
+    fn open_settings(&mut self) {
+        if !self.settings_open {
+            self.settings_open = true;
+            self.look_at_this_mac();
+        }
+        self.show_settings();
+        self.settings_window.bring_forward();
+    }
+
     fn open(&self, url: &str) {
         if let Err(e) = app::open(url) {
             self.tell("That did not open", &e);
@@ -237,13 +266,14 @@ impl Desk {
 
     fn tell(&self, title: &str, error: &Error) {
         warn!("{title}: {error:#}");
-        self.window.ask(title, &format!("{error:#}."), None, |_| {});
+        self.window
+            .ask(title, &format!("{error:#}."), Answers::Ok, |_| {});
     }
 
     fn tell_in_settings(&self, title: &str, error: &Error) {
         warn!("{title}: {error:#}");
         self.settings_window
-            .ask(title, &format!("{error:#}."), None, |_| {});
+            .ask(title, &format!("{error:#}."), Answers::Ok, |_| {});
     }
 
     /// Does what the user wants in the settings window.
@@ -295,6 +325,7 @@ impl Desk {
         let Some(warning) = this_mac.warning(&change) else {
             return self.make(change);
         };
+        let (title, yes) = ThisMac::question(&change);
         let send = self.send.clone();
         let answer = move |yes| {
             if yes {
@@ -302,9 +333,8 @@ impl Desk {
                 drop(send.send(Event::Confirmed(change)));
             }
         };
-        let buttons = Some(("Change It", "Cancel"));
-        self.settings_window
-            .ask("Could this lock you out?", &warning, buttons, answer);
+        let answers = Answers::Careful(yes, "Cancel");
+        self.settings_window.ask(title, &warning, answers, answer);
     }
 
     fn make(&mut self, change: Change) {
@@ -332,13 +362,21 @@ impl Desk {
                 let text = "macOS asks whether “Porthole Host” may record the screen and control this Mac. Allow both in \
                             System Settings, under Privacy & Security → Screen & System Audio Recording, and \
                             Accessibility. Until then, others see no picture and can’t type or click.";
+                let answers = Answers::Usual("Open System Settings…", "Later");
+                let send = self.send.clone();
+                let answer = move |yes| {
+                    if yes {
+                        // Nobody listens only while the program ends.
+                        drop(send.send(Event::ScreenRecording));
+                    }
+                };
                 self.settings_window
-                    .ask("One more step", text, None, |_| {});
+                    .ask("One more step", text, answers, answer);
             }
             Ok(true) if updating => {
                 let text = "Your settings are the same as before.";
                 self.settings_window
-                    .ask("The service is updated", text, None, |_| {});
+                    .ask("The service is updated", text, Answers::Ok, |_| {});
             }
             Ok(true) => {}
             Err(e) if updating => self.tell_in_settings("The service could not be updated", &e),
@@ -347,24 +385,27 @@ impl Desk {
         self.look_at_this_mac();
     }
 
-    /// Asks the user when the app runs for the first time.
-    fn offer_shortcuts(&mut self) {
+    /// Does with the shortcuts what the user wants, as far as that is known.
+    fn set_up_shortcuts(&mut self) {
         if let Some(on) = self.settings.shortcuts() {
-            return keyboard::take_shortcuts(on);
-        }
-        if input::is_allowed() {
+            keyboard::take_shortcuts(on);
+        } else if input::is_allowed() {
             // Whoever has allowed it already wants it.
-            return self.use_shortcuts(true);
+            self.use_shortcuts(true);
         }
+    }
+
+    /// Asks the user before they connect for the first time. Then goes on with the Mac with this `id`.
+    fn ask_about_shortcuts(&self, id: String) {
         let text = "They and other shortcuts of macOS would then work on the remote Mac while you use its window, instead \
                     of here. macOS will ask you to turn on Porthole under Accessibility.\n\nYou can change this later in \
                     Porthole’s settings.";
         let send = self.send.clone();
         // Nobody listens only while the program ends.
-        let answer = move |yes| drop(send.send(Event::Shortcuts(yes)));
-        let buttons = Some(("Send Them", "Keep Them Here"));
+        let answer = move |yes| drop(send.send(Event::Shortcuts(id, yes)));
+        let answers = Answers::Usual("Send Them", "Keep Them Here");
         self.window
-            .ask(&format!("{SHORTCUTS}?"), text, buttons, answer);
+            .ask(&format!("{SHORTCUTS}?"), text, answers, answer);
     }
 
     fn use_shortcuts(&mut self, on: bool) {
@@ -394,11 +435,12 @@ impl Desk {
             mark: None,
             title: SHORTCUTS.to_owned(),
             note: if on && allowed {
-                "They and other shortcuts of macOS work on the remote Mac while you use its window."
+                "These and other macOS shortcuts work on the remote Mac while you use its window."
             } else {
-                "They and other shortcuts of macOS stay on this Mac."
+                "These and other macOS shortcuts stay on this Mac."
             }
             .to_owned(),
+            is_wrong: false,
             control: Control::Switch {
                 id: SEND_SHORTCUTS,
                 on,
@@ -410,6 +452,7 @@ impl Desk {
                 mark: Some(Mark::Attention),
                 title: "macOS does not allow this yet".to_owned(),
                 note: "Turn on Porthole under Privacy & Security → Accessibility.".to_owned(),
+                is_wrong: false,
                 control: Control::Button(Button {
                     id: ASK_MACOS,
                     title: "Open System Settings…".to_owned(),
@@ -464,8 +507,15 @@ impl Desk {
     fn connect(&mut self, id: &str) {
         if let Some(session) = self.sessions.get(id) {
             session.show();
-            return;
+        } else if self.settings.shortcuts().is_none() {
+            self.ask_about_shortcuts(id.to_owned());
+        } else {
+            self.meet(id);
         }
+    }
+
+    /// Asks the Mac for its key before the first real connection.
+    fn meet(&mut self, id: &str) {
         let host = self.host(id).cloned();
         let Some(host) = host.filter(|_| !self.meeting.iter().any(|busy| busy == id)) else {
             return;
@@ -529,7 +579,12 @@ impl Desk {
             Ok(key) => key,
             Err(e) => {
                 self.meeting.retain(|id| *id != host.id);
-                return self.tell(&format!("{name} doesn’t answer"), &e);
+                warn!("{name}: {e:#}");
+                let title = format!("{name} doesn’t answer");
+                let text = format!(
+                    "Check that it is switched on and connected to Tailscale, then try again.\n\n({e:#})"
+                );
+                return self.window.ask(&title, &text, Answers::Ok, |_| {});
             }
         };
         match self.known.key(&host.id) {
@@ -541,23 +596,23 @@ impl Desk {
                 self.meeting.retain(|id| *id != host.id);
                 warn!(name, "the host has another key than before");
                 let text = format!(
-                    "It has a different key than last time, so Porthole did not connect. If you have set up {name} \
+                    "Its code is different from last time, so Porthole did not connect. If you have set up {name} \
                      again, right-click it, choose Forget Its Code, and compare the new one."
                 );
                 let title = format!("This may not be {name}");
-                self.window.ask(&title, &text, None, |_| {});
+                self.window.ask(&title, &text, Answers::Ok, |_| {});
             }
             None => {
                 let text = format!(
-                    "Compare this code with the one that {name} showed when you installed Porthole there:\n\n{}\n\nThen \
-                     log in with your macOS password on {name}. It will remember this Mac.",
+                    "On {name}, the code is in Porthole → Settings → This Mac. It must be the same as this \
+                     one:\n\n{}\n\nThen log in with your macOS password for {name}.",
                     key.code()
                 );
                 let title = format!("Is this {name}?");
                 let send = self.send.clone();
                 let answer = move |yes| drop(send.send(Event::Answered(host, key, yes)));
-                self.window
-                    .ask(&title, &text, Some(("Connect", "Cancel")), answer);
+                let answers = Answers::Careful("Codes Match", "Cancel");
+                self.window.ask(&title, &text, answers, answer);
             }
         }
     }
@@ -592,30 +647,38 @@ impl Desk {
     }
 
     fn contents(&self) -> Contents {
-        let message = |title: &str, text: String, button: Option<&str>| Contents::Message {
+        let message = |title: &str, text: String, buttons: &[(Id, &str)]| Contents::Message {
             title: title.to_owned(),
             text,
-            button: button.map(str::to_owned),
+            buttons: buttons
+                .iter()
+                .map(|&(id, title)| (id, title.to_owned()))
+                .collect(),
         };
+        // Whoever opens the app on the Mac that they want to reach looks for this.
+        let set_up = (SET_UP, "Let Others Connect to This Mac…");
+        let can_set_up = self.this_mac.as_ref().is_some_and(|it| !it.is_on());
+        let set_up = if can_set_up { &[set_up][..] } else { &[] };
         let tailnet = match &self.found {
-            None => return message("Looking for your Macs", String::new(), None),
-            Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), None),
+            None => return message("Looking for your Macs", String::new(), &[]),
+            Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), set_up),
             Some(Ok(None)) => {
-                let text = "Porthole reaches your Macs through the Tailscale app on this Mac.";
-                let button = Some("Open Tailscale");
-                return message("Tailscale isn’t connected", text.to_owned(), button);
+                let text =
+                    "To reach your other Macs, install the Tailscale app on this Mac and sign in.";
+                let buttons = [&[(OPEN_TAILSCALE, "Open Tailscale")], set_up].concat();
+                return message("Tailscale isn’t connected", text.to_owned(), &buttons);
             }
             Some(Ok(Some(tailnet))) => tailnet,
         };
         if tailnet.hosts.is_empty() {
-            let mut text = "Install Porthole on a Mac that you want to reach. It appears here by itself once it has \
-                            joined your tailnet."
+            let mut text = "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow \
+                            connections. It then appears here by itself."
                 .to_owned();
             if !tailnet.others.is_empty() {
                 let names = tailnet.others.join(", ");
                 text += &format!("\n\nThese Macs don’t run it yet: {names}.");
             }
-            return message("Set up your first Mac", text, None);
+            return message("Set up your first Mac", text, set_up);
         }
         let items = tailnet.hosts.iter().map(|host| {
             let known = self.known.key(&host.id).is_some();

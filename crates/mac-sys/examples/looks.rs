@@ -9,6 +9,7 @@ use mac_sys::{
     devices::{Contents, Devices, Item},
     porthole,
     settings::{Button, Control, Group, Mark, Page, Pane, Row, Settings},
+    window::Window,
 };
 
 fn main() -> Result<()> {
@@ -58,14 +59,18 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     save("several.png")?;
     window.show(Contents::Message {
         title: "Set up your first Mac".to_owned(),
-        text: "Install Porthole on a Mac that you want to reach. It appears here by itself once it has joined your tailnet.".to_owned(),
-        button: None,
+        text: "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow connections. It then appears here by itself.".to_owned(),
+        buttons: vec![(1, "Let Others Connect to This Mac…".to_owned())],
     });
     save("none.png")?;
     window.show(Contents::Message {
         title: "Tailscale isn’t connected".to_owned(),
-        text: "Porthole reaches your Macs through the Tailscale app on this Mac.".to_owned(),
-        button: Some("Open Tailscale".to_owned()),
+        text: "To reach your other Macs, install the Tailscale app on this Mac and sign in."
+            .to_owned(),
+        buttons: vec![
+            (1, "Open Tailscale".to_owned()),
+            (2, "Let Others Connect to This Mac…".to_owned()),
+        ],
     });
     save("tailscale.png")?;
 
@@ -75,6 +80,7 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         mark: None,
         title: title.to_owned(),
         note: note.to_owned(),
+        is_wrong: false,
         control,
     };
     let switch = |on| Control::Switch {
@@ -117,7 +123,14 @@ fn draw(folder: &std::path::Path) -> Result<()> {
                 mark: Some(Mark::Good),
                 ..row("Ready", "Your other Macs show it.", Control::None)
             },
-            row("Code", "", Control::Value("ABCD 1234".to_owned())),
+            row(
+                "Code",
+                "",
+                Control::Value {
+                    name: "Code".to_owned(),
+                    text: "ABCD 1234".to_owned(),
+                },
+            ),
             row(
                 "People who can connect",
                 "A longer explanation that does not fit into a single line of this window, so it goes on in a second one.",
@@ -155,6 +168,20 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         settings.show(page)?;
         thread::sleep(Duration::from_millis(500));
         fs::write(folder.join(name), settings.picture()?)?;
+    }
+
+    let (screen, _painter) = Window::open("mini", (640.0, 400.0), |_| {})?;
+    for (name, title, text) in [
+        ("connecting.png", "Connecting to mini…", ""),
+        (
+            "not-connected.png",
+            "mini isn’t connected. Trying again…",
+            "connection lost: timed out.",
+        ),
+    ] {
+        screen.set_message(Some((title, text)));
+        thread::sleep(Duration::from_millis(500));
+        fs::write(folder.join(name), screen.picture()?)?;
     }
     Ok(())
 }

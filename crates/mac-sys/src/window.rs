@@ -1,6 +1,11 @@
 //! A window that shows pictures as soon as they arrive.
 
-use std::{cell::Cell, ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+};
 
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
@@ -11,12 +16,14 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSColor, NSEvent,
-    NSEventMask, NSEventType, NSFont, NSTextField, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSFontWeightSemibold, NSTextAlignment, NSTextField, NSTitlePosition, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
-use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{NSNotification, NSObject, NSObjectProtocol, NSString, ns_string};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLOrigin,
@@ -132,6 +139,7 @@ struct Parts {
     /// The window does not keep it.
     _delegate: Retained<Delegate>,
     monitor: Retained<AnyObject>,
+    message: RefCell<Option<Retained<NSView>>>,
 }
 
 impl Window {
@@ -164,6 +172,30 @@ impl Window {
             let window = &self.0.get(main).window;
             window.setTitle(&NSString::from_str(title));
         });
+    }
+
+    /// Says in the middle of the window why there is no picture, or why it stands still. `None` takes that away.
+    pub fn set_message(&self, message: Option<(&str, &str)>) {
+        run_on_main(|main| {
+            let Parts {
+                window,
+                message: old,
+                ..
+            } = self.0.get(main);
+            if let Some(old) = old.take() {
+                old.removeFromSuperview();
+            }
+            if let (Some((title, text)), Some(all)) = (message, window.contentView()) {
+                let new = message_box(main, title, text, all.bounds().size);
+                all.addSubview(&new);
+                old.replace(Some(new));
+            }
+        });
+    }
+
+    /// What the window looks like without the host's screen, as a PNG. Needs no permission.
+    pub fn picture(&self) -> Result<Vec<u8>> {
+        run_on_main(|main| picture(&self.0.get(main).window))
     }
 
     /// Puts it in front of the others.
@@ -223,9 +255,64 @@ impl Parts {
             window,
             _delegate: delegate,
             monitor,
+            message: RefCell::default(),
         };
         Ok((parts, painter))
     }
+}
+
+/// A box with a title and a text, in the middle of an `area`. It covers the last picture behind it.
+fn message_box(main: MainThreadMarker, title: &str, text: &str, area: CGSize) -> Retained<NSView> {
+    const MARGIN: f64 = 20.0;
+    const GAP: f64 = 6.0;
+    let width = (area.width - 4.0 * MARGIN).clamp(100.0, 360.0);
+    // SAFETY: an immutable constant.
+    let heading = NSFont::systemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
+    let title = label(main, title, &heading, &NSColor::labelColor());
+    let small = NSFont::systemFontOfSize(11.0);
+    let text = label(main, text, &small, &NSColor::secondaryLabelColor());
+    for label in [&title, &text] {
+        label.setAlignment(NSTextAlignment::Center);
+        let height = label.sizeThatFits(CGSize::new(width, 1000.0)).height;
+        label.setFrameSize(CGSize::new(width, height));
+    }
+    let (title_height, text_height) = (title.frame().size.height, text.frame().size.height);
+    let below = if text.stringValue().is_empty() {
+        0.0
+    } else {
+        text_height + GAP
+    };
+    let size = CGSize::new(width + 2.0 * MARGIN, title_height + below + 2.0 * MARGIN);
+    let corner = CGPoint::new(
+        (area.width - size.width) / 2.0,
+        (area.height - size.height) / 2.0,
+    );
+    let box_ = filled(main, &NSColor::windowBackgroundColor(), 12.0);
+    box_.setFrame(CGRect::new(corner, size));
+    box_.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewMinXMargin
+            | NSAutoresizingMaskOptions::ViewMaxXMargin
+            | NSAutoresizingMaskOptions::ViewMinYMargin
+            | NSAutoresizingMaskOptions::ViewMaxYMargin,
+    );
+    text.setFrameOrigin(CGPoint::new(MARGIN, MARGIN));
+    title.setFrameOrigin(CGPoint::new(MARGIN, MARGIN + below));
+    box_.addSubview(&title);
+    if below > 0.0 {
+        box_.addSubview(&text);
+    }
+    Retained::into_super(box_)
+}
+
+/// A plain area.
+pub(crate) fn filled(main: MainThreadMarker, color: &NSColor, corner: f64) -> Retained<NSBox> {
+    let area = NSBox::new(main);
+    area.setBoxType(NSBoxType::Custom);
+    area.setTitlePosition(NSTitlePosition::NoTitle);
+    area.setBorderWidth(0.0);
+    area.setCornerRadius(corner);
+    area.setFillColor(color);
+    area
 }
 
 /// A window with a title bar, not on the screen yet.
@@ -277,19 +364,38 @@ pub(crate) fn label(
     label
 }
 
-/// A question with the first button as the usual answer, or a message.
+/// What the user can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answers<'a> {
+    /// There is nothing to decide.
+    Ok,
+    /// Return chooses the first one, and Escape the second.
+    Usual(&'a str, &'a str),
+    /// The same, but the first one could be a mistake, so Return does nothing.
+    Careful(&'a str, &'a str),
+}
+
+/// A question or a message.
 pub(crate) fn alert(
     main: MainThreadMarker,
     title: &str,
     text: &str,
-    buttons: Option<(&str, &str)>,
+    answers: Answers<'_>,
 ) -> Retained<NSAlert> {
     let alert = NSAlert::new(main);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(text));
-    let (first, second) = buttons.unzip();
-    for button in [Some(first.unwrap_or("OK")), second].into_iter().flatten() {
-        alert.addButtonWithTitle(&NSString::from_str(button));
+    let (first, second) = match answers {
+        Answers::Ok => ("OK", None),
+        Answers::Usual(first, second) | Answers::Careful(first, second) => (first, Some(second)),
+    };
+    let first = alert.addButtonWithTitle(&NSString::from_str(first));
+    if matches!(answers, Answers::Careful(..)) {
+        first.setKeyEquivalent(ns_string!(""));
+    }
+    if let Some(second) = second {
+        let second = alert.addButtonWithTitle(&NSString::from_str(second));
+        second.setKeyEquivalent(ns_string!("\u{1b}"));
     }
     alert
 }

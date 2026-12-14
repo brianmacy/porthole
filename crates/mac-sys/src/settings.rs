@@ -11,16 +11,18 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
+    NSAccessibility, NSApplication, NSBox, NSButton, NSColor, NSControl, NSControlSize,
     NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSFont,
-    NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSSwitch, NSTextField, NSTextFieldDelegate,
-    NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
+    NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSResponder, NSSwitch, NSTextField,
+    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
 };
-use objc2_core_foundation::{CGPoint, CGSize};
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{
+    NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSString, ns_string,
+};
 
-use crate::window::{alert, label, new_window, picture, show_alert};
+use crate::window::{Answers, alert, filled, label, new_window, picture, show_alert};
 
 const WIDTH: f64 = 520.0;
 const MARGIN: f64 = 20.0;
@@ -81,6 +83,8 @@ pub struct Row {
     pub title: String,
     /// Explains it. May be empty.
     pub note: String,
+    /// Whether the note says what is wrong, so that it must not be overlooked.
+    pub is_wrong: bool,
     /// What the user can do with it.
     pub control: Control,
 }
@@ -100,7 +104,12 @@ pub enum Control {
     /// Nothing.
     None,
     /// Text that the user can copy.
-    Value(String),
+    Value {
+        /// What it is, for those who can't see where it stands.
+        name: String,
+        /// The text.
+        text: String,
+    },
     /// Something that is on or off.
     Switch {
         /// Comes back with the user's choice.
@@ -155,7 +164,9 @@ impl Row {
     fn is_like(&self, other: &Self) -> bool {
         self.mark.is_some() == other.mark.is_some()
             && match (&self.control, &other.control) {
-                (Control::None, Control::None) | (Control::Value(_), Control::Value(_)) => true,
+                (Control::None, Control::None) | (Control::Value { .. }, Control::Value { .. }) => {
+                    true
+                }
                 (Control::Switch { id: a, .. }, Control::Switch { id: b, .. })
                 | (Control::Field { id: a, .. }, Control::Field { id: b, .. })
                 | (Control::Button(Button { id: a, .. }), Control::Button(Button { id: b, .. })) => {
@@ -334,6 +345,13 @@ struct RowView {
     control: ControlView,
 }
 
+/// The control that gets the keys.
+struct Focus {
+    id: Id,
+    /// In a text field.
+    selection: Option<NSRange>,
+}
+
 enum ControlView {
     None,
     Text(Retained<NSTextField>),
@@ -342,7 +360,7 @@ enum ControlView {
 }
 
 impl ControlView {
-    fn view(&self) -> Option<&NSView> {
+    fn view(&self) -> Option<&NSControl> {
         match self {
             Self::None => None,
             Self::Text(text) => Some(text),
@@ -358,6 +376,7 @@ impl Settings {
         run_on_main(|main| {
             let window = new_window(main, "Settings", (WIDTH, 100.0));
             window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
+            window.setAutorecalculatesKeyViewLoop(true);
             let controller = Controller::alloc(main).set_ivars(Ivars {
                 handler: Box::new(handler),
                 panes: OnceCell::new(),
@@ -383,26 +402,30 @@ impl Settings {
     pub fn bring_forward(&self) {
         run_on_main(|main| {
             let window = &self.0.get(main).window;
-            if !window.isVisible() {
+            let is_new = !window.isVisible();
+            if is_new {
                 window.center();
             }
             window.makeKeyAndOrderFront(None);
+            if is_new {
+                // Otherwise a text field has it, with everything selected, and any key would replace that.
+                window.makeFirstResponder(None);
+            }
             NSApplication::sharedApplication(main).activate();
         });
     }
 
-    /// Tells the user something, or asks a question if there are two `buttons`. `answer` gets whether the user chose the
-    /// first one.
+    /// Tells the user something, or asks a question. `answer` gets whether the user chose the first of two buttons.
     pub fn ask(
         &self,
         title: &str,
         text: &str,
-        buttons: Option<(&str, &str)>,
+        answers: Answers<'_>,
         answer: impl FnOnce(bool) + Send + 'static,
     ) {
         run_on_main(|main| {
-            let is_question = buttons.is_some();
-            let alert = alert(main, title, text, buttons);
+            let is_question = answers != Answers::Ok;
+            let alert = alert(main, title, text, answers);
             let window = &self.0.get(main).window;
             show_alert(&alert, window, move |first| answer(is_question && first));
         });
@@ -427,9 +450,11 @@ impl Parts {
             .window
             .contentView()
             .context("the window has no contents")?;
+        let mut focus = None;
         let views = match shown.take() {
             Some((old, views)) if old.is_like(&page) => views,
-            _ => {
+            old => {
+                focus = old.and_then(|(_, views)| self.focus(&views));
                 for view in all.subviews() {
                     view.removeFromSuperview();
                 }
@@ -443,14 +468,56 @@ impl Parts {
         let corner = CGPoint::new(before.origin.x, before.origin.y + before.size.height);
         self.window.setContentSize(CGSize::new(WIDTH, height));
         self.window.setFrameTopLeftPoint(corner);
+        self.keep_on_screen();
         // Views count from the bottom, and `arrange` from the top.
         for view in all.subviews() {
             let frame = view.frame();
             let bottom = height - frame.origin.y - frame.size.height;
             view.setFrameOrigin(CGPoint::new(frame.origin.x, bottom));
         }
+        if let Some(focus) = focus {
+            self.restore(&views, focus);
+        }
         *shown = Some((page, views));
         Ok(())
+    }
+
+    fn keep_on_screen(&self) {
+        if let Some(screen) = self.window.screen() {
+            let now = self.window.frame();
+            let new = raised(now, screen.visibleFrame());
+            if new != now.origin {
+                self.window.setFrameOrigin(new);
+            }
+        }
+    }
+
+    /// Where the user types or has moved with the Tab key.
+    fn focus(&self, views: &Views) -> Option<Focus> {
+        let responder = self.window.firstResponder();
+        views.controls().find_map(|control| {
+            let editor = control.currentEditor();
+            let is_first = responder.as_deref().is_some_and(|it| {
+                let it: *const NSResponder = it;
+                let control: *const NSControl = control;
+                std::ptr::addr_eq(it, control)
+            });
+            (editor.is_some() || is_first).then(|| Focus {
+                id: control.tag(),
+                selection: editor.map(|editor| editor.selectedRange()),
+            })
+        })
+    }
+
+    /// Puts the user back there after the views were made anew.
+    fn restore(&self, views: &Views, focus: Focus) {
+        let Some(control) = views.controls().find(|control| control.tag() == focus.id) else {
+            return;
+        };
+        self.window.makeFirstResponder(Some(control));
+        if let (Some(selection), Some(editor)) = (focus.selection, control.currentEditor()) {
+            editor.setSelectedRange(selection);
+        }
     }
 
     /// Shows in the toolbar where the user is.
@@ -515,7 +582,7 @@ impl Parts {
             GroupView { title, box_, rows }
         });
         let groups = groups.collect();
-        let note = text(&small, &secondary);
+        let note = text(&small, &primary);
         let buttons = page.buttons.iter().map(|button| {
             let view = self.button(main, button);
             all.addSubview(&view);
@@ -536,15 +603,15 @@ impl Parts {
         let name = NSString::from_str(&row.title);
         match &row.control {
             Control::None => ControlView::None,
-            Control::Value(_) => {
+            Control::Value { name, .. } => {
                 let font = NSFont::monospacedDigitSystemFontOfSize_weight(
                     13.0,
                     // SAFETY: an immutable constant.
                     unsafe { NSFontWeightRegular },
                 );
-                let value = label(main, "", &font, &NSColor::secondaryLabelColor());
+                let value = label(main, "", &font, &NSColor::labelColor());
                 value.setSelectable(true);
-                value.setAccessibilityLabel(Some(&name));
+                value.setAccessibilityLabel(Some(&NSString::from_str(name)));
                 ControlView::Text(value)
             }
             Control::Switch { id, .. } => {
@@ -585,6 +652,14 @@ impl Parts {
 }
 
 impl Views {
+    /// Everything that can have the focus and tells who it is.
+    fn controls(&self) -> impl Iterator<Item = &NSControl> {
+        let rows = self.groups.iter().flat_map(|group| &group.rows);
+        let buttons = self.buttons.iter().map(|button| -> &NSControl { button });
+        let all = rows.filter_map(|row| row.control.view()).chain(buttons);
+        all.filter(|control| control.tag() != 0)
+    }
+
     /// Fills the views and puts them in their places, counted from the top. Returns the height of all.
     fn arrange(&self, page: &Page) -> f64 {
         let mut top = MARGIN;
@@ -659,6 +734,15 @@ impl RowView {
             text += control.height + 3.0 * GAP.height;
         }
         let note = fill_text(&self.note, &row.note, width);
+        let color = if row.is_wrong {
+            NSColor::labelColor()
+        } else {
+            NSColor::secondaryLabelColor()
+        };
+        self.note.setTextColor(Some(&color));
+        if let Some(view) = self.control.view() {
+            view.setAccessibilityHelp(Some(&NSString::from_str(&row.note)));
+        }
         if !row.note.is_empty() {
             place(&self.note, left, top + PADDING.height + text + GAP.height);
             text += GAP.height + note.height;
@@ -673,7 +757,7 @@ impl RowView {
 
     fn fill_control(&self, row: &Row, width: f64) -> CGSize {
         match (&row.control, &self.control) {
-            (Control::Value(value), ControlView::Text(view)) => fill_text(view, value, width),
+            (Control::Value { text, .. }, ControlView::Text(view)) => fill_text(view, text, width),
             (Control::Switch { on, enabled, .. }, ControlView::Switch(view)) => {
                 let state = [NSControlStateValueOff, NSControlStateValueOn];
                 view.setState(state[usize::from(*on)]);
@@ -700,15 +784,13 @@ impl RowView {
     }
 }
 
-/// A plain area.
-fn filled(main: MainThreadMarker, color: &NSColor, corner: f64) -> Retained<NSBox> {
-    let area = NSBox::new(main);
-    area.setBoxType(NSBoxType::Custom);
-    area.setTitlePosition(NSTitlePosition::NoTitle);
-    area.setBorderWidth(0.0);
-    area.setCornerRadius(corner);
-    area.setFillColor(color);
-    area
+/// Where a window has to go so that its buttons, at the bottom, are in the `space` of the screen. Its title bar stays
+/// there too.
+fn raised(window: CGRect, space: CGRect) -> CGPoint {
+    let room = space.origin.y + space.size.height - window.origin.y - window.size.height;
+    let hidden = space.origin.y - window.origin.y;
+    let up = hidden.min(room).max(0.0);
+    CGPoint::new(window.origin.x, window.origin.y + up)
 }
 
 fn fill_text(view: &NSTextField, text: &str, width: f64) -> CGSize {
@@ -728,4 +810,24 @@ fn fill_button(view: &NSButton, button: &Button) {
 
 fn place(view: &NSView, left: f64, top: f64) {
     view.setFrameOrigin(CGPoint::new(left, top));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_has_grown_stays_on_the_screen() {
+        // Below the menu bar and above the Dock.
+        let space = CGRect::new(CGPoint::new(0.0, 60.0), CGSize::new(1280.0, 710.0));
+        let up = |bottom, height| {
+            let window = CGRect::new(CGPoint::new(380.0, bottom), CGSize::new(WIDTH, height));
+            raised(window, space).y - bottom
+        };
+        assert_eq!(up(100.0, 600.0), 0.0);
+        assert_eq!(up(-150.0, 700.0), 210.0);
+        // Too high for the screen. The title bar stays visible, because the window could not be moved without it.
+        assert_eq!(up(-150.0, 800.0), 120.0);
+        assert_eq!(up(0.0, 800.0), 0.0);
+    }
 }

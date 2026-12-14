@@ -192,6 +192,7 @@ async fn run(
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let painter = Arc::new(Mutex::new(painter));
+    window.set_message(Some((&format!("Connecting to {}…", target.name.get()), "")));
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -219,7 +220,10 @@ async fn run(
             Ok(End::Closed) => break,
             Err(e) => {
                 warn!("{e:#}");
-                window.set_title(&format!("{}: {e}", target.name.get()));
+                let name = target.name.get();
+                window.set_title(&format!("{name}: not connected"));
+                let title = format!("{name} isn’t connected. Trying again…");
+                window.set_message(Some((&title, &format!("{e:#}."))));
                 if *events.borrow() == Change::Closed {
                     break;
                 }
@@ -308,6 +312,7 @@ async fn show(
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
     window.set_title(&name.get());
+    window.set_message(None);
 
     // Nothing typed before there was a picture may reach the host.
     while input.try_recv().is_ok() {}

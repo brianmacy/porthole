@@ -92,7 +92,7 @@ Porthole leaves it alone.
 ## Keys and shortcuts
 
 While the viewer's window has the keyboard, every key goes to the host, shortcuts such as Command-Q included. Command-Space,
-Command-Tab and other shortcuts of macOS itself go there too if you want that: Porthole asks when it first runs, and Porthole →
+Command-Tab and other shortcuts of macOS itself go there too if you want that: Porthole asks before your first connection, and Porthole →
 Settings changes it later. macOS then wants you to turn on Porthole under Accessibility on your own Mac. Click outside the window
 to get your keyboard back, and close it to quit.
 

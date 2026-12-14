@@ -25,7 +25,7 @@ use objc2_foundation::{
 
 use crate::{
     porthole,
-    window::{alert, label, new_window, picture, show_alert},
+    window::{Answers, alert, label, new_window, picture, show_alert},
 };
 
 const PICTURE: f64 = 120.0;
@@ -63,8 +63,8 @@ pub enum Contents {
         title: String,
         /// What to do about it.
         text: String,
-        /// A button that does it.
-        button: Option<String>,
+        /// Buttons that do it, one below the other, with what comes back in [`Choice::Act`].
+        buttons: Vec<(isize, String)>,
     },
 }
 
@@ -77,8 +77,8 @@ pub enum Choice {
     Forget(String),
     /// Give the Mac with this id another name.
     Rename(String),
-    /// The button of [`Contents::Message`].
-    Act,
+    /// They clicked a button of [`Contents::Message`].
+    Act(isize),
     /// The window was closed.
     Closed,
 }
@@ -124,8 +124,8 @@ define_class!(
         }
 
         #[unsafe(method(act:))]
-        fn act(&self, _: &NSButton) {
-            (self.ivars().handler)(Choice::Act);
+        fn act(&self, sender: &NSButton) {
+            (self.ivars().handler)(Choice::Act(sender.tag()));
         }
 
     }
@@ -218,18 +218,17 @@ impl Devices {
         });
     }
 
-    /// Tells the user something, or asks a question if there are two `buttons`. `answer` gets whether the user chose the
-    /// first one.
+    /// Tells the user something, or asks a question. `answer` gets whether the user chose the first of two buttons.
     pub fn ask(
         &self,
         title: &str,
         text: &str,
-        buttons: Option<(&str, &str)>,
+        answers: Answers<'_>,
         answer: impl FnOnce(bool) + Send + 'static,
     ) {
         run_on_main(|main| {
-            let is_question = buttons.is_some();
-            let alert = alert(main, title, text, buttons);
+            let is_question = answers != Answers::Ok;
+            let alert = alert(main, title, text, answers);
             let window = &self.0.get(main).window;
             show_alert(&alert, window, move |first| answer(is_question && first));
         });
@@ -240,12 +239,12 @@ impl Devices {
         &self,
         title: &str,
         text: &str,
-        buttons: (&str, &str),
+        (yes, no): (&str, &str),
         value: &str,
         answer: impl FnOnce(String) + Send + 'static,
     ) {
         run_on_main(|main| {
-            let alert = alert(main, title, text, Some(buttons));
+            let alert = alert(main, title, text, Answers::Usual(yes, no));
             let field = NSTextField::textFieldWithString(&NSString::from_str(value), main);
             field.setFrameSize(CGSize::new(FIELD, field.fittingSize().height));
             alert.setAccessoryView(Some(&field));
@@ -312,6 +311,7 @@ impl Parts {
         handler: Box<dyn Fn(Choice)>,
     ) -> Result<Self> {
         let window = new_window(main, title, size);
+        window.setAutorecalculatesKeyViewLoop(true);
         window.setContentMinSize(CGSize::new(TILE.width * 2.0 + 2.0 * MARGIN, 320.0));
         let controller = Controller::alloc(main).set_ivars(State {
             handler,
@@ -344,8 +344,8 @@ impl Parts {
             Contents::Message {
                 title,
                 text,
-                button,
-            } => self.message(main, title, text, button.as_deref()),
+                buttons,
+            } => self.message(main, title, text, buttons),
         };
         self.body.addSubview(&view);
         self.shown.replace(Some(contents));
@@ -439,7 +439,7 @@ impl Parts {
     fn pencil(&self, main: MainThreadMarker, tag: isize, name: &str) -> Retained<NSButton> {
         let title = NSString::from_str(&format!("Rename {name}"));
         let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            ns_string!("square.and.pencil"),
+            ns_string!("pencil"),
             Some(&title),
         );
         let target: &AnyObject = &self.controller;
@@ -483,7 +483,7 @@ impl Parts {
         main: MainThreadMarker,
         title: &str,
         text: &str,
-        button: Option<&str>,
+        buttons: &[(isize, String)],
     ) -> Retained<NSView> {
         // SAFETY: an immutable constant.
         let heading = NSFont::systemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
@@ -500,9 +500,10 @@ impl Parts {
             label.setFrameSize(CGSize::new(width, height));
             parts.push((Retained::into_super(Retained::into_super(label)), gap));
         }
-        if let Some(button) = button {
-            let button = self.button(main, button, sel!(act:));
-            parts.push((Retained::into_super(Retained::into_super(button)), 0.0));
+        for (id, title) in buttons {
+            let button = self.button(main, title, sel!(act:));
+            button.setTag(*id);
+            parts.push((Retained::into_super(Retained::into_super(button)), 8.0));
         }
         let height: f64 = parts
             .iter()
