@@ -69,7 +69,7 @@ ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh
 ```
 
 With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it. This one
-skips that once, so it asks for your password. After a minute or two the login page is there again.
+skips that once, so it asks for your password. The login page is there again within about a minute.
 
 To keep you from locking yourself out, **Block ordinary restarts** in the host's settings turns off Restart, Shut Down and Sleep at
 the login page, and Restart and Shut Down in the Apple menu. It exists only while FileVault is on. After a power failure, somebody

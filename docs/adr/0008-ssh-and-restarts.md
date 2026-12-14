@@ -1,6 +1,6 @@
 # ADR 0008: SSH through our node, and restarts that do not lock anybody out
 
-- **Status:** in use on the mini since 2026-12-14. SSH and an update of macOS are tested there, `restart.sh` is not, see below
+- **Status:** in use on the mini since 2026-12-14. SSH, an update of macOS and `restart.sh` are tested there, see below
 
 ## Decision
 
@@ -58,8 +58,8 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 | The settings against restarting on the mini | set by the installer; their effect is not tested |
 | On the mini: an automatic update to macOS 27.2.1, with FileVault on and somebody logged in | macOS skipped the disk password and logged the user in again. Our service did not start, because the folder for its sockets was gone, see [ADR 0011](0011-one-app-for-both-macs.md). Fixed |
 | On the mini: the host's key unreadable, the list of devices broken, something in place of the agent's socket, sshd's public key missing, the folder `run` missing | SSH through the node works each time. The screen comes back by itself within about 10 s of the repair, or is not affected |
-| On the mini: what `restart.sh` needs | `authrestart` is supported, and the user may unlock the disk |
-| Log in with a password on the mini; `restart.sh`; the firewall closed | open |
+| On the mini, without a screen and with FileVault on: `restart.sh` over SSH through the node | nobody had to touch the Mac. The node was back 16 s after macOS had started, with SSH and the agent at the login page |
+| Log in with a password on the mini; the firewall closed | open |
 
 ## Not chosen
 
