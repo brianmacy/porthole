@@ -1,7 +1,7 @@
 //! Keyboard, mouse and scrolling, as if they came from devices attached to this Mac. See ADR 0001.
 
 use anyhow::{Context, Result};
-use objc2_core_foundation::CGPoint;
+use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{self as cg, CGEventField as Field, CGEventFlags as Flags};
 
 /// Whether this program may control the Mac and take its keyboard.
@@ -81,11 +81,31 @@ pub fn mouse(what: Mouse, (x, y): (f64, f64), clicks: u8, modifiers: u64) -> Res
 
 /// Scrolls by points. The phases are those of `NSEventPhase`, for trackpads.
 pub fn scroll(x: i16, y: i16, phase: u8, momentum: u8, modifiers: u64) -> Result<()> {
+    let event = scroll_event(x, y, phase, momentum, modifiers)?;
+    post(&event);
+    Ok(())
+}
+
+fn scroll_event(
+    x: i16,
+    y: i16,
+    phase: u8,
+    momentum: u8,
+    modifiers: u64,
+) -> Result<CFRetained<cg::CGEvent>> {
     let units = cg::CGScrollEventUnit::Pixel;
     let event = cg::CGEvent::new_scroll_wheel_event2(None, units, 2, y.into(), x.into(), 0)
         .context("no scroll event")?;
     cg::CGEvent::set_flags(Some(&event), Flags(modifiers));
-    // CoreGraphics numbers the phases of the fingers like AppKit, and those of the momentum from 1 to 3.
+    // Began, changed, ended, cancelled and may begin have other numbers in CoreGraphics than in AppKit.
+    let phase = match phase {
+        1 => 1,
+        2 | 4 => 2,
+        8 => 4,
+        16 => 8,
+        32 => 128,
+        _ => 0,
+    };
     let momentum = match momentum {
         1 => 1,
         4 => 2,
@@ -93,11 +113,34 @@ pub fn scroll(x: i16, y: i16, phase: u8, momentum: u8, modifiers: u64) -> Result
         _ => 0,
     };
     for (field, value) in [
-        (Field::ScrollWheelEventScrollPhase, phase.into()),
+        (Field::ScrollWheelEventScrollPhase, phase),
         (Field::ScrollWheelEventMomentumPhase, momentum),
     ] {
         cg::CGEvent::set_integer_value_field(Some(&event), field, value);
     }
-    post(&event);
-    Ok(())
+    Ok(event)
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSEvent;
+
+    use super::*;
+
+    #[test]
+    fn apps_see_the_same_scrolling_as_on_the_other_mac() {
+        // Began, changed, ended, cancelled, may begin, and a wheel without phases.
+        let fingers = [1, 4, 8, 16, 32, 0].map(|phase| (phase, 0));
+        // The same without the last one, after the fingers have left.
+        let momentum = [1, 4, 8].map(|momentum| (0, momentum));
+        for (phase, momentum) in fingers.into_iter().chain(momentum) {
+            let event = scroll_event(-3, 17, phase, momentum, 0).unwrap();
+            let event = NSEvent::eventWithCGEvent(&event).unwrap();
+            let got = (event.phase().0, event.momentumPhase().0);
+            assert_eq!(got, (phase.into(), momentum.into()));
+            let moved = (event.scrollingDeltaX(), event.scrollingDeltaY());
+            assert_eq!(moved, (-3.0, 17.0));
+            assert!(event.hasPreciseScrollingDeltas());
+        }
+    }
 }

@@ -365,6 +365,7 @@ async fn report(
     ),
     size: Size,
 ) -> Result<()> {
+    let mut scrolled = Scrolled::default();
     loop {
         let message = tokio::select! {
             // The host has to know about new text before the user can paste it.
@@ -374,7 +375,7 @@ async fn report(
                 if event == Some(Event::Entered) {
                     clipboard.look().await;
                 }
-                match event.and_then(|event| translate(event, size)) {
+                match event.and_then(|event| translate(event, size, &mut scrolled)) {
                     Some(input) => FromViewer::Input(input),
                     None => continue,
                 }
@@ -389,8 +390,25 @@ async fn report(
     }
 }
 
+/// Parts of points that the host has not scrolled yet. Slow fingers move less than a whole one at a time.
+#[derive(Default)]
+struct Scrolled(f64, f64);
+
+impl Scrolled {
+    /// Returns whole points and keeps the rest.
+    fn add(&mut self, x: f64, y: f64) -> (i16, i16) {
+        let whole = |rest: &mut f64, more: f64| {
+            let sum = *rest + more;
+            let whole = sum.round();
+            *rest = sum - whole;
+            whole as i16
+        };
+        (whole(&mut self.0, x), whole(&mut self.1, y))
+    }
+}
+
 /// `None` for what does not concern the host.
-fn translate(event: Event, size: Size) -> Option<Input> {
+fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input> {
     Some(match event {
         Event::Key {
             code,
@@ -423,12 +441,15 @@ fn translate(event: Event, size: Size) -> Option<Input> {
             y,
             phase,
             momentum,
-        } => Input::Scroll {
-            x: x.round() as i16,
-            y: y.round() as i16,
-            phase,
-            momentum,
-        },
+        } => {
+            let (x, y) = scrolled.add(x, y);
+            Input::Scroll {
+                x,
+                y,
+                phase,
+                momentum,
+            }
+        }
         Event::Left => Input::Release,
         Event::Resized | Event::Closed | Event::Entered => return None,
     })
@@ -522,9 +543,17 @@ mod tests {
     }
 
     #[test]
+    fn slow_scrolling_adds_up() {
+        let mut scrolled = Scrolled::default();
+        let steps = (0..40).map(|_| scrolled.add(0.1, -0.4));
+        let sum = steps.fold((0, 0), |sum, step| (sum.0 + step.0, sum.1 + step.1));
+        assert_eq!(sum, (4, -16));
+    }
+
+    #[test]
     fn the_pointer_stays_on_the_screen() {
         let size = Size::new(2560, 1600).unwrap();
-        let spot = |x, y| match translate(Event::Pointer(x, y), size) {
+        let spot = |x, y| match translate(Event::Pointer(x, y), size, &mut Scrolled::default()) {
             Some(Input::Pointer { x, y }) => (x, y),
             other => panic!("{other:?}"),
         };
