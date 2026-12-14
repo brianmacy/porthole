@@ -41,7 +41,7 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 - sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log.
 - An ordinary `shutdown` by an administrator, a crash or a power failure still end at the disk password.
 - Blocking restarts also applies to somebody who sits at the Mac. They can use the power button.
-- If FileVault is turned on or off later, the block follows only once somebody clicks Apply in the settings.
+- If FileVault is turned on or off later, the block follows only once somebody clicks Apply Settings.
 - `authrestart` keeps a key to the disk in memory until the restart is over.
 - The apps and folders that macOS protects separately, such as Documents, may be refused to SSH users until `rd-ssh` is allowed under
   Full Disk Access. Not tested.
@@ -59,8 +59,8 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 | On the mini: an automatic update to macOS 27.2.1, with FileVault on and somebody logged in | macOS skipped the disk password and logged the user in again. Our service did not start, because the folder for its sockets was gone, see [ADR 0011](0011-one-app-for-both-macs.md). Fixed |
 | On the mini: the host's key unreadable, the list of devices broken, something in place of the agent's socket, sshd's public key missing, the folder `run` missing | SSH through the node works each time. The screen comes back by itself within about 10 s of the repair, or is not affected |
 | On the mini, without a screen and with FileVault on: `restart.sh` over SSH through the node | nobody had to touch the Mac. The node was back 16 s after macOS had started, with SSH and the agent at the login page |
-| On the mini, with "Block all incoming connections" on: SSH through the node, and an open session | both work, the session directly and not through DERP. macOS's own SSH port is closed |
-| Log in with a password on the mini; a new session with the firewall closed | open |
+| On the mini, with "Block all incoming connections" on: SSH and `scp` through the node, an open session and a new one | all work, the open session directly and not through DERP. macOS's own SSH port is closed |
+| Log in with a password on the mini | open |
 
 ## Not chosen
 

@@ -8,7 +8,7 @@ use mac_sys::{
     app,
     devices::{Contents, Devices, Item},
     porthole,
-    settings::{Row, Settings},
+    settings::{Button, Control, Group, Mark, Page, Pane, Row, Settings},
 };
 
 fn main() -> Result<()> {
@@ -71,46 +71,88 @@ fn draw(folder: &std::path::Path) -> Result<()> {
 
     let settings = Settings::new(|_| {});
     settings.bring_forward();
-    let heading = |text: &str| Row::Heading(text.to_owned());
-    let note = |text: &str| Row::Note(text.to_owned());
-    let check = |title: &str, on| Row::Check {
-        id: 0,
+    let row = |title: &str, note: &str, control| Row {
+        mark: None,
         title: title.to_owned(),
+        note: note.to_owned(),
+        control,
+    };
+    let switch = |on| Control::Switch {
+        id: 0,
         on,
         enabled: true,
     };
-    let button = |title: &str, enabled| Row::Button {
+    let button = |title: &str, enabled| Button {
         id: 0,
         title: title.to_owned(),
         enabled,
     };
-    let keyboard = [
-        heading("Keyboard"),
-        check("Send Command-Space and Command-Tab to the remote Mac", true),
-        note("macOS does not allow this yet, so they stay on this Mac."),
-        button("Open System Settings", true),
-    ];
-    let host = [
-        heading("This Mac"),
-        check("Allow connections to this Mac", true),
-        note("It’s on."),
-        Row::Field {
-            id: 0,
-            title: "Who can connect".to_owned(),
-            value: "alice@example.com, bob@github".to_owned(),
-            enabled: true,
-        },
-        check("Allow Tailscale SSH", false),
-        note(
-            "A longer explanation that does not fit into a single line of this window, so it goes on in a second one.",
-        ),
-        button("Apply…", false),
-    ];
-    for (name, rows) in [
-        ("settings-keyboard.png", keyboard.to_vec()),
-        ("settings-all.png", [&keyboard[..3], &host].concat()),
+    let group = |title: &str, rows| Group {
+        title: title.to_owned(),
+        rows,
+    };
+    let keyboard = group(
+        "Keyboard",
+        vec![
+            row(
+                "Send Command-Space and Command-Tab to the remote Mac",
+                "They stay on this Mac.",
+                switch(true),
+            ),
+            Row {
+                mark: Some(Mark::Attention),
+                ..row(
+                    "macOS does not allow this yet",
+                    "Turn on Porthole under Accessibility.",
+                    Control::Button(button("Open System Settings…", true)),
+                )
+            },
+        ],
+    );
+    let host = group(
+        "This Mac",
+        vec![
+            row("Allow connections to this Mac", "", switch(true)),
+            Row {
+                mark: Some(Mark::Good),
+                ..row("Ready", "Your other Macs show it.", Control::None)
+            },
+            row("Code", "", Control::Value("ABCD 1234".to_owned())),
+            row(
+                "People who can connect",
+                "A longer explanation that does not fit into a single line of this window, so it goes on in a second one.",
+                Control::Field {
+                    id: 0,
+                    value: "alice@example.com, bob@github".to_owned(),
+                    enabled: true,
+                },
+            ),
+        ],
+    );
+    let only_keyboard = Page {
+        groups: vec![keyboard.clone()],
+        ..Page::default()
+    };
+    let pane = |id, title: &str, symbol: &str| Pane {
+        id,
+        title: title.to_owned(),
+        symbol: symbol.to_owned(),
+    };
+    let all = Page {
+        panes: vec![
+            pane(1, "Keyboard", "keyboard"),
+            pane(2, "This Mac", "desktopcomputer"),
+        ],
+        pane: 2,
+        groups: vec![keyboard, host],
+        note: "Your changes are not applied yet.".to_owned(),
+        buttons: vec![button("Revert", true), button("Apply Settings…", true)],
+    };
+    for (name, page) in [
+        ("settings-keyboard.png", only_keyboard),
+        ("settings-all.png", all),
     ] {
-        settings.show(rows)?;
+        settings.show(page)?;
         thread::sleep(Duration::from_millis(500));
         fs::write(folder.join(name), settings.picture()?)?;
     }

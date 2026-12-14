@@ -30,8 +30,8 @@ The reasons behind the design are in [docs/adr](docs/adr).
 
 1. `package/build.sh` builds and signs `Porthole.app` in `target/package`. It needs a Developer ID certificate. The same app is for
    both sides. Copy it to each Mac.
-2. Host: open it, choose Porthole → Settings, and turn on **Allow connections to this Mac**. Say who can connect, by their
-   Tailscale login names, then click Apply. macOS asks for an administrator's password. If the Mac is not on your tailnet yet,
+2. Host: open it, choose Porthole → Settings → This Mac, and turn on **Allow connections to this Mac**. Say who can connect, by their
+   Tailscale login names, then click **Apply Settings**. macOS asks for an administrator's password. If the Mac is not on your tailnet yet,
    the settings then show a button for signing in.
 3. Host: allow `Porthole Host` under Screen & System Audio Recording, and under Accessibility. The service now starts with the Mac,
    without the app. It shows the login page, and follows the screen when another user logs in.
@@ -40,7 +40,7 @@ The reasons behind the design are in [docs/adr](docs/adr).
    [ADR 0007](docs/adr/0007-finding-and-pairing.md). The pencil next to a host's name gives it a name that only you see. If you
    have set up the host again, right-click it, choose Forget Its Code, and compare the new one.
 
-For an update, open the new app on the host. Its settings then offer Update.
+For an update, open the new app on the host, and click **Update Service** in its settings, under This Mac. That keeps the host's settings.
 
 Without the app's window, over SSH: adapt [config/choices.yaml](config/choices.yaml), go to
 `Porthole.app/Contents/Resources/host`, and run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo ./stop.sh`

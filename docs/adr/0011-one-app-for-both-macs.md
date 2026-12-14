@@ -58,4 +58,5 @@ Mac.
 | Does the command for root run only what the running app's signer has signed? | yes, tested without root: a changed script and a newly signed copy are both refused |
 | Do names with quotes, `$(…)` and spaces reach the installer unchanged? | yes, tested the same way |
 | Installing, changing, updating, turning off and on again, removing | works in a dry run with stand-ins for what needs root |
-| The real change with macOS's password window, signing in a new node, the permissions of `Porthole Host` | not tested yet |
+| On the mini: an update with macOS's password window | works, also with somebody connected, who is back after about 10 s |
+| Signing in a new node, the permissions of `Porthole Host` | not tested yet |

@@ -7,7 +7,9 @@ use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
     input, keyboard,
-    settings::{self, Id, Row, Settings as SettingsWindow},
+    settings::{
+        self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
+    },
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
@@ -37,6 +39,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 
 const SEND_SHORTCUTS: Id = 1;
 const ASK_MACOS: Id = 2;
+const KEYBOARD: Id = 3;
+const THIS_MAC: Id = 4;
 const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
 
 pub enum Event {
@@ -79,6 +83,8 @@ struct Desk {
     settings_open: bool,
     /// `None` until the settings were opened.
     this_mac: Option<ThisMac>,
+    /// What the settings window shows.
+    pane: Id,
 }
 
 /// Returns when the user quits.
@@ -108,6 +114,7 @@ pub async fn run(
         settings_window,
         settings_open: false,
         this_mac: None,
+        pane: KEYBOARD,
         known: Known::load(data.join("hosts.yaml"))?,
         config,
         keys,
@@ -170,6 +177,10 @@ impl Desk {
             Event::Setting(choice) => self.set(choice),
             Event::Shortcuts(on) => self.use_shortcuts(on),
             Event::Looked(Ok(this_mac)) => {
+                // Nobody would look for an update under Keyboard.
+                if this_mac.as_ref().is_some_and(|it| it.update().is_some()) {
+                    self.pane = THIS_MAC;
+                }
                 self.this_mac = this_mac;
                 self.show_settings();
             }
@@ -237,11 +248,12 @@ impl Desk {
 
     /// Does what the user wants in the settings window.
     fn set(&mut self, choice: settings::Choice) {
-        use settings::Choice::{Closed, Pressed, Switched, Typed};
+        use settings::Choice::{Closed, Opened, Pressed, Switched, Typed};
         let found = self.found.as_ref().and_then(|found| found.as_ref().ok());
         let login = found.and_then(|tailnet| tailnet.as_ref()?.login.as_deref());
         match (choice, &mut self.this_mac) {
             (Closed, _) => return self.settings_open = false,
+            (Opened(pane), _) => self.pane = pane,
             (Switched(SEND_SHORTCUTS, on), _) => return self.use_shortcuts(on),
             (Pressed(ASK_MACOS), _) => return self.ask_macos(),
             (Switched(id, on), Some(this_mac)) => this_mac.switch(id, on, login),
@@ -252,6 +264,12 @@ impl Desk {
                 }
             }
             (Pressed(this_mac::APPLY), Some(_)) => self.apply(),
+            (Pressed(this_mac::REVERT), Some(this_mac)) => this_mac.revert(),
+            (Pressed(this_mac::UPDATE), Some(this_mac)) => {
+                if let Some(update) = this_mac.update() {
+                    self.make(update);
+                }
+            }
             _ => {}
         }
         self.show_settings();
@@ -291,7 +309,7 @@ impl Desk {
 
     fn make(&mut self, change: Change) {
         if let Some(this_mac) = &mut self.this_mac {
-            this_mac.set_changing(true);
+            this_mac.set_busy(Some(change.button()));
         }
         self.show_settings();
         let send = self.send.clone();
@@ -305,8 +323,8 @@ impl Desk {
         let Some(this_mac) = &mut self.this_mac else {
             return;
         };
-        this_mac.set_changing(false);
-        let first_time = this_mac.is_first_time();
+        let (first_time, updating) = (this_mac.is_first_time(), this_mac.is_updating());
+        this_mac.set_busy(None);
         match result {
             // They did not want to give the password, and may want to change something before they try again.
             Ok(false) => return self.show_settings(),
@@ -317,8 +335,14 @@ impl Desk {
                 self.settings_window
                     .ask("One more step", text, None, |_| {});
             }
+            Ok(true) if updating => {
+                let text = "Your settings are the same as before.";
+                self.settings_window
+                    .ask("The service is updated", text, None, |_| {});
+            }
             Ok(true) => {}
-            Err(e) => self.tell_in_settings("This Mac could not be changed", &e),
+            Err(e) if updating => self.tell_in_settings("The service could not be updated", &e),
+            Err(e) => self.tell_in_settings("The settings could not be applied", &e),
         }
         self.look_at_this_mac();
     }
@@ -366,37 +390,59 @@ impl Desk {
     fn show_settings(&self) {
         let on = self.settings.shortcuts() == Some(true);
         let allowed = input::is_allowed();
-        let note = match (on, allowed) {
-            (false, _) => "They and other shortcuts of macOS stay on this Mac.",
-            (true, true) => {
+        let mut rows = vec![Row {
+            mark: None,
+            title: SHORTCUTS.to_owned(),
+            note: if on && allowed {
                 "They and other shortcuts of macOS work on the remote Mac while you use its window."
+            } else {
+                "They and other shortcuts of macOS stay on this Mac."
             }
-            (true, false) => {
-                "macOS does not allow this yet, so they stay on this Mac. Turn on Porthole in System Settings, under \
-                 Privacy & Security → Accessibility."
-            }
-        };
-        let mut rows = vec![
-            Row::Heading("Keyboard".to_owned()),
-            Row::Check {
+            .to_owned(),
+            control: Control::Switch {
                 id: SEND_SHORTCUTS,
-                title: SHORTCUTS.to_owned(),
                 on,
                 enabled: true,
             },
-            Row::Note(note.to_owned()),
-        ];
+        }];
         if on && !allowed {
-            rows.push(Row::Button {
-                id: ASK_MACOS,
-                title: "Open System Settings".to_owned(),
-                enabled: true,
+            rows.push(Row {
+                mark: Some(Mark::Attention),
+                title: "macOS does not allow this yet".to_owned(),
+                note: "Turn on Porthole under Privacy & Security → Accessibility.".to_owned(),
+                control: Control::Button(Button {
+                    id: ASK_MACOS,
+                    title: "Open System Settings…".to_owned(),
+                    enabled: true,
+                }),
             });
         }
+        let mut page = Page {
+            groups: vec![Group {
+                title: String::new(),
+                rows,
+            }],
+            ..Page::default()
+        };
+        // Only an app that can let others connect has something to choose from.
         if let Some(this_mac) = &self.this_mac {
-            rows.extend(this_mac.rows(this_mac.status().as_ref()));
+            let pane = |id, title: &str, symbol: &str| Pane {
+                id,
+                title: title.to_owned(),
+                symbol: symbol.to_owned(),
+            };
+            page.panes = vec![
+                pane(KEYBOARD, "Keyboard", "keyboard"),
+                pane(THIS_MAC, "This Mac", "desktopcomputer"),
+            ];
+            page.pane = self.pane;
+            if self.pane == THIS_MAC {
+                page.groups = this_mac.groups(this_mac.status().as_ref());
+                page.groups.splice(..0, this_mac.update_group());
+                (page.note, page.buttons) = this_mac.footer();
+            }
         }
-        if let Err(e) = self.settings_window.show(rows) {
+        if let Err(e) = self.settings_window.show(page) {
             warn!("{e:#}");
         }
     }
