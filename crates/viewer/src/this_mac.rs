@@ -316,6 +316,9 @@ impl ThisMac {
             (true, _, Some(Phase::SignIn(_))) => {
                 "It’s on, but not on your tailnet yet. Sign in to Tailscale to add it.".to_owned()
             }
+            (true, None, _) if self.now.outdated => {
+                "It’s on, but in another version. Update it to see how it is doing.".to_owned()
+            }
             (true, _, Some(Phase::Joining)) => "Connecting to your tailnet…".to_owned(),
             _ => "It’s on, but Porthole can’t see how it is doing. Another user of this Mac may have set it up."
                 .to_owned(),
