@@ -29,6 +29,11 @@ fn private_kinds() -> [&'static NSString; 2] {
     ]
 }
 
+/// What Universal Clipboard adds to something from another device of the user.
+fn elsewhere_kind() -> &'static NSString {
+    ns_string!("com.apple.is-remote-clipboard")
+}
+
 fn text_kind() -> &'static NSPasteboardType {
     // SAFETY: an immutable string constant exported by AppKit.
     unsafe { NSPasteboardTypeString }
@@ -65,6 +70,8 @@ pub struct Contents {
     pub files: usize,
     /// A program has marked all of it as private.
     pub private: bool,
+    /// Apple's Universal Clipboard has brought it from another device.
+    pub elsewhere: bool,
 }
 
 /// `None` if there is nothing that can be pasted on another Mac.
@@ -72,6 +79,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
     let kinds = board.types().unwrap_or_default();
     let has = |kind: &NSPasteboardType| kinds.containsObject(kind);
     let private = private_kinds().into_iter().any(has);
+    let elsewhere = has(elsewhere_kind());
     if has(file_kind()) {
         let items = board.pasteboardItems().unwrap_or_default();
         let files = items
@@ -81,6 +89,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
         return (files > 0).then_some(Contents {
             files,
             private,
+            elsewhere,
             ..Contents::default()
         });
     }
@@ -93,6 +102,7 @@ fn contents(board: &NSPasteboard) -> Option<Contents> {
         image,
         files: 0,
         private,
+        elsewhere,
     })
 }
 
@@ -345,6 +355,16 @@ impl Clipboard {
                 let [concealed, _] = private_kinds();
                 written &= board.setString_forType(ns_string!(""), concealed);
             }
+            ensure!(written, "macOS does not let us copy");
+            Ok(())
+        })
+    }
+
+    /// Puts text there, as if Universal Clipboard had brought it from another device.
+    pub fn copy_from_elsewhere(&self, text: &str) -> Result<()> {
+        self.copy(text, false)?;
+        self.with(|_, board| {
+            let written = board.setString_forType(ns_string!(""), elsewhere_kind());
             ensure!(written, "macOS does not let us copy");
             Ok(())
         })

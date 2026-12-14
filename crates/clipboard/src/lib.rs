@@ -46,6 +46,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The main thread can be busy for long, when macOS asks the user whether we may read the clipboard. They need their mouse
 /// to answer, so nothing may wait for that.
 const SOON: Duration = Duration::from_millis(250);
+/// Universal Clipboard brings what was copied on the other Mac a second time, usually 1 to 3 s after us. Within this time
+/// something from another device is taken for that.
+const TWICE: Duration = Duration::from_secs(15);
+/// macOS knows only then what Universal Clipboard has brought. Asking sooner holds up the main thread.
+const KNOWN: Duration = Duration::from_secs(2);
 /// An app that pastes a picture or files waits for this long, a little less than macOS allows. After that they go on
 /// arriving, and can be pasted once they are there.
 const HOLD: Duration = Board::PATIENCE.saturating_sub(Duration::from_secs(5));
@@ -66,6 +71,17 @@ const FOLDER: &str = "porthole-paste-";
 fn unique() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// How to look at the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// For what the user wants to paste on the other side now.
+    Now,
+    /// The same, but never holds up the main thread for long.
+    Gently,
+    /// Only keeps what the other side has offered from being replaced by the same from Universal Clipboard.
+    Keep,
 }
 
 /// How a picture or files are doing, for the user.
@@ -107,6 +123,10 @@ struct State {
     seen: Option<(i64, Option<Found>)>,
     /// Its number after our own last change.
     own: Option<i64>,
+    /// What we have promised last.
+    promised: Option<Promised>,
+    /// The number it has now.
+    now: Option<Now>,
     /// The only contents that the other side may have.
     offered: Option<i64>,
     /// We are reading our clipboard for the other side.
@@ -119,6 +139,27 @@ struct State {
     download: Option<Download>,
     /// The files from before that, which may still be in use.
     before: Option<Arc<Got>>,
+}
+
+#[derive(Clone, Copy)]
+struct Now {
+    number: i64,
+    since: Instant,
+    /// Universal Clipboard has brought it. After a minute or two it is gone, and what was there before is back, with its
+    /// number. The next one may get this number again.
+    elsewhere: bool,
+}
+
+/// What the other side has offered.
+#[derive(Clone, Copy)]
+struct Promised {
+    /// Never the same twice.
+    promise: u64,
+    /// The other side's.
+    number: u64,
+    private: bool,
+    contents: Contents,
+    since: Instant,
 }
 
 #[derive(Clone)]
@@ -282,18 +323,41 @@ impl Clipboard {
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn look(&self) -> Result<()> {
+    fn look(self: &Arc<Self>, how: Look) -> Result<()> {
         let _turn = self.turn();
         if !self.state().open {
             return Ok(());
         }
         let number = self.board.number()?;
-        {
+        let twice = {
             let mut state = self.state();
-            if state.own == Some(number) {
+            let now = state.now.filter(|now| now.number == number);
+            let Now {
+                since, elsewhere, ..
+            } = now.unwrap_or(Now {
+                number,
+                since: Instant::now(),
+                elsewhere: false,
+            });
+            state.now = Some(Now {
+                number,
+                since,
+                elsewhere,
+            });
+            if state.own == Some(number) || elsewhere {
                 return Ok(());
             }
-            state.tidy();
+            let twice = state
+                .promised
+                .filter(|it| since.duration_since(it.since) < TWICE);
+            let wait = match how {
+                Look::Now => false,
+                Look::Gently => twice.is_some() && since.elapsed() < KNOWN,
+                Look::Keep => twice.is_none(),
+            };
+            if wait {
+                return Ok(());
+            }
             if let Some((seen, found)) = state.seen
                 && seen == number
                 // Marks come late only for text.
@@ -301,12 +365,31 @@ impl Clipboard {
             {
                 return Ok(());
             }
-        }
+            twice
+        };
         // Looks again next time if there is nothing, because it may still be on its way.
         let Some(found) = self.board.contents()? else {
             return Ok(());
         };
+        if found.elsewhere {
+            if let Some(promised) = twice {
+                debug!("Universal Clipboard has brought it too");
+                return self.fulfil(promised);
+            }
+            // Not offered. It may be the other side's own, which would then replace itself and be gone.
+            if let Some(now) = &mut self.state().now {
+                now.elsewhere = true;
+            }
+            return Ok(());
+        }
         let mut state = self.state();
+        // The user has copied something themself.
+        state.promised = None;
+        if how == Look::Keep {
+            // It is offered once they come back.
+            return Ok(());
+        }
+        state.tidy();
         // Offered again if the mark came late, so that the other side marks it too.
         if state.seen == Some((number, Some(found))) {
             return Ok(());
@@ -336,13 +419,31 @@ impl Clipboard {
 
     fn promise(self: &Arc<Self>, number: u64, private: bool, contents: Contents) -> Result<()> {
         let _turn = self.turn();
+        self.fulfil(Promised {
+            promise: unique(),
+            number,
+            private,
+            contents,
+            since: Instant::now(),
+        })
+    }
+
+    /// Promises it to the apps on this Mac, for the first time or once more.
+    fn fulfil(self: &Arc<Self>, promised: Promised) -> Result<()> {
+        let Promised {
+            promise,
+            number,
+            private,
+            contents,
+            ..
+        } = promised;
         let clipboard = self.clone();
-        let promise = unique();
         let offered = Found {
             text: contents.text,
             image: contents.image,
             files: contents.files.into(),
             private,
+            elsewhere: false,
         };
         let own = self.board.promise(offered, move |wanted| match wanted {
             Wanted::Text => clipboard.fetch(number).map(Pasted::Text),
@@ -361,7 +462,9 @@ impl Clipboard {
                 }
             }
         })?;
-        self.state().own = Some(own);
+        let mut state = self.state();
+        state.own = Some(own);
+        state.promised = Some(promised);
         Ok(())
     }
 
@@ -723,9 +826,9 @@ impl Connection {
     }
 
     /// Offers what was copied since the last time.
-    pub async fn look(&self) {
+    pub async fn look(&self, how: Look) {
         let clipboard = self.0.clone();
-        soon(move || clipboard.look()).await;
+        soon(move || clipboard.look(how)).await;
     }
 
     /// Something arrived from the other side.

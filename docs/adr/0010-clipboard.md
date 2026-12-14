@@ -20,11 +20,16 @@
    the window and pasting is deliberate enough, and the app that pastes would hang until the answer.
 5. **The mark can come late.** macOS shows other programs the text of about 2 in 100 private copies a moment before its mark. The
    viewer then offers the text once more, with the mark. The host offers it at first, but refuses to give it.
-6. **Not to your other devices.** Text from the other Mac is marked for this Mac only, so Apple's Universal Clipboard does not pass
-   it on.
-7. **The log of `rdd` has the size and the direction, never the contents.** The agent's log also has the name, size and SHA-256 hash
+6. **Not to your other devices.** What comes from the other Mac is marked for this Mac only, so Apple's Universal Clipboard does not
+   pass it on.
+7. **Universal Clipboard does not get in the way.** If both Macs belong to the same Apple Account and are near each other, it brings
+   what you copied a second time, 1 to 3 s after Porthole, and replaces what Porthole has offered. For files that failed between the
+   Mac mini and the MacBook. So for 15 s after an offer Porthole puts its own back, also while you are in another window. To do
+   that it looks only at the kinds of contents, never at the contents. Porthole never offers what Universal Clipboard has
+   brought: it may be the other Mac's own, which would then be replaced by a promise of itself.
+8. **The log of `rdd` has the size and the direction, never the contents.** The agent's log also has the name, size and SHA-256 hash
    of each copied file. `shasum -a 256` shows the same hash.
-8. **It can be switched off** in Porthole's settings, for all hosts. This works at once, also during a session, and stops what is on
+9. **It can be switched off** in Porthole's settings, for all hosts. This works at once, also during a session, and stops what is on
    its way.
 
 ### Pictures and files
@@ -47,11 +52,12 @@
 7. **Pictures travel as PNG.** macOS converts TIFF without loss.
 8. **The folder with arrived files** is gone 10 minutes after something else was copied, or when Porthole or the agent starts the next
    time.
-9. **Clipboard histories are asked to skip files** (`TransientType`). Otherwise one that looks at everything would transfer them.
+9. **A clipboard history that reads every copy** also transfers the files, as if you had pasted them.
 
 ## Limits
 
-- No dragging of files between the Macs.
+- What you copy on an iPhone or iPad is not passed on.
+- For about 2 s after a copy on the other Mac, Universal Clipboard may have replaced it already and Porthole not yet put it back.
 - At most 1000 files and folders at a time, with 200,000 files in them, and pictures of at most 256 MiB.
 - Resizing the window or losing the connection stops what is on its way. Pasting again after that needs copying again.
 - Shortening a file while it is copied stops the transfer.

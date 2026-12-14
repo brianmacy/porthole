@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection};
+use clipboard::{Clipboard, Connection, Look};
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, ToAgent, header};
 
@@ -37,6 +37,7 @@ fn main() -> Result<()> {
         return side(name.clone(), has(OPEN), has(SHARES_PRIVATE));
     }
     copied_text_can_be_pasted_on_the_other_mac()?;
+    universal_clipboard_does_not_get_in_the_way()?;
     nothing_is_exchanged_before_the_user_has_logged_in()?;
     only_the_text_on_offer_can_be_fetched()?;
     passwords_reach_only_the_host()?;
@@ -100,7 +101,7 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
 
 async fn watch(connection: &Connection) -> Result<()> {
     loop {
-        connection.look().await;
+        connection.look(Look::Now).await;
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -174,6 +175,44 @@ fn copied_text_can_be_pasted_on_the_other_mac() -> Result<()> {
     a.board.copy(&format!("{long}ü"), false)?;
     b.changed(before)?;
     ensure!(b.paste()?.is_none(), "too much text arrived");
+    Ok(())
+}
+
+/// Apple brings what was copied on the other Mac too, a moment after us.
+fn universal_clipboard_does_not_get_in_the_way() -> Result<()> {
+    let (a, b) = UnixStream::pair()?;
+    let (a, b) = (Side::start("a", &[OPEN], a)?, Side::start("b", &[OPEN], b)?);
+    // Without an offer it stays where it is, and does not go back to where it may have come from.
+    let copied = a.board.number()?;
+    b.board.copy_from_elsewhere("from elsewhere")?;
+    thread::sleep(QUIET);
+    ensure!(a.board.number()? == copied, "it went back");
+    ensure!(
+        b.paste()?.as_deref() == Some("from elsewhere"),
+        "it is gone"
+    );
+
+    let before = b.board.number()?;
+    a.board.copy("one", false)?;
+    b.changed(before)?;
+    let copied = a.board.number()?;
+    for _ in 0..2 {
+        b.board.copy_from_elsewhere("from Apple")?;
+        thread::sleep(QUIET);
+        ensure!(b.paste()?.as_deref() == Some("one"), "Apple's was kept");
+    }
+    ensure!(a.board.number()? == copied, "it came back");
+
+    // What the user copies themself stays, even if Apple brings something right after that.
+    b.board.copy("mine", false)?;
+    thread::sleep(QUIET);
+    ensure!(a.paste()?.as_deref() == Some("mine"), "nothing was offered");
+    b.board.copy_from_elsewhere("from Apple")?;
+    thread::sleep(QUIET);
+    ensure!(
+        b.paste()?.as_deref() == Some("from Apple"),
+        "it was replaced"
+    );
     Ok(())
 }
 

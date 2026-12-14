@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clipboard::{Clipboard, Progress};
+use clipboard::{Clipboard, Look, Progress};
 use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
@@ -511,9 +511,9 @@ async fn share(
                 clipboard.open(true).await;
             }
         }
-        if sharing.in_use.load(Ordering::Relaxed) {
-            clipboard.look().await;
-        }
+        let in_use = sharing.in_use.load(Ordering::Relaxed);
+        let how = if in_use { Look::Gently } else { Look::Keep };
+        clipboard.look(how).await;
     }
 }
 
@@ -589,7 +589,7 @@ async fn report(
             Some(message) = copied.recv() => FromViewer::Clipboard(message),
             event = input.recv() => {
                 if event == Some(Event::Entered) {
-                    clipboard.look().await;
+                    clipboard.look(Look::Now).await;
                 }
                 match event.and_then(|event| translate(event, size, &mut scrolled)) {
                     Some(input) => FromViewer::Input(input),
