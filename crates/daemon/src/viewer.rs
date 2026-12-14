@@ -2,16 +2,19 @@
 
 use std::{
     convert::Infallible,
+    mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use anyhow::{Result, bail, ensure};
 use mux::Identity;
-use proto::{Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, VERSION};
+use proto::{
+    Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, VERSION, WITH_CURSOR,
+};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
-use tokio::time::timeout;
-use tracing::{info, warn};
+use tokio::{sync::mpsc::channel, task::JoinSet, time::timeout};
+use tracing::{debug, info, warn};
 
 use crate::{agent::Agents, devices::Devices, guest::Guest};
 
@@ -19,6 +22,11 @@ use crate::{agent::Agents, devices::Devices, guest::Guest};
 const PATIENCE: Duration = Duration::from_secs(5);
 /// An agent needs a moment to connect again after a session, and to create the screen.
 const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// Pieces that wait for the viewer's network. More than it may ask for at a time.
+const BULK: usize = 256;
+/// Messages that wait for the agent.
+const WAITING: usize = 64;
 
 /// Serves viewers until the endpoint closes. A new viewer replaces the one before. The screen locks `lock_after` seconds
 /// after a viewer is lost.
@@ -120,6 +128,32 @@ fn log_text(direction: &str, clipboard: &Clipboard) {
     }
 }
 
+/// Large contents of the clipboard, for the log.
+struct Large {
+    direction: &'static str,
+    bytes: usize,
+}
+
+impl Large {
+    fn new(direction: &'static str) -> Self {
+        Self {
+            direction,
+            bytes: 0,
+        }
+    }
+
+    /// Only how much was copied, never what.
+    fn log(&mut self, bulk: &Bulk) {
+        match bulk {
+            Bulk::Piece { bytes, .. } => self.bytes += bytes.len(),
+            Bulk::Done { whole, .. } => {
+                let (direction, bytes) = (self.direction, mem::take(&mut self.bytes));
+                info!(direction, bytes, whole, "copied a picture or files");
+            }
+        }
+    }
+}
+
 /// Returns the viewer's version and the screen it would like.
 async fn greet(from_viewer: &mut RecvStream) -> Result<(u16, Size)> {
     match timeout(PATIENCE, mux::read(from_viewer)).await?? {
@@ -141,11 +175,11 @@ async fn pictures(
     (version, size): (u16, Size),
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
-    let Ok(mut agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
+    let Ok(agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
     let at_login_page = agent.peer_cred()?.uid() == 0;
-    let (mut from_agent, mut to_agent) = agent.split();
+    let (mut from_agent, mut to_agent) = agent.into_split();
     let start = ToAgent::Start {
         size,
         guarded: host.guest().is_guarded(),
@@ -160,7 +194,18 @@ async fn pictures(
     info!(width = size.width(), height = size.height(), "showing");
     mux::write(to_viewer, &ToViewer::Welcome { size }).await?;
 
+    let (send_bulk, bulk) = channel(BULK);
+    let (tell_agent, mut messages) = channel(WAITING);
+    // On its own, so that whatever ends the session never leaves half a message before the last one.
+    let mut writer = JoinSet::new();
+    writer.spawn(async move {
+        while let Some(message) = messages.recv().await {
+            mux::write(&mut to_agent, &message).await?;
+        }
+        anyhow::Ok(())
+    });
     let updates = async {
+        let mut large = Large::new("from the host");
         loop {
             match mux::read(&mut from_agent).await? {
                 FromAgent::Update(update) => {
@@ -175,7 +220,7 @@ async fn pictures(
                     }
                 }
                 // An older viewer would not know what that is.
-                FromAgent::Cursor(_) if version < VERSION => {}
+                FromAgent::Cursor(_) if version < WITH_CURSOR => {}
                 FromAgent::Cursor(cursor) => {
                     mux::write(to_viewer, &ToViewer::Cursor(cursor)).await?;
                 }
@@ -184,7 +229,16 @@ async fn pictures(
                 }
                 FromAgent::Clipboard(clipboard) => {
                     log_text("from the host", &clipboard);
-                    mux::write(to_viewer, &ToViewer::Clipboard(clipboard)).await?;
+                    if let Some(clipboard) = clipboard.for_version(version) {
+                        mux::write(to_viewer, &ToViewer::Clipboard(clipboard)).await?;
+                    }
+                }
+                FromAgent::Bulk(bulk) => {
+                    large.log(&bulk);
+                    // Waiting here would hold up the pictures.
+                    if send_bulk.try_send(bulk).is_err() {
+                        bail!("the viewer asked for more than it takes");
+                    }
                 }
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
@@ -195,25 +249,43 @@ async fn pictures(
         loop {
             match mux::read(from_viewer).await? {
                 FromViewer::Shown { sequence } => {
-                    mux::write(&mut to_agent, &ToAgent::Shown { sequence }).await?;
+                    tell_agent.send(ToAgent::Shown { sequence }).await?;
                 }
                 FromViewer::Input(input) => {
-                    mux::write(&mut to_agent, &ToAgent::Input(input)).await?;
+                    tell_agent.send(ToAgent::Input(input)).await?;
                 }
                 FromViewer::Clipboard(clipboard) => {
                     log_text("to the host", &clipboard);
-                    mux::write(&mut to_agent, &ToAgent::Clipboard(clipboard)).await?;
+                    tell_agent.send(ToAgent::Clipboard(clipboard)).await?;
                 }
                 FromViewer::Hello { .. } => bail!("the viewer said hello twice"),
             }
         }
     };
+    let mut large = Large::new("to the host");
+    let pieces = async {
+        let mut from_viewer = connection.accept_uni().await?;
+        loop {
+            let bulk = mux::read(&mut from_viewer).await?;
+            large.log(&bulk);
+            tell_agent.send(ToAgent::Bulk(bulk)).await?;
+        }
+    };
     let result = tokio::select! {
         result = updates => result,
         result = confirmations => result,
+        result = mux::send_bulk(connection, bulk) => result,
+        result = pieces => result,
     };
     if has_left(connection) {
-        mux::write(&mut to_agent, &ToAgent::Lock).await?;
+        tell_agent.send(ToAgent::Lock).await?;
+    }
+    drop(tell_agent);
+    if let Some(written) = timeout(PATIENCE, writer.join_next()).await? {
+        // If the agent is gone, that is what ended the session.
+        if let Err(e) = written? {
+            debug!("could not tell the agent everything: {e:#}");
+        }
     }
     result
 }
@@ -224,7 +296,7 @@ mod tests {
 
     use engine::{Frame, Picture, Receiver, Sender};
     use mux::{HOST_NAME, Keys, Side, Transport};
-    use proto::{Cursor, Update};
+    use proto::{Contents, Cursor, Update};
     use tokio::net::UnixStream;
 
     use super::*;
@@ -419,7 +491,7 @@ mod tests {
     async fn passes_the_clipboard_on_in_both_directions() {
         let daemon = Daemon::start("clipboard", None);
         let mut agent = daemon.agent().await;
-        let (_connection, mut send, mut receive) = daemon.viewer(VERSION).await;
+        let (connection, mut send, mut receive) = daemon.viewer(VERSION).await;
         mux::read::<ToAgent>(&mut agent).await.unwrap();
         let started = FromAgent::Started { size: size() };
         mux::write(&mut agent, &started).await.unwrap();
@@ -431,10 +503,7 @@ mod tests {
         assert_eq!(ready, ToViewer::ClipboardReady);
         let text = "x".repeat(Clipboard::MAX_TEXT);
         for message in [
-            Clipboard::Offer {
-                number: 3,
-                private: true,
-            },
+            offer(true, 2),
             Clipboard::Fetch { number: 3 },
             Clipboard::Text { number: 3, text },
         ] {
@@ -453,6 +522,93 @@ mod tests {
             sent.unwrap();
             assert!(there.unwrap() == ToAgent::Clipboard(message));
         }
+
+        // Large things have streams of their own, which do not exist before.
+        let mut up = connection.open_uni().await.unwrap();
+        let mut down = None;
+        for number in 0..100 {
+            let piece = Bulk::Piece {
+                transfer: 1,
+                bytes: vec![number; Bulk::MAX_PIECE],
+            };
+            let sent = FromAgent::Bulk(piece.clone());
+            mux::write(&mut agent, &sent).await.unwrap();
+            if down.is_none() {
+                down = Some(connection.accept_uni().await.unwrap());
+            }
+            let there = mux::read::<Bulk>(down.as_mut().unwrap()).await.unwrap();
+            assert!(there == piece);
+            let (sent, there) = tokio::join!(
+                mux::write(&mut up, &piece),
+                mux::read::<ToAgent>(&mut agent)
+            );
+            sent.unwrap();
+            assert!(there.unwrap() == ToAgent::Bulk(piece));
+        }
+    }
+
+    fn offer(text: bool, files: u16) -> Clipboard {
+        Clipboard::Offer {
+            number: 3,
+            private: true,
+            contents: Contents {
+                text,
+                image: false,
+                files,
+            },
+        }
+    }
+
+    /// Whoever leaves while something large is on its way still locks the host.
+    #[tokio::test]
+    async fn the_last_message_to_the_agent_is_never_cut_off() {
+        let daemon = Daemon::start("cut", None);
+        let mut agent = daemon.agent().await;
+        let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        let started = FromAgent::Started { size: size() };
+        mux::write(&mut agent, &started).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        let mut up = connection.open_uni().await.unwrap();
+        let piece = Bulk::Piece {
+            transfer: 1,
+            bytes: vec![0; Bulk::MAX_PIECE],
+        };
+        // The agent does not read yet, so that the socket is full.
+        for _ in 0..12 {
+            mux::write(&mut up, &piece).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        connection.close(mux::LEFT.into(), b"");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut pieces = 0;
+        loop {
+            match mux::read::<ToAgent>(&mut agent).await.unwrap() {
+                ToAgent::Bulk(bulk) => assert!(bulk == piece),
+                last => break assert_eq!(last, ToAgent::Lock),
+            }
+            pieces += 1;
+        }
+        assert_eq!(pieces, 12);
+    }
+
+    #[tokio::test]
+    async fn older_viewers_hear_only_of_copied_text() {
+        let daemon = Daemon::start("older", None);
+        let mut agent = daemon.agent().await;
+        let (_connection, _send, mut receive) = daemon.viewer(WITH_CURSOR).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        mux::write(&mut agent, &FromAgent::Started { size: size() })
+            .await
+            .unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        // Files alone, and then both.
+        for files in [offer(false, 2), offer(true, 2)] {
+            let message = FromAgent::Clipboard(files);
+            mux::write(&mut agent, &message).await.unwrap();
+        }
+        let there = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(there, ToViewer::Clipboard(offer(true, 0)));
     }
 
     #[tokio::test]

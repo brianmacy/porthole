@@ -2,12 +2,13 @@
 //! no other program knows.
 
 use std::{
-    env,
+    env, fs,
     io::{Read, Write},
     os::{
         fd::{AsFd, OwnedFd},
         unix::net::UnixStream,
     },
+    path::{Path, PathBuf},
     process::{self, Child, Command, Stdio},
     sync::Arc,
     thread,
@@ -17,7 +18,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clipboard::{Clipboard, Connection};
 use mac_sys::{app, clipboard::Clipboard as Board};
-use proto::{Clipboard as Message, HEADER, Message as _, ToAgent, header};
+use proto::{Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, ToAgent, header};
 
 /// Options for a side.
 const OPEN: &str = "open";
@@ -39,6 +40,11 @@ fn main() -> Result<()> {
     nothing_is_exchanged_before_the_user_has_logged_in()?;
     only_the_text_on_offer_can_be_fetched()?;
     passwords_reach_only_the_host()?;
+    pictures_can_be_pasted_on_the_other_mac()?;
+    files_can_be_pasted_on_the_other_mac()?;
+    large_things_are_refused_like_text()?;
+    nobody_gets_more_than_they_ask_for()?;
+    broken_transfers_give_nothing()?;
     println!("test result: ok");
     Ok(())
 }
@@ -62,21 +68,26 @@ fn side(name: String, open: bool, shares_private: bool) -> Result<()> {
 async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Result<()> {
     stream.set_nonblocking(true)?;
     let (mut from, mut to) = tokio::net::UnixStream::from_std(stream)?.into_split();
-    let (connection, mut messages) = clipboard.connect();
+    let (connection, mut messages, mut bulk) = clipboard.connect();
     if open {
         connection.open(false).await;
     }
     println!("ready");
     let outgoing = async {
-        while let Some(message) = messages.recv().await {
-            mux::write(&mut to, &ToAgent::Clipboard(message)).await?;
+        loop {
+            let message = tokio::select! {
+                Some(message) = messages.recv() => ToAgent::Clipboard(message),
+                Some(bulk) = bulk.recv() => ToAgent::Bulk(bulk),
+            };
+            mux::write(&mut to, &message).await?;
         }
-        Ok(())
     };
     let incoming = async {
         loop {
-            if let ToAgent::Clipboard(message) = mux::read(&mut from).await? {
-                connection.receive(message).await;
+            match mux::read(&mut from).await? {
+                ToAgent::Clipboard(message) => connection.receive(message).await,
+                ToAgent::Bulk(bulk) => connection.receive_bulk(bulk),
+                other => anyhow::bail!("not for a clipboard: {other:?}"),
             }
         }
     };
@@ -127,8 +138,8 @@ impl Side {
             thread::sleep(Duration::from_millis(5));
         }
         // Emptying it counts too, so the promise may be a moment away.
-        while self.board.privacy()?.is_none() {
-            ensure!(started.elapsed() < PATIENCE, "no text was copied");
+        while self.board.contents()?.is_none() {
+            ensure!(started.elapsed() < PATIENCE, "nothing is there");
         }
         Ok(())
     }
@@ -195,6 +206,7 @@ fn nothing_is_exchanged_before_the_user_has_logged_in() -> Result<()> {
         Message::Offer {
             number: 1,
             private: false,
+            contents: Contents::TEXT,
         },
     )?;
     let number = before.cast_unsigned();
@@ -233,12 +245,291 @@ fn passwords_reach_only_the_host() -> Result<()> {
     host.changed(before)?;
     // The mark may come a moment after the text.
     thread::sleep(QUIET);
-    ensure!(host.board.privacy()? == Some(true), "the mark got lost");
+    let private = host.board.contents()?.is_some_and(|it| it.private);
+    ensure!(private, "the mark got lost");
     ensure!(host.paste()?.as_deref() == Some("a password"));
 
     host.board.copy("another password", true)?;
     // It may be offered before its mark is there, but it never arrives.
     thread::sleep(QUIET);
     ensure!(viewer.paste()?.as_deref() != Some("another password"));
+    Ok(())
+}
+
+/// Not a picture, but nobody here looks closer than at its start.
+fn picture(length: usize) -> Vec<u8> {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend((0..length).map(|i| (i * 31 % 251) as u8));
+    png
+}
+
+fn pictures_can_be_pasted_on_the_other_mac() -> Result<()> {
+    let (a, b) = UnixStream::pair()?;
+    let (a, b) = (Side::start("c", &[OPEN], a)?, Side::start("d", &[OPEN], b)?);
+    for length in [100, 5_000_000] {
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let png = picture(length);
+            let before = to.board.number()?;
+            from.board.copy_image(&png)?;
+            to.changed(before)?;
+            let started = Instant::now();
+            let found = to.board.image(to.board.number()?, false)?;
+            ensure!(found.as_ref() == Some(&png), "another picture arrived");
+            println!("picture of {length} bytes in {:?}", started.elapsed());
+        }
+    }
+    Ok(())
+}
+
+/// A folder that is gone after the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Result<Self> {
+        let folder = env::temp_dir().join(format!("porthole-test-{}", process::id()));
+        fs::create_dir(&folder)?;
+        Ok(Self(folder))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn same(a: &Path, b: &Path) -> Result<()> {
+    ensure!(a.file_name() == b.file_name(), "{a:?} became {b:?}");
+    if !a.is_dir() {
+        ensure!(fs::read(a)? == fs::read(b)?, "{a:?} has changed");
+        return Ok(());
+    }
+    ensure!(fs::read_dir(a)?.count() == fs::read_dir(b)?.count());
+    for inside in fs::read_dir(a)? {
+        let inside = inside?.path();
+        same(&inside, &b.join(inside.file_name().context("no name")?))?;
+    }
+    Ok(())
+}
+
+fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
+    let folder = Folder::new()?;
+    let large = folder.0.join("large.bin");
+    fs::write(&large, picture(100_000_000))?;
+    // As macOS itself spells an ü in paths.
+    let small = folder.0.join("u\u{308} 🎉 100%.txt");
+    fs::write(&small, "small")?;
+    let tree = folder.0.join("a folder");
+    fs::create_dir_all(tree.join("in/side"))?;
+    for number in 0..300 {
+        fs::write(tree.join(format!("in/side/{number}")), picture(number))?;
+    }
+    let (a, b) = UnixStream::pair()?;
+    let (a, b) = (Side::start("e", &[OPEN], a)?, Side::start("f", &[OPEN], b)?);
+    let all = [small.clone(), tree, large.clone()];
+    for (from, to, files) in [(&a, &b, &all[..1]), (&b, &a, &all), (&a, &b, &all[2..])] {
+        let before = to.board.number()?;
+        from.board.copy_files(files)?;
+        to.changed(before)?;
+        let offered = to.board.contents()?.map_or(0, |it| it.files);
+        ensure!(offered == files.len(), "{offered} files were offered");
+        let started = Instant::now();
+        let found = to.board.files(to.board.number()?, true)?;
+        let found = found.context("nothing arrived")?;
+        println!("{} files in {:?}", found.len(), started.elapsed());
+        ensure!(found.len() == files.len());
+        for (file, found) in files.iter().zip(&found) {
+            ensure!(file != found, "it was not even sent");
+            same(file, found)?;
+        }
+        // Pasting again needs no other transfer.
+        let started = Instant::now();
+        ensure!(to.board.files(to.board.number()?, true)? == Some(found));
+        ensure!(started.elapsed() < Duration::from_millis(200));
+    }
+    // They were copied, but are gone.
+    let before = b.board.number()?;
+    a.board
+        .copy_files(&[small.clone(), folder.0.join("gone")])?;
+    b.changed(before)?;
+    ensure!(b.board.files(b.board.number()?, true)?.is_none());
+    Ok(())
+}
+
+fn get(peer: &mut UnixStream, number: u64, what: Large, credit: u64) -> Result<u64> {
+    let transfer = credit.wrapping_mul(3);
+    let get = Message::Get {
+        transfer,
+        number,
+        what,
+        credit,
+    };
+    send(peer, get)?;
+    Ok(transfer)
+}
+
+fn refused(transfer: u64) -> ToAgent {
+    let whole = false;
+    ToAgent::Bulk(Bulk::Done { transfer, whole })
+}
+
+fn offer(from: &mut UnixStream) -> Result<u64> {
+    match receive(from)? {
+        ToAgent::Clipboard(Message::Offer { number, .. }) => Ok(number),
+        other => anyhow::bail!("no offer, but {other:?}"),
+    }
+}
+
+fn large_things_are_refused_like_text() -> Result<()> {
+    let (mut peer, side) = UnixStream::pair()?;
+    let side = Side::start("closed large", &[], side)?;
+    side.board.copy_files(&[env::current_exe()?])?;
+    let number = side.board.number()?.cast_unsigned();
+    for what in [Large::Files, Large::Image] {
+        let transfer = get(&mut peer, number, what, 1 << 20)?;
+        ensure!(receive(&mut peer)? == refused(transfer), "it got out");
+    }
+
+    let (mut peer, side) = UnixStream::pair()?;
+    let side = Side::start("offer large", &[OPEN], side)?;
+    side.board.copy_image(&picture(10))?;
+    let number = offer(&mut peer)?;
+    // There are no files, only a picture.
+    for (number, what) in [(number - 1, Large::Image), (number, Large::Files)] {
+        let transfer = get(&mut peer, number, what, 1 << 20)?;
+        ensure!(receive(&mut peer)? == refused(transfer), "it got out");
+    }
+    side.board.copy("something else", false)?;
+    offer(&mut peer)?;
+    let transfer = get(&mut peer, number, Large::Image, 1 << 20)?;
+    ensure!(receive(&mut peer)? == refused(transfer), "it got out");
+    Ok(())
+}
+
+fn nobody_gets_more_than_they_ask_for() -> Result<()> {
+    let (mut peer, side) = UnixStream::pair()?;
+    let side = Side::start("slow", &[OPEN], side)?;
+    let png = picture(1_000_000);
+    side.board.copy_image(&png)?;
+    let number = offer(&mut peer)?;
+    let transfer = get(&mut peer, number, Large::Image, 100_000)?;
+    let mut arrived = Vec::new();
+    let mut take = |peer: &mut UnixStream, until: usize| {
+        while arrived.len() < until {
+            match receive(peer)? {
+                ToAgent::Bulk(Bulk::Piece { bytes, .. }) => arrived.extend(bytes),
+                other => anyhow::bail!("not a piece: {other:?}"),
+            }
+        }
+        ensure!(arrived[..] == png[..until], "other bytes arrived");
+        Ok(())
+    };
+    take(&mut peer, 100_000)?;
+    peer.set_read_timeout(Some(QUIET))?;
+    ensure!(peer.read(&mut [0]).is_err(), "more than we asked for");
+    let credit = 300_000;
+    send(&mut peer, Message::More { transfer, credit })?;
+    take(&mut peer, 300_000)?;
+    send(&mut peer, Message::Stop { transfer })?;
+    ensure!(receive(&mut peer)? == refused(transfer), "it did not stop");
+    // The next one works, also with more than there is.
+    let transfer = get(&mut peer, number, Large::Image, u64::MAX)?;
+    let mut length = 0;
+    loop {
+        match receive(&mut peer)? {
+            ToAgent::Bulk(Bulk::Piece { bytes, .. }) => length += bytes.len(),
+            ToAgent::Bulk(done) => {
+                let whole = true;
+                ensure!(done == Bulk::Done { transfer, whole });
+                break;
+            }
+            other => anyhow::bail!("not a piece: {other:?}"),
+        }
+    }
+    ensure!(length == png.len());
+    Ok(())
+}
+
+/// What an app gets if the other side does `answer` when it pastes a file.
+fn paste_from(
+    name: &str,
+    answer: impl FnOnce(&mut UnixStream, u64) -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let (mut peer, side) = UnixStream::pair()?;
+    let side = Side::start(name, &[OPEN], side)?;
+    let before = side.board.number()?;
+    let contents = Contents {
+        files: 2,
+        ..Contents::default()
+    };
+    let offer = Message::Offer {
+        number: 7,
+        private: false,
+        contents,
+    };
+    send(&mut peer, offer)?;
+    side.changed(before)?;
+    let peer = thread::spawn(move || -> Result<UnixStream> {
+        let ToAgent::Clipboard(Message::Get {
+            transfer,
+            number: 7,
+            what: Large::Files,
+            ..
+        }) = receive(&mut peer)?
+        else {
+            anyhow::bail!("nobody pastes");
+        };
+        answer(&mut peer, transfer)?;
+        Ok(peer)
+    });
+    let started = Instant::now();
+    let found = side.board.files(side.board.number()?, true)?;
+    ensure!(found.is_none(), "{name}: {found:?} arrived");
+    ensure!(started.elapsed() < PATIENCE, "{name}: that took too long");
+    peer.join().expect("the other side works")?;
+    let prefix = format!("porthole-paste-{}-", side.child.id());
+    for entry in fs::read_dir(env::temp_dir())? {
+        let left = entry?.file_name();
+        let left = left.to_string_lossy();
+        ensure!(!left.starts_with(&prefix), "{name}: {left} is left");
+    }
+    Ok(())
+}
+
+fn broken_transfers_give_nothing() -> Result<()> {
+    let piece = |transfer, bytes: &[u8]| {
+        let bytes = bytes.to_vec();
+        ToAgent::Bulk(Bulk::Piece { transfer, bytes }).encode()
+    };
+    let done = |transfer, whole| ToAgent::Bulk(Bulk::Done { transfer, whole }).encode();
+    paste_from("refused", move |peer, transfer| {
+        Ok(peer.write_all(&done(transfer, false))?)
+    })?;
+    paste_from("ends early", move |peer, transfer| {
+        peer.write_all(&piece(transfer, &[1, 0]))?;
+        Ok(peer.write_all(&done(transfer, true))?)
+    })?;
+    paste_from("evil", move |peer, transfer| {
+        let mut evil = vec![1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+        evil.extend([0; 10]);
+        evil.extend([1, 0, 0, 0, 0, 0, 0, 0, 7, 0]);
+        evil.extend(b"../evilx");
+        peer.write_all(&piece(transfer, &evil))?;
+        Ok(peer.write_all(&done(transfer, true))?)
+    })?;
+    paste_from("too much", move |peer, transfer| {
+        // A file that never ends.
+        let mut start = vec![1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1];
+        start.extend([0; 10]);
+        start.extend([0, 0, 0, 0, 1, 0, 0, 0, 1, 0, b'a']);
+        let mut more = Vec::new();
+        for _ in 0..200 {
+            more.extend(piece(transfer, &[0; Bulk::MAX_PIECE]));
+        }
+        peer.write_all(&piece(transfer, &start))?;
+        // Or it would wait for the rest, if it was quick enough to ask for all of that.
+        more.extend(done(transfer, false));
+        Ok(peer.write_all(&more)?)
+    })?;
     Ok(())
 }

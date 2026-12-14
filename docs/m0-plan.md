@@ -234,6 +234,7 @@ Baseline today: the Tailscale app on this MacBook reaches `minimac` directly in 
 - **Pass:** p95 at or under 8 ms at 1440p and 16 ms at 4K; no frame over 2x its budget after the first.
 
 ### S5. Finder paste of promised files
+- **Status:** measured between two programs, see [ADR 0010](adr/0010-clipboard.md). Finder itself is still open.
 - **Measure:** 1 KB, 50 MB and 1 GB pastes at throttled speeds, with stalls of 1 to 120 s; multiple files and
   folders; cancel; which pasteboard calls trigger privacy alerts.
 - **Pass:** a 50 MB paste at 10 MB/s completes cleanly.

@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 struct Contents {
     /// Whether macOS's own shortcuts go to the hosts. `None` until the user has been asked.
     shortcuts: Option<bool>,
+    /// Whether what was copied on one Mac can be pasted on the other. `None` until the user has chosen, and then it can.
+    clipboard: Option<bool>,
     /// The user's own names for hosts, by Tailscale's id. Nobody else sees them.
     #[serde(default)]
     names: BTreeMap<String, String>,
@@ -36,6 +38,14 @@ impl Settings {
 
     pub fn set_shortcuts(&mut self, on: bool) -> Result<()> {
         self.change(|contents| contents.shortcuts = Some(on))
+    }
+
+    pub fn clipboard(&self) -> bool {
+        self.contents.clipboard.unwrap_or(true)
+    }
+
+    pub fn set_clipboard(&mut self, on: bool) -> Result<()> {
+        self.change(|contents| contents.clipboard = Some(on))
     }
 
     pub fn name(&self, id: &str) -> Option<&str> {
@@ -76,6 +86,9 @@ mod tests {
             std::env::temp_dir().join(format!("viewer-{}-settings.yaml", std::process::id()));
         let load = || Settings::load(file.clone()).unwrap();
         assert_eq!(load().shortcuts(), None);
+        assert!(load().clipboard());
+        load().set_clipboard(false).unwrap();
+        assert!(!load().clipboard());
         for on in [false, true] {
             load().set_shortcuts(on).unwrap();
             assert_eq!(load().shortcuts(), Some(on));
@@ -93,6 +106,7 @@ mod tests {
         assert_eq!(load().name("n1"), Some("Basement mini"));
         assert_eq!(load().name("n2"), None);
         assert_eq!(load().shortcuts(), Some(true));
+        assert!(load().clipboard());
         load().set_name("n1".into(), "  ").unwrap();
         assert_eq!(load().name("n1"), None);
         fs::remove_file(file).unwrap();

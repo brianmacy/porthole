@@ -408,9 +408,11 @@ name = "clipboard"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "mac-sys",
  "mux",
  "proto",
+ "rustix",
  "tokio",
  "tracing",
 ]

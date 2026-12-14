@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clipboard::Clipboard;
+use clipboard::{Clipboard, Progress};
 use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
@@ -41,6 +41,12 @@ const MAX_FAILURES: u32 = 5;
 const FAREWELL: Duration = Duration::from_millis(500);
 /// Updates between the network and the painter. The host waits for the painter long before this many.
 const WAITING: usize = 64;
+/// Smaller things are copied so quickly that the window's title would only flicker.
+const WORTH_TELLING: u64 = 10_000_000;
+/// How often the title changes while something is copied.
+const TELL_EVERY: Duration = Duration::from_millis(500);
+/// How long the title says that copying has failed.
+const TELL_FAILURE: Duration = Duration::from_secs(10);
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
@@ -72,6 +78,15 @@ pub struct Target {
     pub key: Identity,
 }
 
+/// This Mac's clipboard, for a host.
+struct Sharing {
+    clipboard: Arc<Clipboard>,
+    /// Whether the user is in the host's window.
+    in_use: Arc<AtomicBool>,
+    /// Whether the user wants it.
+    on: watch::Receiver<bool>,
+}
+
 /// What the user does with the window itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -99,6 +114,7 @@ impl Session {
         keys: &Keys,
         transport: Transport,
         size: (f64, f64),
+        shares_clipboard: watch::Receiver<bool>,
     ) -> Result<(Self, impl Future<Output = Result<()>> + Send + use<>)> {
         let mut endpoint = endpoint()?;
         endpoint.set_default_client_config(mux::viewer_config(keys, Some(target.key), &transport)?);
@@ -134,7 +150,11 @@ impl Session {
                 target,
                 endpoint,
                 (window, painter),
-                (clipboard, in_use),
+                Sharing {
+                    clipboard,
+                    in_use,
+                    on: shares_clipboard,
+                },
                 events,
                 input,
             ),
@@ -192,7 +212,7 @@ async fn run(
     target: Target,
     endpoint: Endpoint,
     (window, painter): (Arc<Window>, Painter),
-    (clipboard, in_use): (Arc<Clipboard>, Arc<AtomicBool>),
+    sharing: Sharing,
     mut events: watch::Receiver<Change>,
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
@@ -214,7 +234,7 @@ async fn run(
                 size,
                 (&window, &target.name),
                 &painter,
-                (&clipboard, &in_use),
+                &sharing,
                 &mut input,
             )
             .await;
@@ -397,7 +417,7 @@ async fn show(
     size: Size,
     (window, name): (&Window, &Name),
     painter: &Arc<Mutex<Painter>>,
-    (clipboard, in_use): (&Arc<Clipboard>, &AtomicBool),
+    sharing: &Sharing,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let (mut to_host, mut from_host) = connection.open_bi().await?;
@@ -423,8 +443,10 @@ async fn show(
         let painter = painter.clone();
         move || paint(size, &mut painter.blocking_lock(), updates, &shown)
     });
-    let (clipboard, copied) = clipboard.connect();
+    let progress = sharing.clipboard.progress();
+    let (clipboard, copied, bulk) = sharing.clipboard.connect();
     let clipboard = &clipboard;
+    let ready = &AtomicBool::new(false);
     let incoming = async move {
         loop {
             match mux::read(&mut from_host).await? {
@@ -435,7 +457,12 @@ async fn show(
                     }
                 }
                 // What the user copied before they logged in, too.
-                ToViewer::ClipboardReady => clipboard.open(true).await,
+                ToViewer::ClipboardReady => {
+                    ready.store(true, Ordering::Relaxed);
+                    if *sharing.on.borrow() {
+                        clipboard.open(true).await;
+                    }
+                }
                 ToViewer::Clipboard(message) => clipboard.receive(message).await,
                 ToViewer::Cursor(cursor) => window.set_pointer(&Image {
                     width: cursor.width,
@@ -449,22 +476,98 @@ async fn show(
             }
         }
     };
+    let pieces = async {
+        let mut from_host = connection.accept_uni().await?;
+        loop {
+            clipboard.receive_bulk(mux::read(&mut from_host).await?);
+        }
+    };
     let result: Result<()> = tokio::select! {
         result = incoming => result,
         result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
-        never = share(clipboard, in_use) => match never {},
+        never = share(clipboard, sharing, ready) => match never {},
+        never = tell(window, name, progress) => match never {},
+        result = mux::send_bulk(connection, bulk) => result,
+        result = pieces => result,
     };
     painting.await?.and(result)
 }
 
-/// Tells the host about text that the user copies, but only while they use its window.
-async fn share(clipboard: &clipboard::Connection, in_use: &AtomicBool) -> Infallible {
+/// Tells the host about what the user copies, but only while they use its window, and not if they have switched it off.
+async fn share(
+    clipboard: &clipboard::Connection,
+    sharing: &Sharing,
+    ready: &AtomicBool,
+) -> Infallible {
+    let mut was_on = *sharing.on.borrow();
     loop {
         sleep(clipboard::POLL).await;
-        if in_use.load(Ordering::Relaxed) {
+        let on = *sharing.on.borrow();
+        if on != was_on {
+            was_on = on;
+            if !on {
+                clipboard.close();
+            } else if ready.load(Ordering::Relaxed) {
+                clipboard.open(true).await;
+            }
+        }
+        if sharing.in_use.load(Ordering::Relaxed) {
             clipboard.look().await;
         }
     }
+}
+
+/// Shows in the window's title how copying something large is doing.
+async fn tell(
+    window: &Window,
+    name: &Name,
+    mut progress: watch::Receiver<Option<Progress>>,
+) -> Infallible {
+    let mut told = false;
+    loop {
+        // The sender lives as long as the window.
+        let _ = progress.changed().await;
+        let now = *progress.borrow_and_update();
+        let words = now.and_then(describe);
+        if words.is_none() && !told {
+            continue;
+        }
+        let name = name.get();
+        match &words {
+            Some(words) => window.set_title(&format!("{name}: {words}")),
+            None => window.set_title(&name),
+        }
+        told = words.is_some();
+        if now == Some(Progress::Failed) {
+            // Unless there is something newer to tell.
+            if timeout(TELL_FAILURE, progress.changed()).await.is_err() {
+                window.set_title(&name);
+                told = false;
+            } else {
+                progress.mark_changed();
+            }
+        } else {
+            sleep(TELL_EVERY).await;
+        }
+    }
+}
+
+/// `None` if it is not worth telling.
+fn describe(progress: Progress) -> Option<String> {
+    Some(match progress {
+        Progress::Moving { total, .. } if total < WORTH_TELLING => return None,
+        Progress::Moving { done, total } => {
+            let percent = done.saturating_mul(100) / total;
+            let size = total as f64 / 1e6;
+            if size < 1e3 {
+                format!("copying, {percent} % of {size:.0} MB")
+            } else {
+                format!("copying, {percent} % of {:.1} GB", size / 1e3)
+            }
+        }
+        Progress::Ready => "copied, now paste again".to_owned(),
+        Progress::Failed => "copying failed".to_owned(),
+    })
 }
 
 /// Sends what the user does and copies, and which updates are shown.
@@ -612,6 +715,20 @@ mod tests {
     use mux::Side;
 
     use super::*;
+
+    #[test]
+    fn the_title_tells_only_of_large_things() {
+        let moving = |done, total| describe(Progress::Moving { done, total });
+        assert_eq!(moving(0, 0), None);
+        assert_eq!(moving(1, WORTH_TELLING - 1), None);
+        let expected = "copying, 45 % of 20 MB";
+        assert_eq!(moving(9_000_000, 20_000_000).as_deref(), Some(expected));
+        let expected = "copying, 100 % of 1.5 GB";
+        assert_eq!(
+            moving(1_500_000_000, 1_500_000_000).as_deref(),
+            Some(expected)
+        );
+    }
 
     #[test]
     fn it_gives_up_only_when_trying_again_makes_no_sense() {

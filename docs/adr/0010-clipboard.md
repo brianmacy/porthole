@@ -1,12 +1,13 @@
-# ADR 0010: Copying text between the Macs
+# ADR 0010: Copying between the Macs
 
-- **Status:** built on 2026-12-14. Tested between two programs on one Mac, not yet between two Macs
+- **Status:** built on 2026-12-14, text first, then pictures and files. Pictures and files are tested between two programs on one
+  Mac, not yet between two Macs and not yet with Finder
 - **Code:** `crates/clipboard`, the same for host and viewer, and `mac-sys::clipboard`
 
 ## Decision
 
-1. **Copying sends no text.** The other side only learns that there is some, and promises it to its own apps. The text travels when
-   somebody pastes it.
+1. **Copying sends nothing but what there is:** text, a picture, or how many files. The other side promises that to its own apps, and
+   the contents travel when somebody pastes them.
 2. **Only while you use it.** The viewer looks at your Mac's clipboard only while its window has the keyboard. Something you copy
    elsewhere stays unknown to the host until you come back to the window. The host gives only the text that is on offer at that
    moment.
@@ -21,15 +22,44 @@
    viewer then offers the text once more, with the mark. The host offers it at first, but refuses to give it.
 6. **Not to your other devices.** Text from the other Mac is marked for this Mac only, so Apple's Universal Clipboard does not pass
    it on.
-7. **The log of `rdd` has the size and the direction, never the text.**
+7. **The log of `rdd` has the size and the direction, never the contents.** The agent's log also has the name, size and SHA-256 hash
+   of each copied file. `shasum -a 256` shows the same hash.
+8. **It can be switched off** in Porthole's settings, for all hosts. This works at once, also during a session, and stops what is on
+   its way.
+
+### Pictures and files
+
+1. **They never hold up keys or the screen.** They have QUIC streams of their own, which send only when nothing else wants to. The side
+   that pastes asks for 1 MiB at a time and for more as it uses it, so neither side has to keep more than that in memory or believe
+   the other about sizes.
+2. **An app that pastes waits for at most 115 s.** macOS gives up after 120 s, and Finder cannot do anything else until then. Larger
+   files go on arriving after that, the title of Porthole's window shows how far they are, and then says to paste again, which works
+   at once. Porthole itself goes on working while it waits.
+3. **Nobody trusts the other side's file names.** The side that pastes unpacks into a new folder that only its user can read. It refuses
+   absolute paths, `..`, links that lead out of the copied folder, and anything that would replace a file or write through a link. It
+   makes links last. It refuses more files than were offered, and files that would leave less than 1 GiB of the disk free.
+4. **Arrived files are marked as coming from another computer** (`com.apple.quarantine`), so macOS checks a program before it runs for the
+   first time.
+5. **Files keep** their name, contents, time of the last change, whether they are programs, and whether only their
+   owner may read them. Links inside a folder stay links.
+   Tags, comments, other extended attributes and access lists do not travel.
+6. **Text from a word processor or spreadsheet stays text.** These programs add a picture of it, which would be pasted instead.
+7. **Pictures travel as PNG.** macOS converts TIFF without loss.
+8. **The folder with arrived files** is gone 10 minutes after something else was copied, or when Porthole or the agent starts the next
+   time.
+9. **Clipboard histories are asked to skip files** (`TransientType`). Otherwise one that looks at everything would transfer them.
 
 ## Limits
 
-- Text only. Images and files come in M3.
+- No dragging of files between the Macs.
+- At most 1000 files and folders at a time, with 200,000 files in them, and pictures of at most 256 MiB.
+- Resizing the window or losing the connection stops what is on its way. Pasting again after that needs copying again.
+- Shortening a file while it is copied stops the transfer.
+- macOS may ask once whether Porthole, or `Porthole Host`, may read the Desktop, Documents or Downloads folder.
 - Not at the login page or the lock screen, because the clipboard opens only after the login. A password has to be typed there.
 - A pasted password stays on the host's clipboard until something else is copied, even if the password manager clears yours.
-- At most 4 MiB. More cannot be pasted, and the log says so.
-- Once the connection has ended, text that was copied on the other side can no longer be pasted.
+- At most 4 MiB of text. More cannot be pasted, and the log says so.
+- Once the connection has ended, what was copied on the other side can no longer be pasted.
 - macOS may ask whether Porthole, or `Porthole Host` on the host, may paste from other apps. Until somebody answers, the paste
   gives nothing after 5 s. Choosing *Allow* in System Settings, under Privacy & Security, ends the questions.
 
@@ -43,4 +73,13 @@
 | Text marked as private, from the host to the viewer | does not arrive |
 | Text longer than 4 MiB | does not arrive |
 | Asking for the text before the login, or for text that is no longer on offer | refused |
+| A picture of 5 MB | about 25 to 45 ms |
+| One file of 100 MB | about 0.4 s |
+| Three items, among them a folder with 300 files and one file of 100 MB | about 0.4 s, all the same as before |
+| Pasting the same files again | at once, without a transfer |
+| How long macOS lets an app wait for a promised file | 45 s and 90 s work, after 120 s the app gets nothing |
+| 21 kinds of hostile file lists, and 3000 randomly damaged ones | refused, or unpacked inside their folder |
+| A sender that stops early, sends too much, or says that something is missing | nothing is pasted, and nothing is left behind |
+| The viewer leaves while files are on their way | the agent still gets the message to lock the screen |
+| A viewer from before pictures and files | hears only of text |
 | A program outside a login session, such as over SSH | an error instead of a crash |

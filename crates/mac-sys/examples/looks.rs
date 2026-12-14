@@ -115,6 +115,14 @@ fn draw(folder: &std::path::Path) -> Result<()> {
             },
         ],
     );
+    let clipboard = group(
+        "",
+        vec![row(
+            "Share the clipboard with the remote Mac",
+            "What you copy on one Mac can be pasted on the other: text, pictures and files.",
+            switch(true),
+        )],
+    );
     let host = group(
         "This Mac",
         vec![
@@ -143,7 +151,7 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         ],
     );
     let only_keyboard = Page {
-        groups: vec![keyboard.clone()],
+        groups: vec![keyboard.clone(), clipboard.clone()],
         ..Page::default()
     };
     let pane = |id, title: &str, symbol: &str| Pane {
@@ -153,11 +161,11 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     };
     let all = Page {
         panes: vec![
-            pane(1, "Keyboard", "keyboard"),
+            pane(1, "Keyboard & Clipboard", "keyboard"),
             pane(2, "This Mac", "desktopcomputer"),
         ],
         pane: 2,
-        groups: vec![keyboard, host],
+        groups: vec![keyboard, clipboard, host],
         note: "Your changes are not applied yet.".to_owned(),
         buttons: vec![button("Revert", true), button("Apply Settings…", true)],
     };

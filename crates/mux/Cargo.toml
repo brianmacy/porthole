@@ -15,7 +15,7 @@ rcgen.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 tracing-subscriber.workspace = true
 
 [dev-dependencies]

@@ -1,18 +1,24 @@
-//! Text on a clipboard of macOS, which calls it a pasteboard.
+//! Text, pictures and files on a clipboard of macOS, which calls it a pasteboard.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use dispatch2::{MainThreadBound, run_on_main};
 use objc2::{
-    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained, runtime::ProtocolObject,
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardItemDataProvider,
-    NSPasteboardType, NSPasteboardTypeString, NSPasteboardWriting,
+    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardContentsOptions,
+    NSPasteboardItem, NSPasteboardItemDataProvider, NSPasteboardType, NSPasteboardTypeFileURL,
+    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
+};
+
+use crate::app;
 
 /// What password managers, and programs that use the clipboard only for a moment, add to their contents.
 /// See <http://nspasteboard.org>.
@@ -28,22 +34,123 @@ fn text_kind() -> &'static NSPasteboardType {
     unsafe { NSPasteboardTypeString }
 }
 
-/// Whether the text is marked as private. `None` if there is no text.
-fn privacy(board: &NSPasteboard) -> Option<bool> {
-    let kinds = board.types().unwrap_or_default();
-    let private = private_kinds()
-        .iter()
-        .any(|kind| kinds.containsObject(kind));
-    kinds.containsObject(text_kind()).then_some(private)
+fn png_kind() -> &'static NSPasteboardType {
+    // SAFETY: as above.
+    unsafe { NSPasteboardTypePNG }
 }
 
-type Source = Box<dyn Fn() -> Option<String> + Send>;
+fn tiff_kind() -> &'static NSPasteboardType {
+    // SAFETY: as above.
+    unsafe { NSPasteboardTypeTIFF }
+}
+
+fn file_kind() -> &'static NSPasteboardType {
+    // SAFETY: as above.
+    unsafe { NSPasteboardTypeFileURL }
+}
+
+fn formatted_kinds() -> [&'static NSPasteboardType; 2] {
+    // SAFETY: as above.
+    unsafe { [NSPasteboardTypeRTF, NSPasteboardTypeRTFD] }
+}
+
+/// What can be pasted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Contents {
+    /// There is text.
+    pub text: bool,
+    /// There is a picture.
+    pub image: bool,
+    /// How many files and folders. Then nothing else counts, because Finder adds their names and icons.
+    pub files: usize,
+    /// A program has marked all of it as private.
+    pub private: bool,
+}
+
+/// `None` if there is nothing that can be pasted on another Mac.
+fn contents(board: &NSPasteboard) -> Option<Contents> {
+    let kinds = board.types().unwrap_or_default();
+    let has = |kind: &NSPasteboardType| kinds.containsObject(kind);
+    let private = private_kinds().into_iter().any(has);
+    if has(file_kind()) {
+        let items = board.pasteboardItems().unwrap_or_default();
+        let files = items
+            .iter()
+            .filter(|item| item.types().containsObject(file_kind()))
+            .count();
+        return (files > 0).then_some(Contents {
+            files,
+            private,
+            ..Contents::default()
+        });
+    }
+    let text = has(text_kind());
+    // Word processors and spreadsheets add a picture of their text, which would be pasted instead of it.
+    let image =
+        (has(png_kind()) || has(tiff_kind())) && !(text && formatted_kinds().into_iter().any(has));
+    (text || image).then_some(Contents {
+        text,
+        image,
+        files: 0,
+        private,
+    })
+}
+
+/// A picture as a PNG file, whatever it was before.
+fn png(board: &NSPasteboard) -> Option<Vec<u8>> {
+    if let Some(png) = board.dataForType(png_kind()) {
+        return Some(png.to_vec());
+    }
+    let bitmap = NSBitmapImageRep::imageRepWithData(&*board.dataForType(tiff_kind())?)?;
+    // SAFETY: there are no properties whose types could be wrong.
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    };
+    Some(png?.to_vec())
+}
+
+fn files(board: &NSPasteboard) -> Vec<PathBuf> {
+    let items = board.pasteboardItems().unwrap_or_default();
+    items
+        .iter()
+        .filter_map(|item| {
+            let address = NSURL::URLWithString(&*item.stringForType(file_kind())?)?;
+            // Finder's own addresses have a number instead of a name.
+            let path = address.filePathURL()?.path()?;
+            Some(PathBuf::from(path.to_string()))
+        })
+        .collect()
+}
+
+/// What an app wants to paste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// The text.
+    Text,
+    /// The picture, as a PNG file.
+    Image,
+    /// One of the files, counted from 0.
+    File(usize),
+}
+
+/// What it gets.
+pub enum Found {
+    /// The text.
+    Text(String),
+    /// A PNG file.
+    Image(Vec<u8>),
+    /// Where the file or folder is.
+    File(PathBuf),
+}
+
+type Source = std::rc::Rc<dyn Fn(Wanted) -> Option<Found>>;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Provider does not implement Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Source]
+    // Which file this is about.
+    #[ivars = (usize, Source)]
     struct Provider;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -58,8 +165,32 @@ define_class!(
             item: &NSPasteboardItem,
             kind: &NSPasteboardType,
         ) {
-            if let Some(text) = self.ivars()() {
-                item.setString_forType(&NSString::from_str(&text), kind);
+            // Something else may be copied while an app waits, and take our place.
+            let _keep = self.retain();
+            let (file, source) = self.ivars();
+            let wanted = if kind == text_kind() {
+                Wanted::Text
+            } else if kind == file_kind() {
+                Wanted::File(*file)
+            } else {
+                Wanted::Image
+            };
+            match source(wanted) {
+                Some(Found::Text(text)) => {
+                    item.setString_forType(&NSString::from_str(&text), kind);
+                }
+                Some(Found::Image(png)) => {
+                    item.setData_forType(&NSData::from_vec(png), kind);
+                }
+                Some(Found::File(path)) => {
+                    let address =
+                        NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+                    if let Some(address) = address.absoluteString() {
+                        item.setString_forType(&address, kind);
+                    }
+                }
+                // The app that pastes gets nothing.
+                None => {}
             }
         }
     }
@@ -69,8 +200,8 @@ define_class!(
 pub struct Clipboard {
     /// `None` is the one that the user knows.
     name: Option<String>,
-    /// Apple does not say that the clipboard keeps it.
-    provider: MainThreadBound<RefCell<Option<Retained<Provider>>>>,
+    /// Apple does not say that the clipboard keeps them.
+    providers: MainThreadBound<RefCell<Vec<Retained<Provider>>>>,
 }
 
 impl Clipboard {
@@ -85,8 +216,8 @@ impl Clipboard {
     }
 
     fn new(name: Option<String>) -> Self {
-        let provider = run_on_main(|main| MainThreadBound::new(RefCell::default(), main));
-        Self { name, provider }
+        let providers = run_on_main(|main| MainThreadBound::new(RefCell::default(), main));
+        Self { name, providers }
     }
 
     fn with<T: Send>(
@@ -114,56 +245,96 @@ impl Clipboard {
         self.with(|_, board| Ok(board.changeCount() as i64))
     }
 
-    /// Whether a program has marked the text as private. `None` if there is no text. Does not read it. Programs empty the
-    /// clipboard first, and may need a moment until the text is there, and another one until its mark is.
-    pub fn privacy(&self) -> Result<Option<bool>> {
-        self.with(|_, board| Ok(privacy(board)))
+    /// What there is, or `None` if there is nothing for us. Does not read it. Programs empty the clipboard first, and may
+    /// need a moment until something is there, and another one until it is marked as private.
+    pub fn contents(&self) -> Result<Option<Contents>> {
+        self.with(|_, board| Ok(contents(board)))
     }
 
-    /// The text, unless something else was copied since `number`. Private text only if `private`. macOS may first ask the
-    /// user whether we may read it.
-    pub fn text(&self, number: i64, private: bool) -> Result<Option<String>> {
+    /// Reads something, unless something else was copied since `number`. Private contents only if `private`. macOS may
+    /// first ask the user whether we may read it.
+    fn read<T: Send>(
+        &self,
+        number: i64,
+        private: bool,
+        read: impl FnOnce(&NSPasteboard) -> Option<T> + Send,
+    ) -> Result<Option<T>> {
         self.with(|_, board| {
-            let allowed = || privacy(board).is_some_and(|marked| private || !marked);
+            let allowed = || contents(board).is_some_and(|it| private || !it.private);
             let current = || board.changeCount() as i64 == number && allowed();
-            let text = current()
-                .then(|| board.stringForType(text_kind()))
-                .flatten();
+            let found = current().then(|| read(board)).flatten();
             // The user may have taken a while to answer.
-            Ok(text.filter(|_| current()).map(|text| text.to_string()))
+            Ok(found.filter(|_| current()))
         })
     }
 
-    /// Puts text there that `source` finds only when somebody pastes it. It runs on the main thread. Marks the text as
-    /// `private` if it is. Returns the new number.
+    /// The text. See [`Clipboard::contents`] for when there is none, or if macOS does not let us.
+    pub fn text(&self, number: i64, private: bool) -> Result<Option<String>> {
+        self.read(number, private, |board| {
+            Some(board.stringForType(text_kind())?.to_string())
+        })
+    }
+
+    /// The picture as a PNG file.
+    pub fn image(&self, number: i64, private: bool) -> Result<Option<Vec<u8>>> {
+        self.read(number, private, png)
+    }
+
+    /// Where the files and folders are.
+    pub fn files(&self, number: i64, private: bool) -> Result<Option<Vec<PathBuf>>> {
+        self.read(number, private, |board| {
+            Some(files(board)).filter(|files| !files.is_empty())
+        })
+    }
+
+    /// Puts `contents` there, which `source` finds only when somebody pastes them. It runs on the main thread, where the app
+    /// that pastes hangs for as long, at most [`Clipboard::PATIENCE`]. Returns the new number.
     pub fn promise(
         &self,
-        private: bool,
-        source: impl Fn() -> Option<String> + Send + 'static,
+        contents: Contents,
+        source: impl Fn(Wanted) -> Option<Found> + Send + 'static,
     ) -> Result<i64> {
         self.with(move |main, board| {
-            let provider = Provider::alloc(main).set_ivars(Box::new(source));
-            // SAFETY: plain NSObject init on a freshly allocated object.
-            let provider: Retained<Provider> = unsafe { msg_send![super(provider), init] };
-            let item = NSPasteboardItem::init(NSPasteboardItem::alloc());
-            let kinds = NSArray::from_slice(&[text_kind()]);
-            let mut promised =
-                item.setDataProvider_forTypes(ProtocolObject::from_ref(&*provider), &kinds);
-            if private {
-                let [concealed, _] = private_kinds();
-                promised &= item.setString_forType(ns_string!(""), concealed);
+            let source: Source = std::rc::Rc::new(source);
+            let mut kinds = Vec::new();
+            if contents.files > 0 {
+                kinds.push(file_kind());
             }
-            ensure!(promised, "macOS takes no promises for text");
+            if contents.text {
+                kinds.push(text_kind());
+            }
+            if contents.image {
+                kinds.push(png_kind());
+            }
+            let kinds = NSArray::from_slice(&kinds);
+            let mut providers = Vec::new();
+            let mut items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = Vec::new();
+            for file in 0..contents.files.max(1) {
+                let provider = Provider::alloc(main).set_ivars((file, source.clone()));
+                // SAFETY: plain NSObject init on a freshly allocated object.
+                let provider: Retained<Provider> = unsafe { msg_send![super(provider), init] };
+                let item = NSPasteboardItem::init(NSPasteboardItem::alloc());
+                let mut promised =
+                    item.setDataProvider_forTypes(ProtocolObject::from_ref(&*provider), &kinds);
+                if contents.private {
+                    let [concealed, _] = private_kinds();
+                    promised &= item.setString_forType(ns_string!(""), concealed);
+                }
+                ensure!(promised, "macOS takes no promises for the clipboard");
+                providers.push(provider);
+                items.push(ProtocolObject::from_retained(item));
+            }
             // Not for the user's other devices, which would get it from Apple.
             board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
-            let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
-                ProtocolObject::from_retained(item);
-            let written = board.writeObjects(&NSArray::from_retained_slice(&[item]));
+            let written = board.writeObjects(&NSArray::from_retained_slice(&items));
             ensure!(written, "macOS does not let us copy");
-            self.provider.get(main).replace(Some(provider));
+            self.providers.get(main).replace(providers);
             Ok(board.changeCount() as i64)
         })
     }
+
+    /// For how long macOS lets an app wait for something that was promised. Measured on macOS 27: 120 s.
+    pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
     /// Puts text there, marked as `private` if it is.
     pub fn copy(&self, text: &str, private: bool) -> Result<()> {
@@ -178,4 +349,41 @@ impl Clipboard {
             Ok(())
         })
     }
+
+    /// Puts a picture there, as if somebody had copied it. `png` is a PNG file.
+    pub fn copy_image(&self, png: &[u8]) -> Result<()> {
+        self.with(|_, board| {
+            board.clearContents();
+            let written = board.setData_forType(Some(&NSData::with_bytes(png)), png_kind());
+            ensure!(written, "macOS does not let us copy");
+            Ok(())
+        })
+    }
+
+    /// Puts files and folders there, as if somebody had copied them in Finder.
+    pub fn copy_files(&self, paths: &[PathBuf]) -> Result<()> {
+        self.with(|_, board| {
+            let addresses: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
+                .iter()
+                .map(|path| {
+                    let path = NSString::from_str(&path.to_string_lossy());
+                    ProtocolObject::from_retained(NSURL::fileURLWithPath(&path))
+                })
+                .collect();
+            board.clearContents();
+            let written = board.writeObjects(&NSArray::from_retained_slice(&addresses));
+            ensure!(written, "macOS does not let us copy");
+            Ok(())
+        })
+    }
+}
+
+/// Waits on the main thread until `done`, for a [`Clipboard::promise`]. Windows, menus and other threads that need the main
+/// thread go on.
+pub fn wait(done: impl Fn() -> bool) -> Result<()> {
+    let main = MainThreadMarker::new().context("only the main thread has to wait like this")?;
+    while !done() {
+        app::handle_next_event(main);
+    }
+    Ok(())
 }

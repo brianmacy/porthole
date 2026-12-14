@@ -1,5 +1,5 @@
 # Settings of rd-agent, which runs at the host's login page and in each user's login session.
-log: warn,rd_agent=info,mac_sys::app=info
+log: warn,rd_agent=info,mac_sys::app=info,clipboard=info  # clipboard: the names of copied files
 daemon:
   socket: /Library/RemoteDesktop/state/agent.sock
   uid: 501                          # the user that rdd runs as (`id -u`)
