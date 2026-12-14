@@ -1,6 +1,7 @@
 # ADR 0004: Everything runs over post-quantum QUIC
 
-- **Status:** accepted (2026-12-13)
+- **Status:** accepted (2026-12-13). How the two sides get to know each other's keys is now in
+  [ADR 0007](0007-finding-and-pairing.md)
 - **Spike:** S9, code in [spikes/s9-quic](../../spikes/s9-quic)
 - **Test setup:** as in [ADR 0003](0003-tailscale-node-in-the-host.md), direct path, MacBook on Wi-Fi. Plain UDP and QUIC
   were measured through the same Tailscale node.

@@ -1,8 +1,9 @@
 # M1 plan: a first version you can use
 
 **Status:** approved 2026-12-13. Steps 1 and 2 are built and run on the mini. Of step 3, the login page and the service that
-starts at boot are installed; a restart has not been tested. Locking on connect works; locking at the end is built but not
-tested on the mini yet.
+starts at boot are installed; a restart has not been tested. Locking on connect and on closing
+the window work. Locking after a lost connection, and staying unlocked while the window changes its size, are not tested on the
+mini yet. Porthole.app lists the hosts, and devices pair at their first login ([ADR 0007](adr/0007-finding-and-pairing.md)).
 Measurements with named apps are still to come.
 
 First login through our own viewer, 2026-12-13 18:40 ET, over Wi-Fi: from the login page to the desktop of `s7test` by typing the
@@ -40,6 +41,7 @@ Each step ends with something that runs on your mini, with numbers.
 | 1. See it | watch the s7test desktop in a window on the MacBook | capture of the virtual display, tiles, scroll detection, the encrypted connection, the Tailscale allowlist, the viewer window | exact picture; numbers from real apps (Terminal, an editor, Safari) |
 | 2. Use it | type, click and scroll | keyboard, mouse, scrolling, a pointer the viewer draws itself, delay measurement | key press to changed pixels within the plan's targets on good Wi-Fi, WAN and poor WAN |
 | 3. Log in | connect to the login page and log in to your own account | the service that starts at boot, the helper on the login page, lock on connect and at the end | works after a reboot with nobody logged in, and after a lost connection |
+| 3b. Close the door | reach the mini with "Block all incoming connections" on, and never get locked out by a restart | see [below](#restarts-and-the-firewall): SSH in our own node, a restart command, a guard against other restarts, the firewall test S2 | the mini restarts and is reachable again without anybody touching it, with the firewall closed |
 | 4. Round it off | copy text both ways, play a video | text clipboard, video for changes that are too big | targets still met while a video plays |
 | After the MVP | work well over slow or distant connections | adapting to the connection: the more lag, the less is sent (stronger compression, then blurry first and sharp once things calm down). The send window already measures speed and delay | targets on a poor WAN |
 
@@ -56,6 +58,30 @@ the encryption are on from step 1.
 
 Keys and mouse have their own stream and never wait behind pixels.
 
+## Restarts and the firewall
+
+The point of the project is a Mac with **all incoming connections blocked**. The usual ways in are then gone, so a restart that
+stops at the FileVault password means a trip to the Mac. What the owner asked for:
+
+1. **Restart only by SSH, never from the remote desktop.** Our node gets its own SSH server, because the Tailscale app cannot be
+   one. A command there asks for the password and runs macOS's `fdesetup authrestart`, which skips the disk password once.
+2. **A guard against every other restart.** The agent is an app in the user's session, so it should be able to refuse Restart and
+   Shut Down from the Apple menu, and say what to do instead.
+3. **As few other ways to get stuck as possible.** The installer should warn about automatic macOS updates. `authrestart` with a
+   delay of -1 might prepare the next restart in advance, whoever starts it.
+
+| To find out on the mini | Why it matters |
+|---|---|
+| Does `authrestart` work without anyone at the Mac, and does our login page then come up? | Everything depends on it |
+| Does `authrestart -delayminutes -1` make the next ordinary restart skip the password? | It would cover restarts that the guard cannot stop |
+| Can the agent really stop a restart from the Apple menu? | `shutdown`, updates and crashes cannot be stopped this way |
+| Does macOS 26's unlocking by SSH at the disk password work with the firewall closed? | The only remote way in after a power failure, and only from the local network. Probably blocked |
+
+`authrestart` keeps a key to the disk in memory until the restart is over, so it lowers FileVault's protection for that time.
+After a power failure somebody has to unlock the disk at the Mac, unless the last row turns out well. A UPS helps.
+
+Open: what SSH asks for besides the Tailscale user. The rule so far is both, Tailscale and the macOS password.
+
 ## Code
 
 The product starts here, in `crates/` as laid out in the [M0 plan](m0-plan.md#3-workspace-layout): `proto`, `engine`, `mux`,
@@ -68,7 +94,8 @@ size limits and fuzzing from the first commit.
 |---|---|---|
 | Viewer | Pure Rust, no Swift. Decided by the owner | Swift adds a layer and little benefit. I will say so if that changes |
 | Compression of exact pixels | zstd level 1 | Same speed as lz4, half the size. zstd is offered under BSD or GPLv2; we use it under BSD |
-| Project name | `rdd` as a working name | Only the private repository needs a real one |
+| Project name | Porthole, under Apache 2.0 | Chosen on 2026-12-13. `rdd` remains the name of the service |
+| Releases | CI builds, signs and notarizes one download | The host needs an installer (`.pkg`) for its service, so a `.dmg` would suit only the viewer. Signing needs the Developer ID in protected CI secrets. Part of M4 |
 
 ## What I need from you
 

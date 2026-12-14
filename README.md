@@ -11,7 +11,7 @@ Rust, for macOS 26 and newer on Apple silicon. SSH through the same node is plan
 |---|---|---|
 | `rdd` | on the host, as a service | is a Tailscale node of its own, hears only users on your list, encrypts with post-quantum QUIC |
 | `rd-agent` | on the host, in the login session | creates a virtual display in the size of your window, finds exactly what changed, types and clicks for you |
-| `rd-viewer` | on your Mac | shows the host's screen in a window |
+| `rd-viewer` | on your Mac, as `Porthole.app` | lists your Macs that run Porthole, and shows each one's screen in a window |
 
 | Crate | Holds |
 |---|---|
@@ -26,14 +26,13 @@ The reasons behind the design are in [docs/adr](docs/adr).
 ## Set up
 
 1. `package/build.sh` builds and signs everything into `target/package`. It needs a Developer ID certificate.
-2. Make a key on each side and exchange the `.pem` files. The `.key` files never leave their Mac.
-   - Host: `rdd keys keys`
-   - Viewer: `rd-viewer keys keys`
-3. Host: adapt [config/daemon.yaml](config/daemon.yaml) and put it and the keys next to `install.sh`.
-4. Host: run `sudo ./install.sh`, also for every update. The service then starts with the Mac, shows the login page and follows
+2. Host: adapt [config/daemon.yaml](config/daemon.yaml) and put it next to `install.sh`.
+3. Host: run `sudo ./install.sh`, also for every update. The service then starts with the Mac, shows the login page and follows
    the screen when another user logs in. Allow `RemoteDesktopAgent` under Screen & System Audio Recording, and under
-   Accessibility.
-5. Viewer: adapt [config/viewer.yaml](config/viewer.yaml), then run `rd-viewer run viewer.yaml`.
+   Accessibility. Note the code it shows; `./rdd code daemon.yaml` in `/Library/RemoteDesktop` shows it again.
+4. On your own Mac: open `Porthole.app`. It finds the host through the Tailscale app. Click the host, compare the code, and log in
+   with your macOS password. Both Macs then remember each other. See
+   [ADR 0007](docs/adr/0007-finding-and-pairing.md).
 
 With FileVault on, nothing runs after a restart until somebody unlocks the disk. `sudo fdesetup authrestart` skips that once.
 
@@ -76,8 +75,13 @@ cargo fuzz run messages -- -max_total_time=60
 cargo fuzz run update -- -max_total_time=60
 ```
 
+One test asks the Tailscale app on this Mac for hosts: `cargo test -p viewer -- --ignored --nocapture`.
+
+`cargo run -p mac-sys --example looks -- FOLDER` writes pictures of the app's window in its different states, for reviewing the
+design.
+
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
-settings. Both then log a fingerprint of every hundredth picture.
+settings of the agent, and in a copy of [config/viewer.yaml](config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
 
 ## License
 
