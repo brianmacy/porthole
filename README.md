@@ -40,6 +40,9 @@ The reasons behind the design are in [docs/adr](docs/adr).
    [ADR 0007](docs/adr/0007-finding-and-pairing.md). The pencil next to a host's name gives it a name that only you see. If you
    have set up the host again, right-click it, choose Forget Its Code, and compare the new one.
 
+Only one window shows a host at a time. Whoever connects last gets it, and the other window says so and waits for a click. It also
+stops after five connections in a row that broke within seconds, and shows why.
+
 For an update, open the new app on the host, and click **Update Service** in its settings, under This Mac. That keeps the host's settings.
 
 Without the app's window, over SSH: adapt [config/choices.yaml](config/choices.yaml), go to

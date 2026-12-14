@@ -155,16 +155,19 @@ impl Virtual {
             Ok(active()?.contains(&self.id))
         })?;
         // macOS may start in another mode.
-        until("offer the size", || {
+        let mut refused = None;
+        let switched = until("offer the size", || {
             let Some(mode) = find_mode(self.id, width, height) else {
                 return Ok(false);
             };
             // SAFETY: the mode belongs to this display, and no options are passed. The change ends with this
             // program.
             let error = unsafe { cg::CGDisplaySetDisplayMode(self.id, Some(&mode), None) };
-            check("switch the virtual display's size", error)?;
-            Ok(true)
-        })?;
+            // For a moment, macOS may still list a size that it no longer has.
+            refused = check("switch the virtual display's size", error).err();
+            Ok(refused.is_none())
+        });
+        switched.map_err(|e| refused.unwrap_or(e))?;
         until("switch to the size", || {
             Ok(pixels(self.id) == Some((width, height)))
         })

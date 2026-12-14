@@ -217,7 +217,7 @@ async fn run(
                 &mut input,
             )
             .await;
-            connection.close(0_u8.into(), b"");
+            finish(connection);
             result
         };
         let end = race(&connected, session, changes(&window, size, events.clone())).await;
@@ -263,6 +263,13 @@ async fn run(
     // The host notices by itself if this does not arrive.
     let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
     Ok(())
+}
+
+/// Closes the connection, unless the host has done that. Closing it again would replace the host's reason with ours.
+fn finish(connection: &Connection) {
+    if connection.close_reason().is_none() {
+        connection.close(0_u8.into(), b"");
+    }
 }
 
 /// Whether another viewer has taken our place.
@@ -649,11 +656,11 @@ mod tests {
         assert!(!clicked(&mut events, &mut input).await);
     }
 
-    /// What a host on this Mac hears when the user does `end` during a session.
-    async fn farewell(end: End) -> ConnectionError {
+    /// A connection to a host on this Mac, from both ends. `test` keeps the keys apart.
+    async fn connect(test: &str) -> (Connection, Connection) {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/viewer.yaml");
         let transport = mux::load::<crate::Config>(path.as_ref()).unwrap().transport;
-        let name = format!("viewer-{}-{}", std::process::id(), end as u8);
+        let name = format!("viewer-{}-{test}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let host = Keys::open(&folder, Side::Host).unwrap();
         let viewer = Keys::open(&folder, Side::Viewer).unwrap();
@@ -662,22 +669,36 @@ mod tests {
         let host = mux::host_config(host, &transport).unwrap();
         let host = Endpoint::server(host, ([127, 0, 0, 1], 0).into()).unwrap();
         let address = host.local_addr().unwrap();
-        let heard = tokio::spawn(async move {
-            let incoming = host.accept().await.unwrap();
-            incoming.await.unwrap().closed().await
-        });
+        let accepted = tokio::spawn(async move { host.accept().await.unwrap().await.unwrap() });
         let mut endpoint = endpoint().unwrap();
         let config = mux::viewer_config(&viewer, Some(known), &transport).unwrap();
         endpoint.set_default_client_config(config);
         let connection = endpoint.connect(address, HOST_NAME).unwrap().await.unwrap();
-        let connected = OnceLock::from(connection);
+        (connection, accepted.await.unwrap())
+    }
+
+    /// What a host hears when the user does `end` during a session.
+    async fn farewell(end: End) -> ConnectionError {
+        let (viewer, host) = connect(&format!("{end:?}")).await;
+        let connected = OnceLock::from(viewer);
         let session = async {
             connected.get().unwrap().closed().await;
             Ok(())
         };
         let _ = race(&connected, session, async { end }).await;
         drop(connected);
-        heard.await.unwrap()
+        host.closed().await
+    }
+
+    #[tokio::test]
+    async fn a_viewer_knows_whether_it_was_replaced() {
+        for (code, expected) in [(mux::REPLACED, true), (0, false)] {
+            let (viewer, host) = connect(&format!("replaced-{code}")).await;
+            host.close(code.into(), b"");
+            viewer.closed().await;
+            finish(&viewer);
+            assert_eq!(is_replaced(Some(&viewer)), expected);
+        }
     }
 
     #[tokio::test]
