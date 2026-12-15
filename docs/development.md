@@ -3,6 +3,7 @@
 This is for people who build, test or release Porthole. If you only want to use it, read the [README](../README.md) and the [user guide](user-guide.md).
 
 The reasons behind the design are in [docs/adr](adr). The early plans, [M0](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m0-plan.md) and [M1](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m1-plan.md), and the spikes that tested the design are in the git history.
+What comes next for connections from away is in the [connectivity plan](connectivity-plan.md).
 
 ## Parts
 
