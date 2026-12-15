@@ -69,7 +69,7 @@ answers a search sent to everybody from an address that the socket has not sent 
 |---|---|
 | What is blocked? | one address and port. A DNS query from the same socket was answered meanwhile |
 | Is the socket dead? | no. macOS says so if asked (`SO_ISDEFUNCT` is 0), and needs no administrator for it |
-| How long? | until nobody has sent for about 10 s: still blocked after 8 s of silence, free after 12 s. With a packet every 3 s still blocked after 45 s |
+| How long? | until nobody has sent for a while. After up to 10 s of silence it was always still there (15 of 15), after 12 to 22 s in 11 of 30 tests, after 24 to 27 s in 1 of 10. With a packet every 3 s it was still there after 45 s. So waiting is no repair |
 | How long does a permission last? | at least 120 s of silence |
 | What about a second socket on the same port, connected to the blocked address, that sends first? | it works in both directions, while the first socket stays open and serves the others |
 
@@ -280,7 +280,7 @@ encrypted packets.
 - The second socket on the same port was tried with a router as the other side, not between the two Macs, not over IPv6, and not in the fork.
 - **What the official client does after #23124.** It would no longer repair a block on the viewer's side, only wait. The fork pings every address of
   a peer every 5 s, which would keep that block alive. If that release comes, test going from the hotspot back home, and if necessary
-  let the fork pause for more than 12 s with an address that does not answer.
+  let the fork pause for more than 30 s with an address that does not answer.
 - With a port mapping on a router that changes ports, it may matter who sends first: if the mini does, the router may use another outside port for that
   connection. The test with `miniupnpd` has to try both orders.
 - That a port mapping gives a direct path in the second row of the [table](#what-macoss-firewall-allows). It follows from what the firewall
