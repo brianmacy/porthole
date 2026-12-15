@@ -1,7 +1,8 @@
 # ADR 0016: The app updates itself
 
-- **Status:** design approved by the owner (2026-12-15)
-- **Code:** `crates/viewer/src/updates.rs`, `mac-sys::app` (Dock badge, menu item), `mac-sys::preferences` (MDM)
+- **Status:** approved by the owner (2026-12-15), built. Not yet tried with a real update, see the end
+- **Code:** `crates/viewer/src/updates/`, `crates/viewer/src/admin.rs` (shared with *Update Service…*), `mac-sys::app` (Dock
+  badge, menu item), `mac-sys::preferences` (MDM), `updates` in `config/viewer.yaml`
 
 ## Decision
 
@@ -23,8 +24,9 @@ Macs, which does the same with Sparkle, but it is our own code, built on Apple's
 
 It goes into `~/Library/Caches/Porthole/Updates`, which only the user can open, and is used only if all of these hold:
 
-1. The disk image is `Porthole-VERSION.dmg`, no larger than the limit, and its SHA-256 is the one in the release's `.sha256` file.
-   That only catches a broken download: whoever could change the image could change that file too.
+1. The disk image is `Porthole-VERSION.dmg`, at the release's own address, no larger than the limit, and its SHA-256 is the one that
+   GitHub computed when it was uploaded (the `digest` of the file in GitHub's answer). That only catches a broken download: whoever
+   could change the image could change GitHub's answer too.
 2. The disk image is signed with a **Developer ID Application certificate of team `YRJ3RU94RD`** (`codesign --verify --strict`
    with that requirement), and **Gatekeeper accepts it as notarized** (`spctl --assess`, which has to say *Notarized Developer
    ID*; a Mac with Gatekeeper turned off says something else, and then no update is installed).
@@ -52,7 +54,7 @@ The Dock badge also shows while the service needs *Update Service…* (below).
   open, Porthole asks first, because they close.
 - **If the user may write to the folder of the app** (an administrator, with the app in `/Applications`), Porthole copies the new
   app next to the old one, checks the copy again, and swaps the two in one step (`renamex_np` with `RENAME_SWAP`). The old one
-  goes to the Trash.
+  is removed.
 - **If not**, macOS asks for an administrator's password, as for *Update Service…* ([ADR 0011](0011-one-app-for-both-macs.md#how-a-change-is-made)).
   The command that runs as root copies the new app into a folder that only root can write, checks it there, and moves it into
   place. Porthole never sees the password.
