@@ -19,6 +19,8 @@ use mac_sys::{
     session::{self, State},
 };
 use proto::{Cursor, FromAgent, Size, ToAgent, Update};
+
+use crate::menu::Presence;
 use serde::Deserialize;
 use tokio::{
     net::{
@@ -55,7 +57,7 @@ pub struct Config {
 }
 
 /// Serves viewers while our session is on the screen. Returns only when this program has been updated.
-pub async fn run(config: crate::Config) -> Result<()> {
+pub async fn run(config: crate::Config, presence: watch::Sender<Presence>) -> Result<()> {
     let screen = Screen::new(config.screen);
     let seat = Seat::new(config.console);
     let program = std::env::current_exe()?;
@@ -73,6 +75,7 @@ pub async fn run(config: crate::Config) -> Result<()> {
     tokio::spawn(guard::lock_when_left(deadlines, seat.clone()));
     while version() == running {
         if !seat.is_ours()? {
+            presence.send_replace(Presence::Away);
             // Whoever is on the screen now brings their own display.
             let screen = screen.clone();
             spawn_blocking(move || screen.close()).await?;
@@ -84,13 +87,18 @@ pub async fn run(config: crate::Config) -> Result<()> {
         let started = Instant::now();
         match connect(&config.daemon).await {
             Ok(stream) => {
+                presence.send_replace(Presence::Ready);
                 let seconds = config.report_seconds;
-                match session(stream, &screen, &seat, desk, &deadline, seconds).await {
+                let watching = (&deadline, &presence);
+                match session(stream, &screen, &seat, desk, watching, seconds).await {
                     Ok(()) => info!("the session ended"),
                     Err(e) => info!("the session ended: {e:#}"),
                 }
             }
-            Err(e) => debug!("no daemon: {e:#}"),
+            Err(e) => {
+                presence.send_replace(Presence::NoService);
+                debug!("no daemon: {e:#}");
+            }
         }
         // Be ready for the next viewer at once, unless nothing works.
         if started.elapsed() < RETRY {
@@ -117,7 +125,7 @@ async fn session(
     screen: &Screen,
     seat: &Seat,
     desk: (&Arc<Clipboard>, &Arc<Carrier>),
-    deadline: &watch::Sender<Deadline>,
+    (deadline, presence): (&watch::Sender<Deadline>, &watch::Sender<Presence>),
     report_seconds: u64,
 ) -> Result<()> {
     let (mut from_daemon, mut to_daemon) = stream.into_split();
@@ -129,11 +137,18 @@ async fn session(
         size,
         guarded,
         lock_after,
-        visitor: _,
+        visitor,
     } = first.context("the daemon closed the connection")?
     else {
         bail!("the daemon sent something else before the session");
     };
+    // An older service names nobody.
+    let visitor = if visitor.is_empty() {
+        "somebody".to_owned()
+    } else {
+        visitor
+    };
+    presence.send_replace(Presence::Visited(visitor));
     deadline.send_replace(None);
     let mut grace = Duration::from_secs(lock_after.into());
     let result = show(

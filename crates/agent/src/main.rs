@@ -6,6 +6,7 @@ mod guard;
 mod hands;
 mod input;
 mod link;
+mod menu;
 mod pipeline;
 mod report;
 mod screen;
@@ -48,8 +49,13 @@ fn main() -> Result<()> {
         warn!("{e:#}");
     }
     let runtime = tokio::runtime::Runtime::new()?;
+    let (presence, watched) = tokio::sync::watch::channel(menu::Presence::NoService);
+    // The login page has no menu bar for us.
+    if !rustix::process::getuid().is_root() {
+        runtime.spawn(menu::run(watched));
+    }
     thread::spawn(move || {
-        if let Err(e) = runtime.block_on(link::run(config)) {
+        if let Err(e) = runtime.block_on(link::run(config, presence)) {
             error!("{e:#}");
         }
         // launchd starts it again.
