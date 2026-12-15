@@ -109,8 +109,6 @@ struct Desk {
     /// What the settings window shows.
     pane: Id,
     menu_bar: StatusItem,
-    /// What each line of the menu does.
-    picks: Vec<Option<Pick>>,
     /// Whether the app is in the Dock, `None` at first.
     in_dock: Option<bool>,
     /// Why macOS refused Open at login, until it works.
@@ -165,7 +163,6 @@ pub async fn run(
         sessions: HashMap::new(),
         running: JoinSet::new(),
         menu_bar,
-        picks: Vec::new(),
         in_dock: None,
         login_refused: None,
     };
@@ -232,9 +229,8 @@ impl Desk {
                 }
             }
             Event::Menu(status_item::Choice::Opening) => self.search(),
-            Event::Menu(status_item::Choice::Picked(index)) => {
-                let pick = self.picks.get(index).cloned().flatten();
-                match pick {
+            Event::Menu(status_item::Choice::Picked(key)) => {
+                match Pick::from_key(&key) {
                     // The slot for updates, which are not built yet. See ADR 0015.
                     Some(Pick::Update) | None => {}
                     Some(Pick::Host(id)) => self.connect(&id),
@@ -837,17 +833,19 @@ impl Desk {
             this_mac,
         };
         let menu = menu_bar::build(&state);
-        self.picks = menu.picks;
         self.menu_bar.show(menu.look, menu.lines);
     }
 
-    /// Turns on Open at login at the first start. After that only the user changes it.
+    /// Turns on Open at login at the first start that macOS accepts, which may be the first from Applications. After that only
+    /// the user changes it.
     fn offer_login(&mut self) {
         if self.settings.login_offered() {
             return;
         }
         self.open_at_login(true);
-        if let Err(e) = self.settings.set_login_offered() {
+        if self.login_refused.is_none()
+            && let Err(e) = self.settings.set_login_offered()
+        {
             warn!("{e:#}");
         }
     }

@@ -4,6 +4,7 @@ daemon:
   socket: /Library/RemoteDesktop/state/agent.sock
   uid: 501                          # the user that rdd runs as; the installer puts it here
 console: /dev/console               # belongs to whoever is on the screen
+status: /Library/RemoteDesktop/state/status.yaml  # if this user can read it, the app's menu shows this Mac
 screen:
   name: Remote Desktop              # as shown in System Settings
   hertz: 120                        # up to this many pictures per second, and only when something changes

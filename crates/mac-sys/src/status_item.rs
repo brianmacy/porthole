@@ -58,6 +58,8 @@ pub struct Look {
 pub enum Line {
     /// Can be chosen if `enabled`. `detail` is a second, smaller line.
     Item {
+        /// Comes back in [`Choice::Picked`].
+        key: String,
         /// What it says.
         title: String,
         /// Below the title, smaller.
@@ -72,10 +74,10 @@ pub enum Line {
 }
 
 /// What the user does with the menu.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
-    /// The user chose the line with this index.
-    Picked(usize),
+    /// The user chose the line with this key, as it was when they clicked.
+    Picked(String),
     /// The menu is about to open, a good moment to look for news.
     Opening,
 }
@@ -196,6 +198,8 @@ pub fn glyph_png(look: Look, side: usize) -> Result<Vec<u8>> {
 
 struct State {
     handler: Box<dyn Fn(Choice)>,
+    /// What the tags of the menu's items count.
+    keys: RefCell<Vec<String>>,
 }
 
 define_class!(
@@ -219,8 +223,11 @@ define_class!(
     impl Controller {
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &NSMenuItem) {
-            if let Ok(index) = usize::try_from(sender.tag()) {
-                (self.ivars().handler)(Choice::Picked(index));
+            let key = usize::try_from(sender.tag())
+                .ok()
+                .and_then(|tag| self.ivars().keys.borrow().get(tag).cloned());
+            if let Some(key) = key {
+                (self.ivars().handler)(Choice::Picked(key));
             }
         }
     }
@@ -242,6 +249,7 @@ impl StatusItem {
         run_on_main(|main| {
             let controller = Controller::alloc(main).set_ivars(State {
                 handler: Box::new(handler),
+                keys: RefCell::default(),
             });
             // SAFETY: plain NSObject init on a freshly allocated object.
             let controller: Retained<Controller> = unsafe { msg_send![super(controller), init] };
@@ -294,13 +302,16 @@ impl Parts {
             button.setImage(Some(&image(look)));
         }
         self.menu.removeAllItems();
-        for (index, line) in lines.iter().enumerate() {
+        let mut keys = self.controller.ivars().keys.borrow_mut();
+        keys.clear();
+        for line in lines {
             let item = match line {
                 Line::Separator => NSMenuItem::separatorItem(main),
                 Line::Heading(title) => {
                     NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(title), main)
                 }
                 Line::Item {
+                    key,
                     title,
                     detail,
                     enabled,
@@ -318,7 +329,8 @@ impl Parts {
                     unsafe { item.setTarget(Some(&self.controller)) };
                     item.setSubtitle(detail.as_deref().map(NSString::from_str).as_deref());
                     item.setEnabled(*enabled);
-                    item.setTag(isize::try_from(index).unwrap_or(isize::MAX));
+                    item.setTag(isize::try_from(keys.len()).unwrap_or(isize::MAX));
+                    keys.push(key.clone());
                     item
                 }
             };

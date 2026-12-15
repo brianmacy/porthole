@@ -17,6 +17,31 @@ pub enum Pick {
     Quit,
 }
 
+impl Pick {
+    /// For [`Line::Item`], which gives it back when the line is chosen.
+    fn key(&self) -> String {
+        match self {
+            Self::Update => "update".to_owned(),
+            Self::Host(id) => format!("host:{id}"),
+            Self::ThisMac => "this-mac".to_owned(),
+            Self::Open => "open".to_owned(),
+            Self::Settings => "settings".to_owned(),
+            Self::Quit => "quit".to_owned(),
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Some(match key {
+            "update" => Self::Update,
+            "this-mac" => Self::ThisMac,
+            "open" => Self::Open,
+            "settings" => Self::Settings,
+            "quit" => Self::Quit,
+            _ => Self::Host(key.strip_prefix("host:")?.to_owned()),
+        })
+    }
+}
+
 /// One of the user's Macs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mac {
@@ -37,12 +62,11 @@ pub struct State {
     pub this_mac: Option<(Phase, Option<String>)>,
 }
 
-/// The icon, the lines of the menu, and what each of them does.
+/// The icon and the lines of the menu. Each line that can be chosen has the key of its [`Pick`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menu {
     pub look: Look,
     pub lines: Vec<Line>,
-    pub picks: Vec<Option<Pick>>,
 }
 
 /// The host's menu bar icon opens it. Any program or web page can open a link, so only exactly this one does anything.
@@ -62,56 +86,54 @@ pub fn phase(phase: &Phase) -> &'static str {
     }
 }
 
-pub fn build(state: &State) -> Menu {
-    let mut menu = Menu {
-        look: Look {
-            glyph: match &state.this_mac {
-                Some((_, Some(_))) => Glyph::Connected,
-                _ => Glyph::Ring,
-            },
-            badge: state.update.is_some(),
-        },
-        lines: Vec::new(),
-        picks: Vec::new(),
-    };
-    let mut add = |line, pick| {
-        menu.lines.push(line);
-        menu.picks.push(pick);
-    };
-    let item = |title: &str, detail: Option<&str>, enabled| Line::Item {
+/// A line that can be chosen if it has a `pick`.
+fn item(title: &str, detail: Option<&str>, pick: Option<Pick>) -> Line {
+    Line::Item {
+        key: pick.as_ref().map(Pick::key).unwrap_or_default(),
         title: title.to_owned(),
         detail: detail.map(str::to_owned),
-        enabled,
+        enabled: pick.is_some(),
+    }
+}
+
+pub fn build(state: &State) -> Menu {
+    let look = Look {
+        glyph: match &state.this_mac {
+            Some((_, Some(_))) => Glyph::Connected,
+            _ => Glyph::Ring,
+        },
+        badge: state.update.is_some(),
     };
+    let mut lines = Vec::new();
     if let Some(version) = &state.update {
         let title = format!("Update to {version}…");
-        add(item(&title, None, true), Some(Pick::Update));
-        add(Line::Separator, None);
+        lines.push(item(&title, None, Some(Pick::Update)));
+        lines.push(Line::Separator);
     }
     match &state.macs {
         Ok(macs) => {
             for mac in macs {
                 let pick = Pick::Host(mac.id.clone());
-                add(item(&mac.name, Some(&mac.detail), true), Some(pick));
+                lines.push(item(&mac.name, Some(&mac.detail), Some(pick)));
             }
         }
-        Err(why) => add(item(why, None, false), None),
+        Err(why) => lines.push(item(why, None, None)),
     }
     if let Some((status, visitor)) = &state.this_mac {
-        add(Line::Separator, None);
-        add(Line::Heading("This Mac".to_owned()), None);
-        add(item(phase(status), None, true), Some(Pick::ThisMac));
+        lines.push(Line::Separator);
+        lines.push(Line::Heading("This Mac".to_owned()));
+        lines.push(item(phase(status), None, Some(Pick::ThisMac)));
         if let Some(visitor) = visitor {
             let title = format!("Connected: {visitor}");
-            add(item(&title, None, true), Some(Pick::ThisMac));
+            lines.push(item(&title, None, Some(Pick::ThisMac)));
         }
     }
-    add(Line::Separator, None);
-    add(item("Open Porthole", None, true), Some(Pick::Open));
-    add(item("Settings…", None, true), Some(Pick::Settings));
-    add(Line::Separator, None);
-    add(item("Quit Porthole", None, true), Some(Pick::Quit));
-    menu
+    lines.push(Line::Separator);
+    lines.push(item("Open Porthole", None, Some(Pick::Open)));
+    lines.push(item("Settings…", None, Some(Pick::Settings)));
+    lines.push(Line::Separator);
+    lines.push(item("Quit Porthole", None, Some(Pick::Quit)));
+    Menu { look, lines }
 }
 
 #[cfg(test)]
@@ -138,6 +160,32 @@ mod tests {
         menu.lines.iter().map(title).collect()
     }
 
+    /// What each line does.
+    fn picks(menu: &Menu) -> Vec<Option<Pick>> {
+        let pick = |line: &Line| match line {
+            Line::Item { key, .. } => Pick::from_key(key),
+            _ => None,
+        };
+        menu.lines.iter().map(pick).collect()
+    }
+
+    #[test]
+    fn every_pick_comes_back_from_its_key() {
+        let all = [
+            Pick::Update,
+            Pick::Host("n1:x".into()),
+            Pick::ThisMac,
+            Pick::Open,
+            Pick::Settings,
+            Pick::Quit,
+        ];
+        for pick in all {
+            assert_eq!(Pick::from_key(&pick.key()), Some(pick));
+        }
+        assert_eq!(Pick::from_key(""), None);
+        assert_eq!(Pick::from_key("other"), None);
+    }
+
     fn state() -> State {
         State {
             update: None,
@@ -162,8 +210,8 @@ mod tests {
                 "Quit Porthole"
             ]
         );
-        assert_eq!(menu.picks[1], Some(Pick::Host("b".into())));
-        assert_eq!(menu.picks[6], Some(Pick::Quit));
+        assert_eq!(picks(&menu)[1], Some(Pick::Host("b".into())));
+        assert_eq!(picks(&menu)[6], Some(Pick::Quit));
         assert!(!menu.look.badge);
         state.update = Some("1.2.0".into());
         let menu = build(&state);
@@ -171,9 +219,8 @@ mod tests {
             titles(&menu)[..3],
             ["Update to 1.2.0…", "—", "a-mini (Ready)"]
         );
-        assert_eq!(menu.picks[0], Some(Pick::Update));
+        assert_eq!(picks(&menu)[0], Some(Pick::Update));
         assert!(menu.look.badge);
-        assert_eq!(menu.lines.len(), menu.picks.len());
     }
 
     #[test]
@@ -186,7 +233,7 @@ mod tests {
         let at = titles.iter().position(|t| t == "# This Mac").unwrap();
         assert_eq!(titles[at + 1], "Ready");
         assert_eq!(titles[at + 2], "—");
-        assert_eq!(menu.picks[at + 1], Some(Pick::ThisMac));
+        assert_eq!(picks(&menu)[at + 1], Some(Pick::ThisMac));
     }
 
     #[test]
@@ -238,6 +285,6 @@ mod tests {
                 "Quit Porthole"
             ]
         );
-        assert_eq!(menu.picks[0], None);
+        assert_eq!(picks(&menu)[0], None);
     }
 }

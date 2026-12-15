@@ -25,7 +25,8 @@ A thick ring with a wave in it, drawn in code as a template image, so macOS make
 - Its menu has, from the top: **Update to VERSION…**, only when there is one; your Macs with **Ready**, **New** or **Offline**, and a
   click connects; **Open Porthole**; **Settings…**; **Quit Porthole**.
 - **The Dock icon is there only while a window is open.** With all windows closed, Porthole stays in the menu bar only.
-- **Open at login** is a setting, turned on once at the first start. If you turn it off, Porthole leaves it off. Started at login,
+- **Open at login** is a setting, turned on once at the first start that macOS accepts: it refuses an app that runs from the disk
+  image or Downloads. If you turn it off, Porthole leaves it off. Started at login,
   Porthole opens without a window. The setting is on the page **General**, which was called **Keyboard & Clipboard** before.
 
 ### On the host: the agent
@@ -37,18 +38,22 @@ A thick ring with a wave in it, drawn in code as a template image, so macOS make
 
 ### A Mac that is both
 
-One icon only. While the app runs, the agent hides its icon, and the app's menu gets a part **This Mac** with the same status and who is
-connected. That part needs an administrator's account, because only administrators may read the service's status file (see
-[ADR 0011](0011-one-app-for-both-macs.md#who-may-see-what)).
+One icon only. While the app runs, its menu gets a part **This Mac** with the same status and who is connected, and the agent hides
+its icon. That part needs an administrator's account, because only administrators may read the service's status file (see
+[ADR 0011](0011-one-app-for-both-macs.md#who-may-see-what)). So the agent hides its icon only if this user can read that file;
+everyone else keeps it.
 
 ## How it works
 
 - **The service tells the agent who connects,** in a new field of the `Start` message that begins each session: the Tailscale login,
-  and the Mac's name as Tailscale knows it. The agent is connected and waiting while nobody is, so "Ready" needs no new message. A
+  and the Mac's name as Tailscale knows it. If Tailscale has not said within 3 seconds, it is "somebody". The agent is connected and waiting while nobody is, so "Ready" needs no new message. A
   failed connection means "Not running".
 - **The service writes the same into `state/status.yaml`** while a session lasts, for the app on a Mac that is both. That file is
   readable only by the service and administrators already.
-- **The agent hides its icon while the app runs,** which it learns from macOS's list of running apps. Nothing new listens anywhere.
+- **The agent hides its icon while the app runs** and this user can read `status.yaml`. It learns the first from macOS's list of
+  running apps. Nothing new listens anywhere.
+- **A menu line is chosen by a key,** such as `host:ID`, which it keeps from the moment it was clicked. A menu that changes meanwhile,
+  because a Mac went offline, cannot make the click do something else.
 - **The update slot:** the app's menu model has a field for an available update. Whatever checks for updates fills it; this ADR does
   not decide how. Until then the field stays empty and the menu and icon look as without it.
 - **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
@@ -83,6 +88,8 @@ connected. That part needs an administrator's account, because only administrato
 | `Start` with a visitor, an empty one, and one of 600 `é` that arrives cut between characters | pass |
 | `status.yaml` with and without a visitor, and one from before visitors | pass |
 | The service tells a real agent socket who connects, says so for the status file, and that nobody is any more at the end | pass |
+| Tailscale does not answer who connects: the session starts anyway, with "somebody" | pass |
+| Only exactly `porthole://settings/this-mac` is heard; 9 other links are not | pass |
 | The icon drawn into a picture: the ring, the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
 | By hand on the owner's Mac: the icon, the menu, the Dock icon coming and going, Open at login, the link from the host's menu | not yet |
 | On the mini: the host's icon and who is connected | not yet |

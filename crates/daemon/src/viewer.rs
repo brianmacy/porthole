@@ -25,6 +25,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// An agent needs a moment to connect again after a session, and to create the screen.
 const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
+/// Tailscale knows who is at an address at once, so a lookup that takes longer is not waited for.
+const NAME_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+
 /// Pieces that wait for the viewer's network. More than it may ask for at a time.
 const BULK: usize = 256;
 /// Messages that wait for the agent.
@@ -206,12 +209,17 @@ async fn pictures(
     (version, size): (u16, Size),
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
+    // Before the agent is taken, which then waits for nothing.
+    let lookup = (host.visits.name)(connection.remote_address().ip());
+    let visitor = timeout(NAME_PATIENCE, lookup).await.unwrap_or_else(|_| {
+        warn!("Tailscale did not say in time who connects");
+        "somebody".to_owned()
+    });
     let Ok(agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
     let at_login_page = agent.peer_cred()?.uid() == 0;
     let (mut from_agent, mut to_agent) = agent.into_split();
-    let visitor = (host.visits.name)(connection.remote_address().ip()).await;
     let start = ToAgent::Start {
         size,
         guarded: host.guest().is_guarded(),
@@ -354,6 +362,11 @@ mod tests {
         }
 
         fn with_devices(test: &str, console: Option<&str>, allow_new: bool) -> Self {
+            let name: Name = Box::new(|_| Box::pin(async { VISITOR.to_owned() }));
+            Self::with_name(test, console, allow_new, name)
+        }
+
+        fn with_name(test: &str, console: Option<&str>, allow_new: bool, name: Name) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
             let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
             let transport = mux::load::<crate::Config>(example.as_ref())
@@ -370,7 +383,7 @@ mod tests {
             let address = endpoint.local_addr().unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let visits = Visits {
-                name: Box::new(|_| Box::pin(async { VISITOR.to_owned() })),
+                name,
                 seen: Box::new({
                     let seen = seen.clone();
                     move |visitor| seen.lock().unwrap().push(visitor.map(str::to_owned))
@@ -510,6 +523,19 @@ mod tests {
         };
         timeout(PATIENCE, gone).await.unwrap();
         assert_eq!(daemon.seen(), [Some(VISITOR.to_owned()), None]);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_hangs_names_somebody() {
+        let name: Name = Box::new(|_| Box::pin(std::future::pending()));
+        let daemon = Daemon::with_name("hangs", None, true, name);
+        let mut agent = daemon.agent().await;
+        let _viewer = daemon.viewer(VERSION).await;
+        let start = timeout(PATIENCE, mux::read(&mut agent)).await.unwrap();
+        let Ok(ToAgent::Start { visitor, .. }) = start else {
+            panic!("no start");
+        };
+        assert_eq!(visitor, "somebody");
     }
 
     #[tokio::test]

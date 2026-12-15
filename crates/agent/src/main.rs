@@ -26,6 +26,8 @@ struct Config {
     daemon: link::Config,
     /// Belongs to whoever is on the screen.
     console: PathBuf,
+    /// The service's status. The app shows this Mac in its menu only for users who can read it.
+    status: PathBuf,
     screen: screen::Config,
     /// How often to log speed and delay. 0 is never.
     report_seconds: u64,
@@ -52,7 +54,7 @@ fn main() -> Result<()> {
     let (presence, watched) = tokio::sync::watch::channel(menu::Presence::NoService);
     // The login page has no menu bar for us.
     if !rustix::process::getuid().is_root() {
-        runtime.spawn(menu::run(watched));
+        runtime.spawn(menu::run(watched, config.status.clone()));
     }
     thread::spawn(move || {
         if let Err(e) = runtime.block_on(link::run(config, presence)) {

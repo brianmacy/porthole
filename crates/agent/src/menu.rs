@@ -1,6 +1,6 @@
 //! The host's icon in the menu bar: whether the service runs, and who is connected. See ADR 0015.
 
-use std::time::Duration;
+use std::{fs::File, path::PathBuf, time::Duration};
 
 use mac_sys::status_item::{Choice, Glyph, Line, Look, StatusItem};
 use tokio::{sync::watch, time::sleep};
@@ -26,16 +26,17 @@ pub enum Presence {
     Visited(String),
 }
 
-/// What the icon shows, or `None` if it is hidden.
-pub fn build(presence: &Presence, app_runs: bool) -> Option<(Look, Vec<Line>)> {
+/// What the icon shows, or `None` if it is hidden. `app_shows_it` if the app runs and shows this Mac in its own menu.
+pub fn build(presence: &Presence, app_shows_it: bool) -> Option<(Look, Vec<Line>)> {
     let (glyph, status) = match presence {
         Presence::Away => return None,
-        _ if app_runs => return None,
+        _ if app_shows_it => return None,
         Presence::NoService => (Glyph::Closed, "Not running"),
         Presence::Ready => (Glyph::Ring, "Ready"),
         Presence::Visited(_) => (Glyph::Connected, "Ready"),
     };
     let item = |title: String, enabled| Line::Item {
+        key: String::new(),
         title,
         detail: None,
         enabled,
@@ -56,8 +57,8 @@ pub fn build(presence: &Presence, app_runs: bool) -> Option<(Look, Vec<Line>)> {
     Some((look, lines))
 }
 
-/// Keeps the icon up to date until the program ends.
-pub async fn run(mut presence: watch::Receiver<Presence>) {
+/// Keeps the icon up to date until the program ends. Only who can read `status` sees this Mac in the app's menu.
+pub async fn run(mut presence: watch::Receiver<Presence>, status: PathBuf) {
     let item = StatusItem::new(|choice| {
         // Only the last line can be chosen.
         if let Choice::Picked(_) = choice
@@ -67,7 +68,8 @@ pub async fn run(mut presence: watch::Receiver<Presence>) {
         }
     });
     loop {
-        match build(&presence.borrow_and_update(), mac_sys::app::is_running(APP)) {
+        let app_shows_it = mac_sys::app::is_running(APP) && File::open(&status).is_ok();
+        match build(&presence.borrow_and_update(), app_shows_it) {
             Some((look, lines)) => item.show(look, lines),
             None => item.hide(),
         }
