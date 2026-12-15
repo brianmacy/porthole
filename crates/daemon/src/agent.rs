@@ -41,10 +41,15 @@ impl Agents {
         self.ready.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_on_screen(&self, agent: &UnixStream) -> Result<bool> {
+    /// Who is on the screen. Root at the login page.
+    pub fn on_screen(&self) -> Result<u32> {
         let console = fs::metadata(&self.console);
         let owner = console.with_context(|| self.console.display().to_string())?;
-        Ok(agent.peer_cred()?.uid() == owner.uid())
+        Ok(owner.uid())
+    }
+
+    fn is_on_screen(&self, agent: &UnixStream) -> Result<bool> {
+        Ok(agent.peer_cred()?.uid() == self.on_screen()?)
     }
 
     /// Waits for an agent if none is ready.

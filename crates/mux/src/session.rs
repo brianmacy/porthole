@@ -38,6 +38,9 @@ pub const HOST_NAME: &str = "remote-desktop-host";
 pub const LEFT: u8 = 2;
 /// The host closes the connection with this code when another viewer takes its place.
 pub const REPLACED: u8 = 1;
+/// The host closes the connection with this code when somebody has logged in at the login page. The next connection shows
+/// their desktop.
+pub const LOGGED_IN: u8 = 3;
 const PROTOCOL: &[u8] = b"rdd/1";
 
 /// QUIC settings that depend on the network.
