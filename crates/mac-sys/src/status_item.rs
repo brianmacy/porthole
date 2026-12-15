@@ -31,6 +31,9 @@ const RIVET_RADIUS: f64 = 0.8;
 const WAVE_WIDTH: f64 = 1.3;
 /// Slightly more than the rim leaves inside, so that no gap shows.
 const GLASS: f64 = 4.9;
+/// Up and to the right in the window, as in the app's icon. Much smaller than the badge, and inside the rim while the badge is outside.
+const MOON: (f64, f64) = (10.7, 7.1);
+const MOON_RADIUS: f64 = 1.2;
 const BADGE: (f64, f64) = (15.0, 3.0);
 const BADGE_RADIUS: f64 = 2.2;
 /// Around the badge, so that it stands apart from the rim.
@@ -41,7 +44,7 @@ const FAINT: f64 = 0.45;
 /// What is behind the glass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
-    /// A wave: as usual.
+    /// A wave and the moon: as usual.
     Ring,
     /// The glass is filled: somebody is connected.
     Connected,
@@ -162,8 +165,12 @@ fn draw(look: Look) {
                 CGPoint::new(right, level),
             );
             stroke(&wave, WAVE_WIDTH);
+            circle(MOON.0, MOON.1, MOON_RADIUS).fill();
         }
-        Glyph::Connected => circle(CENTER, CENTER, GLASS).fill(),
+        Glyph::Connected => {
+            circle(CENTER, CENTER, GLASS).fill();
+            cut(|| circle(MOON.0, MOON.1, MOON_RADIUS).fill());
+        }
         Glyph::Closed => {
             for (y, inset) in [(8.0, 6.0), (10.2, 6.0)] {
                 let bar = NSBezierPath::bezierPath();
@@ -402,6 +409,10 @@ mod tests {
             assert!(at(pixels, CENTER, CENTER + RING) > 200);
             assert!(at(pixels, rivet.0, rivet.1) < 50);
         }
+        // The moon: a dot in the window, cut out of it while the glass is filled, and gone behind the closed cover.
+        let moon = |pixels: &Vec<Vec<u8>>| at(pixels, MOON.0, MOON.1);
+        assert!(moon(&ring) > 200 && moon(&badged) > 200);
+        assert!(moon(&connected) < 50 && moon(&closed) < 50);
         // The glass is filled only while somebody is connected.
         assert!(at(&connected, CENTER, CENTER - 2.0) > 200);
         assert!(at(&ring, CENTER, CENTER - 2.0) < 50);

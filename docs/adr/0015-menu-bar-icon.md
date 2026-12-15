@@ -10,13 +10,13 @@ Porthole gets an icon in the menu bar on both Macs, as the Tailscale app has one
 
 ### The icon
 
-A ship's porthole: a thick, solid rim with eight rivets cut out of it and a wave inside, as on the app's own icon. It is drawn in
+A ship's porthole: a thick, solid rim with eight rivets cut out of it, and a wave and a small moon inside, as on the app's own icon. It is drawn in
 code as a template image, so macOS makes it black or white like its own icons. No image file.
 
 | The icon shows | When |
 |---|---|
-| the rim and the wave | as usual |
-| the glass filled | somebody is connected to this Mac |
+| the rim, the wave and the moon | as usual |
+| the glass filled, the moon cut out of it | somebody is connected to this Mac |
 | a dot at the top right | an update is ready |
 | a closed cover, faint | on a host, the agent cannot reach the service |
 
@@ -96,6 +96,6 @@ everyone else keeps it.
 | The service tells a real agent socket who connects, says so for the status file, and that nobody is any more at the end | pass |
 | Tailscale does not answer who connects: the session starts anyway, with "somebody" | pass |
 | Only exactly `porthole://settings/this-mac` is heard; 9 other links are not | pass |
-| The icon drawn into a picture: the rim with its rivets cut out, the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
+| The icon drawn into a picture: the rim with its rivets cut out, the moon (cut out while connected, gone while closed), the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
 | By hand on the owner's Mac: the icon, the menu, the Dock icon coming and going, Open at login, the link from the host's menu | not yet |
 | On the mini: the host's icon and who is connected | not yet |
