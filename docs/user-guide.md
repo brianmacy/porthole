@@ -156,7 +156,7 @@ your user may not change the Applications folder, macOS asks for an administrato
 
 On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
 This Mac** when it suits you. It never happens by itself, because it cuts off whoever is connected for a few seconds. On a Mac
-without a screen, click it while you are connected: the window connects again by itself.
+without a screen, click it while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is signed the same way.
 
 To check yourself, choose **Check for Updates…** in the Porthole menu, or click **Check Now** under **Settings → Updates**. When
 nothing is new, the page says **Porthole is up to date** with a green check and the time of the check, such as *Last checked today
@@ -217,6 +217,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Another Porthole has connected** | Somebody, maybe you on another Mac, took the screen. Click the window to take it back. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click the window to try again. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
+| **On that Mac, Porthole Host is not allowed under …** | The window closes after a few seconds and tries again. On the other Mac, allow **Porthole Host** under the named pages of **System Settings → Privacy & Security**. A newly signed version needs this once more, such as the first release after a test build: if **Porthole Host** is listed and on already, remove it with **–** and add it again. |
 | Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
