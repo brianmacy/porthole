@@ -10,10 +10,12 @@ pub mod display;
 pub mod drag;
 pub mod input;
 pub mod keyboard;
+pub mod login_item;
 pub mod porthole;
 pub mod power;
 pub mod session;
 pub mod settings;
+pub mod status_item;
 pub mod window;
 
 use std::{sync::mpsc, time::Duration};
