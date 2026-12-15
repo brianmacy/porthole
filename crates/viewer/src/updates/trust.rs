@@ -354,20 +354,4 @@ pub(super) mod tests {
         assert!(trust.check_app(&other, version).await.is_err());
         fs::remove_dir_all(folder).unwrap();
     }
-
-    /// The real release. Download it first, and pass its path: `PORTHOLE_DMG=… cargo test -- --ignored a_real_release`.
-    #[tokio::test]
-    #[ignore = "needs a published disk image of Porthole"]
-    async fn a_real_release_passes() {
-        let file =
-            PathBuf::from(env::var("PORTHOLE_DMG").expect("PORTHOLE_DMG names the disk image"));
-        let name = file.file_stem().unwrap().to_str().unwrap();
-        let version = name.strip_prefix("Porthole-").unwrap().parse().unwrap();
-        let folder = folder("trust-real");
-        Trust::release(&config())
-            .unpack(&file, &folder, version)
-            .await
-            .unwrap();
-        fs::remove_dir_all(folder).unwrap();
-    }
 }

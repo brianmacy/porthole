@@ -123,7 +123,8 @@ impl Release {
     }
 }
 
-/// HTTPS only, also after a redirect, and not forever.
+/// HTTPS only, also after a redirect, and not forever. A file on this Mac too, which only a `viewer.yaml` for testing names:
+/// it is the way to try the whole update without a server, since nothing may listen on this Mac.
 fn curl(config: &Config) -> Vec<String> {
     let agent = format!("User-Agent: {}/{}", config.name, running());
     [
@@ -131,7 +132,7 @@ fn curl(config: &Config) -> Vec<String> {
         "--show-error",
         "--location",
         "--proto",
-        "=https",
+        "=https,file",
         "--proto-redir",
         "=https",
         "--max-time",
@@ -161,6 +162,10 @@ pub async fn latest(config: &Config) -> Result<Option<Release>> {
     let (body, code) = text.rsplit_once('\n').context("curl wrote no status")?;
     match code {
         "200" => Release::parse(body.as_bytes(), config).map(Some),
+        // A file has no status.
+        "000" if config.latest.starts_with("file://") => {
+            Release::parse(body.as_bytes(), config).map(Some)
+        }
         "404" => Ok(None),
         _ => bail!("GitHub answered {code}"),
     }

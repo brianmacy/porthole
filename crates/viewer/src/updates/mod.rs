@@ -509,6 +509,70 @@ pub(crate) mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// The whole way with a real release, from a copy that `package/test-update-feed.sh` makes: finding it, downloading it,
+    /// checking it as a release, and putting it in the place of an installed app. Download it first:
+    /// `PORTHOLE_DMG=…/Porthole-0.1.1.dmg cargo test -p viewer -- --ignored a_real_release`.
+    #[tokio::test]
+    #[ignore = "needs a published disk image of Porthole"]
+    async fn a_real_release_is_found_checked_and_installed() {
+        let image = PathBuf::from(
+            std::env::var("PORTHOLE_DMG").expect("PORTHOLE_DMG names the disk image"),
+        );
+        let folder = trust::tests::folder("updates-real");
+        let old = trust::tests::app(
+            &folder.join("Applications"),
+            "io.github.brianmacy.porthole",
+            "0.0.1",
+        )
+        .await;
+        let resources = old.join("Contents/Resources");
+        fs::create_dir_all(&resources).unwrap();
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/viewer.yaml");
+        fs::copy(bundled, resources.join("viewer.yaml")).unwrap();
+        let feed = folder.join("feed");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../package/test-update-feed.sh");
+        let arguments = [
+            old.to_str().unwrap(),
+            image.to_str().unwrap(),
+            feed.to_str().unwrap(),
+        ];
+        crate::admin::output(script.to_str().unwrap(), &arguments)
+            .await
+            .unwrap();
+        let config = mux::load::<crate::Config>(&feed.join("viewer.yaml"))
+            .unwrap()
+            .updates;
+        assert!(config.latest.starts_with("file://"));
+
+        let trust = Trust::release(&config);
+        let downloads = folder.join("downloads");
+        let state = look(
+            &config,
+            &trust,
+            &downloads,
+            "0.0.1".parse().unwrap(),
+            |_| {},
+        )
+        .await;
+        let State::Ready(version) = state else {
+            panic!("{state:?}");
+        };
+        // Downloaded and checked once already.
+        assert_eq!(
+            find_staged(&config, &trust, &downloads, "0.0.1".parse().unwrap()).await,
+            Some(version)
+        );
+        let staged = staged(&config, &downloads, version);
+        // The app that is replaced is no release, but the one that replaces it is checked as one.
+        swap(&trust, &staged, &old, version).await.unwrap();
+        trust.check_app(&old, version).await.unwrap();
+        // Nothing newer than itself.
+        let state = look(&config, &trust, &downloads, version, |_| {}).await;
+        assert_eq!(state, State::UpToDate);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
     #[tokio::test]
     async fn only_the_newest_download_stays() {
         let config = config();
