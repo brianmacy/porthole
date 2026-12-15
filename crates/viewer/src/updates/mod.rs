@@ -1,0 +1,537 @@
+//! Finding, checking and installing new releases of the app. See ADR 0016.
+
+mod install;
+mod release;
+mod trust;
+
+use std::{
+    fs,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+use anyhow::Result;
+pub use install::{Way, relaunch, root_command, swap, way};
+use mac_sys::settings::{Button, Control, Group, Id, Mark, Row};
+pub use release::{Version, running};
+use serde::Deserialize;
+pub use trust::Trust;
+
+pub const CHECK_NOW: Id = 30;
+pub const INSTALL: Id = 31;
+pub const AUTO_CHECK: Id = 32;
+pub const AUTO_INSTALL: Id = 33;
+
+/// The keys that management software can force, in the domain of the app's identifier.
+pub const MANAGED_CHECK: &str = "SUEnableAutomaticChecks";
+pub const MANAGED_INSTALL: &str = "SUAutomaticallyUpdate";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// GitHub's address of the latest release.
+    latest: String,
+    /// Where the release's files are. They have to be there.
+    downloads: String,
+    /// The Developer ID's team, which signs releases.
+    team: String,
+    /// The app's bundle identifier.
+    pub identifier: String,
+    /// The app's name, as in `NAME.app` and `NAME-1.2.3.dmg`.
+    name: String,
+    pub check_hours: u64,
+    max_megabytes: u64,
+    /// In the home folder. Holds downloads until they are installed.
+    folder: PathBuf,
+}
+
+impl Config {
+    fn image(&self, version: Version) -> String {
+        format!("{}-{version}.dmg", self.name)
+    }
+
+    fn app(&self) -> String {
+        format!("{}.app", self.name)
+    }
+
+    fn max_bytes(&self) -> u64 {
+        self.max_megabytes << 20
+    }
+
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(self.check_hours.max(1) * 3600)
+    }
+
+    pub fn folder(&self, home: &Path) -> PathBuf {
+        home.join(&self.folder)
+    }
+}
+
+/// Where the app is with updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Has not looked yet.
+    Idle,
+    Checking,
+    UpToDate,
+    /// GitHub shows no release, which it also says of a private repository.
+    NoReleases,
+    Downloading(Version),
+    /// Downloaded and checked.
+    Ready(Version),
+    Installing(Version),
+    Failed(String),
+    /// This copy does not update itself, for this reason.
+    Unsupported(String),
+}
+
+impl State {
+    /// The version that can be installed.
+    pub fn ready(&self) -> Option<Version> {
+        match self {
+            Self::Ready(version) => Some(*version),
+            _ => None,
+        }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Downloading(_) | Self::Installing(_)
+        )
+    }
+
+    /// The menu item about updates.
+    pub fn menu_item(&self) -> String {
+        match self {
+            Self::Ready(version) => format!("Update to {version}…"),
+            _ => "Check for Updates…".to_owned(),
+        }
+    }
+}
+
+/// A switch that the user or management software sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Switch {
+    pub on: bool,
+    /// Management software has set it, and the user cannot change it.
+    pub forced: bool,
+}
+
+impl Switch {
+    pub fn new(user: Option<bool>, forced: Option<bool>, default: bool) -> Self {
+        Self {
+            on: forced.or(user).unwrap_or(default),
+            forced: forced.is_some(),
+        }
+    }
+}
+
+/// Where downloads of `version` go.
+fn stage(folder: &Path, version: Version) -> PathBuf {
+    folder.join(version.to_string())
+}
+
+/// The checked app of `version`.
+pub fn staged(config: &Config, folder: &Path, version: Version) -> PathBuf {
+    stage(folder, version).join(config.app())
+}
+
+/// Makes the folder for downloads, which only this user can open, and removes all but `keep` from it.
+fn clean(folder: &Path, keep: Option<Version>) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let is_kept =
+            keep.is_some_and(|keep| entry.file_name().to_str() == Some(&keep.to_string()));
+        if entry.file_type()?.is_dir() && !is_kept {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// When the last check began. `None` if there was none.
+fn checked(folder: &Path) -> Option<SystemTime> {
+    fs::metadata(folder.join("checked"))
+        .and_then(|it| it.modified())
+        .ok()
+}
+
+/// Whether it is time to check again.
+pub fn is_due(config: &Config, folder: &Path, now: SystemTime) -> bool {
+    let last = checked(folder);
+    last.is_none_or(|last| {
+        now.duration_since(last)
+            .is_ok_and(|since| since >= config.interval())
+    })
+}
+
+/// A version newer than `running` that was downloaded and checked before, if there is one.
+pub async fn find_staged(
+    config: &Config,
+    trust: &Trust,
+    folder: &Path,
+    running: Version,
+) -> Option<Version> {
+    let entries = fs::read_dir(folder).ok()?;
+    let versions =
+        entries.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<Version>().ok());
+    let version = versions.filter(|version| *version > running).max()?;
+    let app = staged(config, folder, version);
+    trust.check_app(&app, version).await.ok()?;
+    Some(version)
+}
+
+/// Asks GitHub for the latest release, and downloads and checks it if it is newer than `running`. Tells `progress` when it
+/// begins to download. Returns where it ends.
+pub async fn look(
+    config: &Config,
+    trust: &Trust,
+    folder: &Path,
+    running: Version,
+    progress: impl Fn(State),
+) -> State {
+    match look_or_fail(config, trust, folder, running, progress).await {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::warn!("updates: {e:#}");
+            State::Failed(format!("{e:#}"))
+        }
+    }
+}
+
+async fn look_or_fail(
+    config: &Config,
+    trust: &Trust,
+    folder: &Path,
+    running: Version,
+    progress: impl Fn(State),
+) -> Result<State> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    fs::write(folder.join("checked"), "")?;
+    let Some(release) = release::latest(config).await? else {
+        clean(folder, None)?;
+        return Ok(State::NoReleases);
+    };
+    let version = release.version;
+    if version <= running {
+        clean(folder, None)?;
+        return Ok(State::UpToDate);
+    }
+    let app = staged(config, folder, version);
+    if trust.check_app(&app, version).await.is_ok() {
+        return Ok(State::Ready(version));
+    }
+    clean(folder, None)?;
+    progress(State::Downloading(version));
+    let stage = stage(folder, version);
+    fs::DirBuilder::new().mode(0o700).create(&stage)?;
+    let image = stage.join(config.image(version));
+    release::download(config, &release, &image).await?;
+    trust.unpack(&image, &stage, version).await?;
+    fs::remove_file(&image)?;
+    Ok(State::Ready(version))
+}
+
+/// Where the app stands when it starts: whether it can update itself, and whether a checked download is waiting. Checks only
+/// if `check` and it is time.
+pub async fn start(
+    config: &Config,
+    trust: &Trust,
+    folder: &Path,
+    app: &Path,
+    check: bool,
+    progress: impl Fn(State),
+) -> State {
+    if !trust.is_release(app).await {
+        return State::Unsupported(
+            "Only Porthole from its published releases updates itself. This copy was built somewhere else.".to_owned(),
+        );
+    }
+    if let Err(why) = way(app) {
+        return State::Unsupported(why);
+    }
+    let running = running();
+    if let Some(version) = find_staged(config, trust, folder, running).await {
+        return State::Ready(version);
+    }
+    if check && is_due(config, folder, SystemTime::now()) {
+        progress(State::Checking);
+        return look(config, trust, folder, running, progress).await;
+    }
+    State::Idle
+}
+
+/// What Settings → Updates shows.
+pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -> Vec<Group> {
+    let row = |mark, title: &str, note: &str, control| Row {
+        mark,
+        title: title.to_owned(),
+        note: note.to_owned(),
+        is_wrong: false,
+        control,
+    };
+    let button = |id, title: &str, enabled| {
+        Control::Button(Button {
+            id,
+            title: title.to_owned(),
+            enabled,
+        })
+    };
+    let check_now = button(CHECK_NOW, "Check Now", !state.is_busy());
+    let yours = format!("You have Porthole {running}.");
+    let status = match state {
+        State::Idle => row(None, "Updates", &yours, check_now),
+        State::Checking => row(None, "Checking for updates…", &yours, check_now),
+        State::UpToDate => row(
+            Some(Mark::Good),
+            "Porthole is up to date",
+            &yours,
+            check_now,
+        ),
+        State::NoReleases => row(
+            None,
+            "No published releases yet",
+            &format!("{yours} GitHub shows no release of Porthole yet."),
+            check_now,
+        ),
+        State::Downloading(version) => row(
+            None,
+            &format!("Downloading Porthole {version}…"),
+            &yours,
+            check_now,
+        ),
+        State::Ready(version) => row(
+            Some(Mark::Attention),
+            &format!("Porthole {version} is ready"),
+            &format!("{yours} Porthole closes its windows and opens again."),
+            button(INSTALL, "Update and Relaunch…", true),
+        ),
+        State::Installing(version) => row(
+            None,
+            &format!("Updating to {version}…"),
+            &yours,
+            button(INSTALL, "Updating…", false),
+        ),
+        State::Failed(why) => Row {
+            is_wrong: true,
+            ..row(
+                Some(Mark::Attention),
+                "Couldn’t update Porthole",
+                &format!("{why}."),
+                check_now,
+            )
+        },
+        State::Unsupported(why) => row(None, "This copy doesn’t update itself", why, Control::None),
+    };
+    let switch = |id, title: &str, note: &str, it: Switch| {
+        let note = if it.forced {
+            "Set by your organization."
+        } else {
+            note
+        };
+        row(
+            None,
+            title,
+            note,
+            Control::Switch {
+                id,
+                on: it.on,
+                enabled: !it.forced,
+            },
+        )
+    };
+    let can_update = !matches!(state, State::Unsupported(_));
+    let mut rows = vec![status];
+    if can_update {
+        rows.push(switch(
+            AUTO_CHECK,
+            "Check for updates automatically",
+            "Asks GitHub every few days. GitHub sees this Mac’s address.",
+            check,
+        ));
+        rows.push(switch(
+            AUTO_INSTALL,
+            "Install updates automatically",
+            "Only while no window to another Mac is open, and only if no password is needed.",
+            install,
+        ));
+    }
+    vec![Group {
+        title: String::new(),
+        rows,
+    }]
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn config() -> Config {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/viewer.yaml");
+        mux::load::<crate::Config>(&path).unwrap().updates
+    }
+
+    fn rows(state: &State, check: Switch, install: Switch) -> Vec<Row> {
+        let running = "0.1.1".parse().unwrap();
+        groups(state, running, check, install)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .collect()
+    }
+
+    fn buttons(rows: &[Row]) -> Vec<(Id, String, bool)> {
+        let controls = rows.iter().map(|row| &row.control);
+        let buttons = controls.filter_map(|control| match control {
+            Control::Button(it) => Some((it.id, it.title.clone(), it.enabled)),
+            _ => None,
+        });
+        buttons.collect()
+    }
+
+    #[test]
+    fn the_settings_are_for_porthole() {
+        let config = config();
+        assert_eq!(config.team, "YRJ3RU94RD");
+        assert_eq!(config.identifier, "io.github.brianmacy.porthole");
+        assert_eq!(config.image("0.1.1".parse().unwrap()), "Porthole-0.1.1.dmg");
+        assert_eq!(config.interval(), Duration::from_secs(72 * 3600));
+    }
+
+    #[test]
+    fn management_software_wins() {
+        assert_eq!(
+            Switch::new(None, None, true),
+            Switch {
+                on: true,
+                forced: false
+            }
+        );
+        assert_eq!(
+            Switch::new(Some(false), None, true),
+            Switch {
+                on: false,
+                forced: false
+            }
+        );
+        assert_eq!(
+            Switch::new(Some(false), Some(true), false),
+            Switch {
+                on: true,
+                forced: true
+            }
+        );
+        let forced = Switch {
+            on: false,
+            forced: true,
+        };
+        let rows = rows(&State::UpToDate, forced, forced);
+        let switches = rows.iter().filter(|row| {
+            matches!(
+                row.control,
+                Control::Switch {
+                    enabled: false,
+                    on: false,
+                    ..
+                }
+            )
+        });
+        assert_eq!(switches.count(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row.control == Control::None || !row.note.is_empty())
+        );
+        assert!(rows[1].note.contains("organization"));
+    }
+
+    #[test]
+    fn settings_show_what_can_be_done() {
+        let usual = Switch {
+            on: true,
+            forced: false,
+        };
+        let ready = rows(&State::Ready("0.1.2".parse().unwrap()), usual, usual);
+        assert_eq!(
+            buttons(&ready),
+            [(INSTALL, "Update and Relaunch…".to_owned(), true)]
+        );
+        assert_eq!(ready[0].title, "Porthole 0.1.2 is ready");
+        let checking = rows(&State::Checking, usual, usual);
+        assert_eq!(
+            buttons(&checking),
+            [(CHECK_NOW, "Check Now".to_owned(), false)]
+        );
+        let failed = rows(
+            &State::Failed("the download is damaged".into()),
+            usual,
+            usual,
+        );
+        assert!(failed[0].is_wrong && failed[0].note == "the download is damaged.");
+        assert!(buttons(&failed)[0].2);
+        let unsupported = rows(
+            &State::Unsupported("Move Porthole to Applications.".into()),
+            usual,
+            usual,
+        );
+        assert!(buttons(&unsupported).is_empty() && unsupported.len() == 1);
+        assert_eq!(
+            State::Ready("0.1.2".parse().unwrap()).menu_item(),
+            "Update to 0.1.2…"
+        );
+        assert_eq!(State::UpToDate.menu_item(), "Check for Updates…");
+    }
+
+    #[test]
+    fn it_checks_again_after_three_days() {
+        let config = config();
+        let folder = trust::tests::folder("updates-due");
+        let now = SystemTime::now();
+        assert!(is_due(&config, &folder, now));
+        fs::write(folder.join("checked"), "").unwrap();
+        assert!(!is_due(
+            &config,
+            &folder,
+            now + Duration::from_secs(71 * 3600)
+        ));
+        assert!(is_due(
+            &config,
+            &folder,
+            now + Duration::from_secs(73 * 3600)
+        ));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_download_stays() {
+        let config = config();
+        let folder = trust::tests::folder("updates-staged");
+        let trust = trust::tests::test_trust();
+        for version in ["0.1.2", "0.1.3", "0.1.0"] {
+            let stage = folder.join(version);
+            trust::tests::app(&stage, "test.porthole", version).await;
+        }
+        let running = "0.1.1".parse().unwrap();
+        let found = find_staged(&config, &trust, &folder, running).await;
+        assert_eq!(found, Some("0.1.3".parse().unwrap()));
+        clean(&folder, found).unwrap();
+        let left = fs::read_dir(&folder)
+            .unwrap()
+            .map(|it| it.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(left, ["0.1.3"]);
+        // Nothing newer than what runs.
+        assert_eq!(
+            find_staged(&config, &trust, &folder, "0.1.3".parse().unwrap()).await,
+            None
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

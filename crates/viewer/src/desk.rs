@@ -1,12 +1,18 @@
 //! Everything outside the sessions: the list of Macs, and what happens before a screen is shown.
 
-use std::{collections::HashMap, env, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    env,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::{Context, Error, Result};
 use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
-    input, keyboard,
+    input, keyboard, preferences,
     settings::{
         self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
     },
@@ -19,7 +25,7 @@ use tokio::{
         watch,
     },
     task::JoinSet,
-    time::{MissedTickBehavior, interval, timeout},
+    time::{Instant, MissedTickBehavior, interval, interval_at, timeout},
 };
 use tracing::{debug, info, warn};
 
@@ -31,6 +37,7 @@ use crate::{
     settings::Settings,
     tailnet::{self, Host, Tailnet},
     this_mac::{self, Change, ThisMac},
+    updates::{self, State, Switch, Trust, Version, Way},
 };
 
 /// For the sessions to say goodbye when the user quits.
@@ -49,6 +56,7 @@ const ASK_MACOS: Id = 2;
 const KEYBOARD: Id = 3;
 const THIS_MAC: Id = 4;
 const SHARE_CLIPBOARD: Id = 5;
+const UPDATES: Id = 6;
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
@@ -77,6 +85,12 @@ pub enum Event {
     ScreenRecording,
     /// Whether the user went through with the change.
     Changed(Result<bool>),
+    /// Where the app is with updates.
+    Updated(State),
+    /// The user wants this update now, also if windows to other Macs close.
+    Install(Version),
+    /// Whether the new app is in place, or the user did not want to give the password.
+    Installed(Version, Result<bool>),
 }
 
 struct Desk {
@@ -103,6 +117,12 @@ struct Desk {
     this_mac: Option<ThisMac>,
     /// What the settings window shows.
     pane: Id,
+    /// Whether this Mac was looked at once. Until then the settings window has no panes, which never change afterwards.
+    looked: bool,
+    update: State,
+    trust: Trust,
+    /// Where downloads wait until they are installed.
+    downloads: PathBuf,
 }
 
 /// Returns when the user quits.
@@ -128,7 +148,15 @@ pub async fn run(
     let mut refresh = interval(REFRESH);
     refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let settings = Settings::load(data.join("settings.yaml"))?;
+    let home = env::home_dir().context("no home folder")?;
+    let every = config.updates.interval();
+    let mut update_ticks = interval_at(Instant::now() + every, every);
+    update_ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut desk = Desk {
+        looked: false,
+        update: State::Idle,
+        trust: Trust::release(&config.updates),
+        downloads: config.updates.folder(&home),
         shares_clipboard: watch::Sender::new(settings.clipboard()),
         settings,
         settings_window,
@@ -152,9 +180,11 @@ pub async fn run(
     desk.set_up_shortcuts();
     // The main window helps with setting it up.
     desk.look_at_this_mac();
+    desk.start_updates();
     loop {
         tokio::select! {
             _ = ticks.tick() => desk.look_around(),
+            _ = update_ticks.tick() => desk.check_for_updates(false),
             _ = refresh.tick(), if desk.settings_open => desk.show_settings(),
             Some(ended) = desk.running.join_next() => desk.ended(ended?),
             Some(event) = events.recv() => {
@@ -163,7 +193,8 @@ pub async fn run(
                 }
             }
         }
-        if !desk.window_open && !desk.settings_open && desk.sessions.is_empty() {
+        let is_installing = matches!(desk.update, State::Installing(_));
+        if !desk.window_open && !desk.settings_open && desk.sessions.is_empty() && !is_installing {
             break;
         }
     }
@@ -190,6 +221,21 @@ impl Desk {
             // They may have been in System Settings.
             Event::App(app::Event::Returned) => self.show_settings(),
             Event::App(app::Event::Settings) => self.open_settings(),
+            Event::App(app::Event::Updates) => {
+                self.pane = UPDATES;
+                self.open_settings();
+                match self.update.ready() {
+                    Some(version) => self.ask_to_install(version),
+                    None => self.check_for_updates(true),
+                }
+            }
+            Event::Updated(state) => self.updated(state),
+            Event::Install(version) => self.install(version),
+            Event::Installed(version, result) => {
+                if !self.installed(version, result) {
+                    return false;
+                }
+            }
             Event::Setting(choice) => self.set(choice),
             Event::ScreenRecording => self.open(SCREEN_RECORDING),
             Event::Shortcuts(id, on) => {
@@ -198,15 +244,23 @@ impl Desk {
             }
             Event::Looked(Ok(this_mac)) => {
                 // Nobody would look for an update under Keyboard.
-                if this_mac.as_ref().is_some_and(|it| it.update().is_some()) {
+                if self.pane == KEYBOARD
+                    && this_mac.as_ref().is_some_and(|it| it.update().is_some())
+                {
                     self.pane = THIS_MAC;
                 }
                 self.this_mac = this_mac;
+                self.looked = true;
+                self.signal_updates();
                 self.show_settings();
             }
             // It does not matter to whoever only wants to connect.
-            Event::Looked(Err(e)) if !self.settings_open => warn!("{e:#}"),
+            Event::Looked(Err(e)) if !self.settings_open => {
+                self.looked = true;
+                warn!("{e:#}");
+            }
             Event::Looked(Err(e)) => {
+                self.looked = true;
                 self.tell_in_settings("Porthole can’t tell how this Mac is set up", &e)
             }
             Event::Confirmed(change) => self.make(change),
@@ -306,6 +360,24 @@ impl Desk {
             (Switched(SEND_SHORTCUTS, on), _) => return self.use_shortcuts(on),
             (Switched(SHARE_CLIPBOARD, on), _) => return self.share_clipboard(on),
             (Pressed(ASK_MACOS), _) => return self.ask_macos(),
+            (Switched(updates::AUTO_CHECK, on), _) => {
+                if let Err(e) = self.settings.set_check_updates(on) {
+                    self.tell_in_settings("The setting could not be saved", &e);
+                }
+                self.check_for_updates(false);
+            }
+            (Switched(updates::AUTO_INSTALL, on), _) => {
+                if let Err(e) = self.settings.set_install_updates(on) {
+                    self.tell_in_settings("The setting could not be saved", &e);
+                }
+                self.install_by_itself();
+            }
+            (Pressed(updates::CHECK_NOW), _) => self.check_for_updates(true),
+            (Pressed(updates::INSTALL), _) => {
+                if let Some(version) = self.update.ready() {
+                    self.ask_to_install(version);
+                }
+            }
             (Switched(id, on), Some(this_mac)) => this_mac.switch(id, on, login),
             (Typed(this_mac::USERS, users), Some(this_mac)) => this_mac.set_users(users),
             (Pressed(this_mac::SIGN_IN), Some(this_mac)) => {
@@ -515,22 +587,32 @@ impl Desk {
             groups: vec![group(rows), group(vec![clipboard])],
             ..Page::default()
         };
-        // Only an app that can let others connect has something to choose from.
-        if let Some(this_mac) = &self.this_mac {
+        if self.looked {
             let pane = |id, title: &str, symbol: &str| Pane {
                 id,
                 title: title.to_owned(),
                 symbol: symbol.to_owned(),
             };
-            page.panes = vec![
-                pane(KEYBOARD, "Keyboard & Clipboard", "keyboard"),
-                pane(THIS_MAC, "This Mac", "desktopcomputer"),
-            ];
+            page.panes = vec![pane(KEYBOARD, "Keyboard & Clipboard", "keyboard")];
+            // Only an app that can let others connect has something to choose from.
+            if self.this_mac.is_some() {
+                page.panes
+                    .push(pane(THIS_MAC, "This Mac", "desktopcomputer"));
+            }
+            page.panes
+                .push(pane(UPDATES, "Updates", "arrow.down.circle"));
             page.pane = self.pane;
-            if self.pane == THIS_MAC {
-                page.groups = this_mac.groups(this_mac.status().as_ref());
-                page.groups.splice(..0, this_mac.update_group());
-                (page.note, page.buttons) = this_mac.footer();
+            match (self.pane, &self.this_mac) {
+                (THIS_MAC, Some(this_mac)) => {
+                    page.groups = this_mac.groups(this_mac.status().as_ref());
+                    page.groups.splice(..0, this_mac.update_group());
+                    (page.note, page.buttons) = this_mac.footer();
+                }
+                (UPDATES, _) => {
+                    let (check, install) = self.update_switches();
+                    page.groups = updates::groups(&self.update, updates::running(), check, install);
+                }
+                _ => {}
             }
         }
         if let Err(e) = self.settings_window.show(page) {
@@ -719,6 +801,172 @@ impl Desk {
             self.tell("The session ended", &e);
         }
         self.show();
+        self.install_by_itself();
+    }
+
+    /// Whether the app checks for updates, and installs them, by itself. Management software may decide.
+    fn update_switches(&self) -> (Switch, Switch) {
+        let config = &self.config.updates;
+        let forced = |key| preferences::forced(&config.identifier, key);
+        (
+            Switch::new(
+                self.settings.check_updates(),
+                forced(updates::MANAGED_CHECK),
+                true,
+            ),
+            Switch::new(
+                self.settings.install_updates(),
+                forced(updates::MANAGED_INSTALL),
+                false,
+            ),
+        )
+    }
+
+    /// Whether this copy can update itself, and whether an update is waiting or due.
+    fn start_updates(&mut self) {
+        let app = match this_mac::app() {
+            Ok(app) => app,
+            Err(e) => return self.updated(State::Unsupported(format!("{e:#}."))),
+        };
+        let check = self.update_switches().0.on;
+        let (config, trust, folder) = (
+            self.config.updates.clone(),
+            self.trust.clone(),
+            self.downloads.clone(),
+        );
+        let send = self.send.clone();
+        tokio::spawn(async move {
+            // Nobody listens only while the program ends.
+            let progress = |state| drop(send.send(Event::Updated(state)));
+            let state = updates::start(&config, &trust, &folder, &app, check, progress).await;
+            let _ = send.send(Event::Updated(state));
+        });
+    }
+
+    /// Asks GitHub, if the user wants that now or it is time.
+    fn check_for_updates(&mut self, now: bool) {
+        let can = matches!(
+            self.update,
+            State::Idle | State::UpToDate | State::NoReleases | State::Failed(_)
+        );
+        let due = updates::is_due(&self.config.updates, &self.downloads, SystemTime::now());
+        if !can || !(now || self.update_switches().0.on && due) {
+            return self.show_settings();
+        }
+        let (config, trust, folder) = (
+            self.config.updates.clone(),
+            self.trust.clone(),
+            self.downloads.clone(),
+        );
+        let send = self.send.clone();
+        tokio::spawn(async move {
+            // Nobody listens only while the program ends.
+            let progress = |state| drop(send.send(Event::Updated(state)));
+            let state = updates::look(&config, &trust, &folder, updates::running(), progress).await;
+            let _ = send.send(Event::Updated(state));
+        });
+        self.updated(State::Checking);
+    }
+
+    fn updated(&mut self, state: State) {
+        if !matches!(state, State::Checking | State::Downloading(_)) {
+            info!("updates: {state:?}");
+        }
+        self.update = state;
+        self.signal_updates();
+        self.show_settings();
+        self.install_by_itself();
+    }
+
+    /// In the menu and on the Dock icon. Also for an update of the service, which only the user starts.
+    fn signal_updates(&self) {
+        app::set_update_item(&self.update.menu_item());
+        let service = self
+            .this_mac
+            .as_ref()
+            .is_some_and(|it| it.update().is_some());
+        let badge = self.update.ready().is_some() || service;
+        app::set_badge(badge.then_some("1"));
+    }
+
+    /// Installs a ready update if the user wants that, nobody would lose a window, and no password is needed.
+    fn install_by_itself(&mut self) {
+        let Some(version) = self.update.ready() else {
+            return;
+        };
+        let wanted = self.update_switches().1.on;
+        let needs_nothing = this_mac::app().is_ok_and(|app| updates::way(&app) == Ok(Way::Swap));
+        if wanted && self.sessions.is_empty() && needs_nothing {
+            info!(%version, "installing by itself");
+            self.install(version);
+        }
+    }
+
+    fn ask_to_install(&self, version: Version) {
+        if self.sessions.is_empty() {
+            // Nobody listens only while the program ends.
+            return drop(self.send.send(Event::Install(version)));
+        }
+        let text = "Your windows to other Macs close, and Porthole opens again.";
+        let answers = Answers::Usual("Update and Relaunch", "Cancel");
+        let send = self.send.clone();
+        let answer = move |yes| {
+            if yes {
+                // Nobody listens only while the program ends.
+                drop(send.send(Event::Install(version)));
+            }
+        };
+        self.settings_window.ask(
+            &format!("Update to Porthole {version} now?"),
+            text,
+            answers,
+            answer,
+        );
+    }
+
+    fn install(&mut self, version: Version) {
+        if self.update.ready() != Some(version) {
+            return;
+        }
+        let app = match this_mac::app() {
+            Ok(app) => app,
+            Err(e) => return self.tell_in_settings("Porthole could not be updated", &e),
+        };
+        let way = match updates::way(&app) {
+            Ok(way) => way,
+            Err(why) => return self.updated(State::Unsupported(why)),
+        };
+        let (trust, send) = (self.trust.clone(), self.send.clone());
+        let staged = updates::staged(&self.config.updates, &self.downloads, version);
+        tokio::spawn(async move {
+            let result = install(way, &trust, &staged, &app, version).await;
+            // Nobody listens only while the program ends.
+            let _ = send.send(Event::Installed(version, result));
+        });
+        self.updated(State::Installing(version));
+    }
+
+    /// Returns whether to go on.
+    fn installed(&mut self, version: Version, result: Result<bool>) -> bool {
+        match result {
+            Ok(true) => match this_mac::app().and_then(|app| updates::relaunch(&app)) {
+                Ok(()) => {
+                    info!(%version, "updated, starting again");
+                    return false;
+                }
+                Err(e) => {
+                    self.updated(State::UpToDate);
+                    self.tell_in_settings("Porthole is updated. Quit it and open it again", &e);
+                }
+            },
+            // They did not want to give the password.
+            Ok(false) => self.updated(State::Ready(version)),
+            Err(e) => {
+                self.updated(State::Failed(format!("{e:#}")));
+                self.tell_in_settings("Porthole could not be updated", &e);
+            }
+        }
+        true
     }
 
     fn show(&self) {
@@ -782,5 +1030,25 @@ impl Desk {
             }
         });
         Contents::Items(items.collect())
+    }
+}
+
+/// Puts the checked app of `version` in the place of `app`. Returns whether the user went through with it.
+async fn install(
+    way: Way,
+    trust: &Trust,
+    staged: &Path,
+    app: &Path,
+    version: Version,
+) -> Result<bool> {
+    match way {
+        Way::Swap => updates::swap(trust, staged, app, version)
+            .await
+            .map(|()| true),
+        Way::AsRoot => {
+            let command = updates::root_command(trust, staged, app, version)?;
+            let prompt = format!("Porthole wants to update itself to version {version}.");
+            crate::admin::as_root(&command, &prompt).await
+        }
     }
 }

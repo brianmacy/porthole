@@ -18,3 +18,12 @@ this_mac:                           # where the service is, if others may connec
   build: /Library/RemoteDesktop/build   # differs from the one in this app if there is an update
   choices: /Library/RemoteDesktop/choices.yaml
   status: /Library/RemoteDesktop/state/status.yaml
+updates:                            # how the app updates itself, see docs/adr/0016-app-updates.md
+  latest: https://api.github.com/repos/brianmacy/porthole/releases/latest
+  downloads: https://github.com/brianmacy/porthole/releases/download/  # the release's files must be there
+  team: YRJ3RU94RD                  # the Developer ID that signs releases
+  identifier: io.github.brianmacy.porthole  # the app's; also where management software sets the two switches
+  name: Porthole                    # as in Porthole.app and Porthole-1.2.3.dmg
+  check_hours: 72
+  max_megabytes: 200
+  folder: Library/Caches/Porthole/Updates  # in your home folder: downloads until they are installed
