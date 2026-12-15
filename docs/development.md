@@ -103,10 +103,11 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 | Test | Needs | In CI |
 |---|---|---|
 | `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
+| `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
 | `crashes_in_a_task` in `daemon` | nothing; it ends the whole program, so another test starts it | run by that test |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
 
-Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the two that are ignored are marked
+Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the three that are ignored are marked
 with their reason in the code, and the table above is the list.
 
 ## Checks on GitHub

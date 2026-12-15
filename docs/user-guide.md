@@ -120,6 +120,35 @@ button. After a power failure, somebody has to unlock the disk at the Mac.
 Automatic updates of macOS can stay on. macOS skips the disk password for them by itself and logs the user in again, and the
 service starts with the Mac.
 
+## Updates
+
+Porthole asks GitHub for a new release when it starts and every three days, and downloads it in the background. It installs only a
+release that Porthole's developer has signed and Apple has notarized, and never an older version than the one you have.
+
+When an update is ready, the Porthole icon in the Dock has a badge, the Porthole menu says **Update to VERSION…**, and **Settings →
+Updates** shows it. Click **Update and Relaunch…**: windows to other Macs close, and Porthole opens again as the new version. If
+your user may not change the Applications folder, macOS asks for an administrator's password first. Porthole never sees it.
+
+On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
+This Mac** when it suits you. It never happens by itself, because it cuts off whoever is connected for a few seconds. On a Mac
+without a screen, click it while you are connected: the window connects again by itself.
+
+**Settings → Updates** has two switches:
+
+| Switch | At first | What it does |
+|---|---|---|
+| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu. |
+| **Install updates automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
+
+GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
+
+Management software such as Mosyle can set either switch with a configuration profile for the domain
+`io.github.brianmacy.porthole`: `SUEnableAutomaticChecks` and `SUAutomaticallyUpdate`, both Boolean, the same keys as the Tailscale
+app's. Settings then shows the switch dimmed, with **Set by your organization**.
+
+Only Porthole from its published releases updates itself. A copy that you built yourself, or one that runs from the disk image,
+says so under **Settings → Updates**. Move the app to Applications first.
+
 ## Security
 
 - **Only your tailnet can reach it.** Porthole's node on the other Mac answers only Tailscale users on your list. For everybody
@@ -136,6 +165,9 @@ service starts with the Mac.
   There is no setting that turns this off.
 - **Your administrator's password is never seen.** macOS asks for it, and Porthole never sees it. Every change to the service
   needs it.
+- **Updates are checked by macOS's own tools.** A download is used only if it is signed with the Developer ID of Porthole's
+  developer and Gatekeeper accepts it as notarized by Apple. With Gatekeeper turned off, Porthole installs no update. The SHA-256
+  that GitHub publishes only catches a broken download.
 - **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
 - **What it does not check.** If your tailnet uses *Tailnet Lock*, the other Mac does not check it, and accepts devices that nobody
   has signed. The login page is still protected by the password.
@@ -158,6 +190,7 @@ service starts with the Mac.
 | Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard & Clipboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
+| **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again in three days, or when you click **Check Now**. |
 | Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
 

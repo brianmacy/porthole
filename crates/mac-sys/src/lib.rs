@@ -12,6 +12,7 @@ pub mod input;
 pub mod keyboard;
 pub mod porthole;
 pub mod power;
+pub mod preferences;
 pub mod session;
 pub mod settings;
 pub mod window;
