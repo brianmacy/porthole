@@ -18,6 +18,9 @@ struct Contents {
     /// The macOS user for restarting a host, by the same id.
     #[serde(default)]
     users: BTreeMap<String, String>,
+    /// Whether Porthole has turned on Open at login once, at its first start. After that only the user does.
+    #[serde(default)]
+    login_offered: bool,
 }
 
 pub struct Settings {
@@ -78,6 +81,14 @@ impl Settings {
         })
     }
 
+    pub fn login_offered(&self) -> bool {
+        self.contents.login_offered
+    }
+
+    pub fn set_login_offered(&mut self) -> Result<()> {
+        self.change(|contents| contents.login_offered = true)
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Contents)) -> Result<()> {
         let mut contents = self.contents.clone();
         change(&mut contents);
@@ -106,6 +117,9 @@ mod tests {
             load().set_shortcuts(on).unwrap();
             assert_eq!(load().shortcuts(), Some(on));
         }
+        assert!(!load().login_offered());
+        load().set_login_offered().unwrap();
+        assert!(load().login_offered());
         fs::remove_file(file).unwrap();
     }
 
