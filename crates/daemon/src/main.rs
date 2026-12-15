@@ -9,7 +9,15 @@ mod guest;
 mod ssh;
 mod viewer;
 
-use std::{convert::Infallible, panic, path::PathBuf, process, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    net::Ipv4Addr,
+    panic,
+    path::{Path, PathBuf},
+    process,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use host::{Choices, Phase, Status};
@@ -20,7 +28,7 @@ use tailnet::{Identity, Tailnet};
 use tokio::time::sleep;
 use tracing::{error, info};
 
-use crate::devices::Devices;
+use crate::{devices::Devices, viewer::Visits};
 
 /// After something has failed that SSH does not need.
 const RETRY: Duration = Duration::from_secs(10);
@@ -86,11 +94,7 @@ async fn run(config: Config) -> Result<()> {
     let code = attempt("this Mac's key", Keys::open(&config.keys, Side::Host));
     let code = code.map_or_else(String::new, |keys| keys.identity().code());
     info!(code, "this Mac");
-    let status = |phase| {
-        let code = code.clone();
-        let saved = Status { code, phase }.save(&config.status);
-        attempt("the status for Porthole's settings", saved);
-    };
+    let status = |phase| save_status(&config.status, &code, phase, None);
     status(Phase::Joining);
     let host_keys = || attempt("the keys of macOS's sshd", ssh::host_keys(&config.ssh));
     let identity = Identity {
@@ -100,11 +104,13 @@ async fn run(config: Config) -> Result<()> {
         ssh_host_keys: choices.ssh.then(host_keys).flatten().unwrap_or_default(),
     };
     let sign_in = |link| status(Phase::SignIn(link));
-    let tailnet = tailnet::join(&config.tailnet, identity, sign_in).await?;
-    status(Phase::Ready(tailnet.address().await?));
+    let tailnet = Arc::new(tailnet::join(&config.tailnet, identity, sign_in).await?);
+    let address = tailnet.address().await?;
+    status(Phase::Ready(address));
     let screen = async {
         loop {
-            let Err(e) = serve_screen(&config, &tailnet).await;
+            let visits = visits(&config, &code, address, &tailnet);
+            let Err(e) = serve_screen(&config, &tailnet, visits).await;
             if !choices.ssh {
                 return Err::<(), _>(e);
             }
@@ -126,13 +132,36 @@ async fn run(config: Config) -> Result<()> {
     }
 }
 
+/// For the app on this Mac.
+fn save_status(file: &Path, code: &str, phase: Phase, visitor: Option<&str>) {
+    let status = Status {
+        code: code.to_owned(),
+        phase,
+        visitor: visitor.map(str::to_owned),
+    };
+    attempt("the status for Porthole's settings", status.save(file));
+}
+
+/// Tells the agent and the app who is connected.
+fn visits(config: &Config, code: &str, address: Ipv4Addr, tailnet: &Arc<Tailnet>) -> Visits {
+    let tailnet = tailnet.clone();
+    let (file, code) = (config.status.clone(), code.to_owned());
+    Visits {
+        name: Box::new(move |ip| {
+            let tailnet = tailnet.clone();
+            Box::pin(async move { tailnet.visitor(ip).await })
+        }),
+        seen: Box::new(move |visitor| save_status(&file, &code, Phase::Ready(address), visitor)),
+    }
+}
+
 /// Reports an error in something that the service can do without.
 fn attempt<T>(what: &str, result: Result<T>) -> Option<T> {
     result.inspect_err(|e| error!("{what}: {e:#}")).ok()
 }
 
 /// Returns only if something fails.
-async fn serve_screen(config: &Config, tailnet: &Tailnet) -> Result<Infallible> {
+async fn serve_screen(config: &Config, tailnet: &Tailnet, visits: Visits) -> Result<Infallible> {
     let keys = Keys::open(&config.keys, Side::Host)?;
     let devices = Devices::load(config.devices.clone())?;
     let server = mux::host_config(keys, &config.transport)?;
@@ -143,7 +172,7 @@ async fn serve_screen(config: &Config, tailnet: &Tailnet) -> Result<Infallible> 
         Arc::new(tailnet.datagrams().await?),
         Arc::new(TokioRuntime),
     )?;
-    viewer::serve(endpoint, agents, devices, config.lock_after_seconds).await
+    viewer::serve(endpoint, agents, devices, config.lock_after_seconds, visits).await
 }
 
 #[cfg(test)]

@@ -11,12 +11,17 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationTerminateReply, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem,
-    NSWorkspace,
+    NSRunningApplication, NSWorkspace,
 };
 use objc2_foundation::{
-    NSDate, NSDefaultRunLoopMode, NSNotification, NSObject, NSObjectProtocol, NSString, NSURL,
-    ns_string,
+    NSAppleEventManager, NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSObject,
+    NSObjectProtocol, NSString, NSURL, ns_string,
 };
+
+/// `keyAEPropData` of an open-application Apple event.
+const PROPERTIES: u32 = u32::from_be_bytes(*b"prdt");
+/// `keyAELaunchedAsLogInItem`: macOS opened the app because the user logged in.
+const AT_LOGIN: u32 = u32::from_be_bytes(*b"lgit");
 
 /// Handles macOS events until the program ends. Everything else belongs on other threads. Without this macOS neither
 /// creates virtual displays nor notices changes to displays.
@@ -47,7 +52,7 @@ pub(crate) fn handle_next_event(main: MainThreadMarker) {
 }
 
 /// What the user does with the app as a whole.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The user wants to quit. The program has to end itself.
     Quit,
@@ -57,6 +62,13 @@ pub enum Event {
     Returned,
     /// The user chose Settings in the menu.
     Settings,
+    /// The app has started. `at_login` if macOS opened it because the user logged in.
+    Launched {
+        /// Whether macOS opened it as a login item.
+        at_login: bool,
+    },
+    /// Somebody opened a link for this app, such as `porthole://settings/this-mac`.
+    Opened(String),
     /// The user chose the menu item about updates.
     Updates,
 }
@@ -92,6 +104,22 @@ define_class!(
         fn returned(&self, _: &NSNotification) {
             self.ivars()(Event::Returned);
         }
+
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn launched(&self, _: &NSNotification) {
+            self.ivars()(Event::Launched {
+                at_login: is_login_launch(),
+            });
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn opened(&self, _: &NSApplication, urls: &NSArray<NSURL>) {
+            for url in urls {
+                if let Some(url) = url.absoluteString() {
+                    self.ivars()(Event::Opened(url.to_string()));
+                }
+            }
+        }
     }
 
     impl Delegate {
@@ -120,6 +148,39 @@ pub fn run(handler: impl Fn(Event) + 'static, ready: impl FnOnce()) -> Result<()
     ready();
     app.run();
     Ok(())
+}
+
+/// Whether the Apple event that opened the app says that it was opened at login. Only during `applicationDidFinishLaunching:`.
+fn is_login_launch() -> bool {
+    let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
+    event
+        .and_then(|event| event.paramDescriptorForKeyword(PROPERTIES))
+        .is_some_and(|properties| properties.enumCodeValue() == AT_LOGIN)
+}
+
+/// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only.
+pub fn set_in_dock(on: bool) {
+    run_on_main(|main| {
+        let app = NSApplication::sharedApplication(main);
+        let policy = if on {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            NSApplicationActivationPolicy::Accessory
+        };
+        if app.activationPolicy() != policy {
+            app.setActivationPolicy(policy);
+            if on {
+                app.activate();
+            }
+        }
+    });
+}
+
+/// Whether an app with this bundle identifier runs for this user.
+pub fn is_running(bundle: &str) -> bool {
+    let apps =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle));
+    apps.iter().any(|app| !app.isTerminated())
 }
 
 /// Names the menu item about updates, such as “Update to 1.2.3…”.
@@ -252,4 +313,14 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
     // macOS lists the open windows there.
     NSApplication::sharedApplication(main).setWindowsMenu(Some(&windows));
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_that_does_not_exist_is_not_running() {
+        assert!(!is_running("io.github.brianmacy.no-such-app"));
+    }
 }

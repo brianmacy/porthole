@@ -480,6 +480,8 @@ pub enum ToAgent {
         guarded: bool,
         /// Lock this many seconds after the session, unless another one starts.
         lock_after: u16,
+        /// Who connects, for people, such as "alice@example.com on alices-macbook". Cut at 512 bytes.
+        visitor: String,
     },
     /// The viewer's user has left. Lock now.
     Lock,
@@ -1019,7 +1021,7 @@ impl Message for ToViewer {
 impl Message for ToAgent {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
-            START => Some(7),
+            START => Some(7 + MAX_TEXT),
             LOCK => Some(0),
             SHOWN => Some(8),
             _ => Input::limit(kind)
@@ -1031,11 +1033,18 @@ impl Message for ToAgent {
     fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
         let mut reader = Reader(&contents);
         let message = match kind {
-            START => Self::Start {
-                size: reader.size()?,
-                guarded: reader.bool()?,
-                lock_after: reader.u16()?,
-            },
+            START => {
+                let (size, guarded, lock_after) = (reader.size()?, reader.bool()?, reader.u16()?);
+                // The rest.
+                let visitor = std::str::from_utf8(reader.0).map_err(|_| Error::Malformed)?;
+                reader.0 = &[];
+                Self::Start {
+                    size,
+                    guarded,
+                    lock_after,
+                    visitor: visitor.to_owned(),
+                }
+            }
             LOCK => Self::Lock,
             SHOWN => Self::Shown {
                 sequence: reader.u64()?,
@@ -1057,10 +1066,12 @@ impl Message for ToAgent {
                 size,
                 guarded,
                 lock_after,
+                visitor,
             } => Writer::new(START)
                 .size(*size)
                 .put(&[(*guarded).into()])
-                .put(&lock_after.to_le_bytes()),
+                .put(&lock_after.to_le_bytes())
+                .text(visitor),
             Self::Lock => Writer::new(LOCK),
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
@@ -1268,11 +1279,14 @@ mod tests {
         survives(ToViewer::Goodbye {
             reason: "busy".into(),
         });
-        survives(ToAgent::Start {
-            size: size(),
-            guarded: true,
-            lock_after: 30,
-        });
+        for visitor in ["alice@example.com on alices-macbook", ""] {
+            survives(ToAgent::Start {
+                size: size(),
+                guarded: true,
+                lock_after: 30,
+                visitor: visitor.into(),
+            });
+        }
         survives(ToAgent::Lock);
         survives(ToAgent::Shown { sequence: 9 });
         survives(FromAgent::Started { size: size() });
@@ -1419,6 +1433,21 @@ mod tests {
             FromViewer::decode(BUTTON, vec![32, 1, 1]),
             Err(Error::Malformed)
         );
+    }
+
+    #[test]
+    fn a_long_visitor_is_cut_between_characters() {
+        let start = ToAgent::Start {
+            size: size(),
+            guarded: false,
+            lock_after: 30,
+            visitor: "é".repeat(600),
+        };
+        let Ok(ToAgent::Start { visitor, .. }) = decode::<ToAgent>(&start.encode()) else {
+            panic!("not a start");
+        };
+        assert!(!visitor.is_empty() && visitor.len() <= MAX_TEXT);
+        assert!(visitor.chars().all(|c| c == 'é'));
     }
 
     #[test]

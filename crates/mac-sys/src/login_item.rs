@@ -1,0 +1,27 @@
+//! Whether macOS opens this app when the user logs in. See ADR 0015.
+
+use anyhow::Result;
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
+
+use crate::failure;
+
+/// Whether macOS opens the app at login.
+pub fn is_on() -> bool {
+    // SAFETY: a class method without arguments; the status has no requirements.
+    unsafe { SMAppService::mainAppService().status() == SMAppServiceStatus::Enabled }
+}
+
+/// Turns it on or off. macOS refuses for an app outside a folder of applications, or that is not signed.
+pub fn set(on: bool) -> Result<()> {
+    // SAFETY: a class method without arguments.
+    let service = unsafe { SMAppService::mainAppService() };
+    // SAFETY: both only report errors, which are checked.
+    let result = unsafe {
+        if on {
+            service.registerAndReturnError()
+        } else {
+            service.unregisterAndReturnError()
+        }
+    };
+    result.map_err(|e| failure(&e))
+}

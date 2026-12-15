@@ -21,6 +21,7 @@ objc2-io-kit.workspace = true
 objc2-metal.workspace = true
 objc2-quartz-core.workspace = true
 objc2-screen-capture-kit.workspace = true
+objc2-service-management.workspace = true
 tracing.workspace = true
 rustix.workspace = true
 

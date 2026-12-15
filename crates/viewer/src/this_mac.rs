@@ -767,6 +767,7 @@ mod tests {
             Some(Status {
                 code: "ABCD".into(),
                 phase: Phase::SignIn(link.into()),
+                visitor: None,
             })
         };
         assert!(sign_in_link(status("https://login.tailscale.com/a/1")).is_some());

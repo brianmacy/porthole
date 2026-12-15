@@ -4,6 +4,7 @@ The [README](../README.md) shows how to install Porthole and set it up. This is 
 something does not.
 
 - [Finding and naming Macs](#finding-and-naming-macs)
+- [The menu bar icon](#the-menu-bar-icon)
 - [Keys and shortcuts](#keys-and-shortcuts)
 - [The window](#the-window)
 - [Locking](#locking)
@@ -26,14 +27,38 @@ up again and want to compare its new code.
 On the other Mac, the service starts with the Mac, before anybody logs in and without the app. It shows the login page, and follows
 the screen when another user logs in.
 
+## The menu bar icon
+
+Porthole has an icon in the menu bar, a porthole with rivets around its rim and a wave and the moon inside, on both Macs.
+
+**On your Mac,** its menu lists your Macs with **Ready**, **New** or **Offline**. Click one to connect. Below are **Open Porthole**,
+**Settings…**, **Check for Updates…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
+menu bar. It opens at login, without a window, unless you turn off **Open at login** in **Porthole → Settings… → General** or in
+macOS's **General → Login Items**.
+
+**On the Mac you connect to,** the icon is there for whoever is logged in:
+
+| The icon | Means |
+|---|---|
+| the porthole with a wave | the service runs, and nobody is connected |
+| the glass filled | somebody is connected. The menu says who, and from which Mac |
+| a closed cover, faint | the service does not answer |
+
+**Porthole Settings…** in its menu opens the page **This Mac**. While the Porthole app runs on that Mac, its own icon shows the same
+under **This Mac**, if you are an administrator, and the other icon goes away.
+
+**Check for Updates…** opens **Settings → Updates** and asks GitHub at once; the page then says what it found. A dot on the icon
+means that an update of Porthole is ready. Its menu then starts with **Update to VERSION…** in place of **Check for Updates…**. See
+[Updates](#updates).
+
 ## Keys and shortcuts
 
 While the window has the keyboard, every key goes to the other Mac, shortcuts such as Command-Q included. Command-Space and
-Command-Tab go there too if you chose **Send Them**. You can change that later in **Porthole → Settings… → Keyboard & Clipboard**. macOS then
+Command-Tab go there too if you chose **Send Them**. You can change that later in **Porthole → Settings… → General**. macOS then
 wants you to turn on Porthole under **Privacy & Security → Accessibility** on your own Mac.
 
 To get your keyboard back, click outside the window. To end the session, close its window. Do that before you quit Porthole, because
-Command-Q in the window goes to the other Mac.
+Command-Q in the window goes to the other Mac. **Quit Porthole** in the menu bar icon always quits.
 
 A YubiKey that types its code works like your keyboard: click into the window and touch it.
 
@@ -76,7 +101,7 @@ folders** that you copy in Finder.
 - Nothing goes to the other Mac before somebody pastes it there, only what kind of thing you have copied, and only while you are
   connected. What comes from the other Mac is not passed on to your other Apple devices. The limits are 4 MiB of text, 256 MiB for a
   picture, and 1000 files or folders at a time.
-- **To switch it off,** turn off **Share the clipboard with the remote Mac** in **Porthole → Settings… → Keyboard & Clipboard**.
+- **To switch it off,** turn off **Share the clipboard with the remote Mac** in **Porthole → Settings… → General**.
 - The first time, macOS may ask whether Porthole, or **Porthole Host** on the other Mac, may paste from other apps, or read your
   Desktop, Documents or Downloads folder. Choose **Allow**. Until somebody answers, the paste gives nothing.
 
@@ -125,8 +150,8 @@ service starts with the Mac.
 Porthole asks GitHub for a new release when it starts and every three days, and downloads it in the background. It installs only a
 release that Porthole's developer has signed and Apple has notarized, and never an older version than the one you have.
 
-When an update is ready, the Porthole icon in the Dock has a badge, the Porthole menu says **Update to VERSION…**, and **Settings →
-Updates** shows it. Click **Update and Relaunch…**: windows to other Macs close, and Porthole opens again as the new version. If
+When an update is ready, the Porthole icon in the menu bar has a dot, and its menu and the Porthole menu say **Update to VERSION…**. The
+icon in the Dock, while it is there, has a badge, and **Settings → Updates** shows it. Click **Update and Relaunch…**: windows to other Macs close, and Porthole opens again as the new version. If
 your user may not change the Applications folder, macOS asks for an administrator's password first. Porthole never sees it.
 
 On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
@@ -142,7 +167,7 @@ checks for the first time. When automatic checking is off, the page says that to
 
 | Switch | At first | What it does |
 |---|---|---|
-| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu. |
+| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
 | **Install updates automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
 
 GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
@@ -192,7 +217,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Another Porthole has connected** | Somebody, maybe you on another Mac, took the screen. Click the window to take it back. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click the window to try again. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
-| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → Keyboard & Clipboard**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
+| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
 | **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again in three days, or when you click **Check Now**. |
