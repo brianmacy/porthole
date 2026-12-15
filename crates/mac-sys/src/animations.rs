@@ -2,8 +2,9 @@
 
 use anyhow::{Result, ensure};
 use objc2_core_foundation::{
-    CFPreferencesCopyValue, CFPreferencesSetValue, CFPreferencesSynchronize, CFRetained, CFString,
-    CFType, Type, kCFPreferencesAnyApplication, kCFPreferencesAnyHost, kCFPreferencesCurrentUser,
+    CFBoolean, CFPreferencesCopyValue, CFPreferencesSetValue, CFPreferencesSynchronize, CFRetained,
+    CFString, CFType, Type, kCFPreferencesAnyApplication, kCFPreferencesAnyHost,
+    kCFPreferencesCurrentUser,
 };
 use tracing::warn;
 
@@ -13,28 +14,82 @@ const SETTING: &str = "NSAutomaticWindowAnimationsEnabled";
 /// program ended before it could undo it.
 const OFF: &str = "off while Porthole is connected";
 
-/// Windows of this user appear without animations as long as this exists.
-pub struct Off {
-    domain: CFRetained<CFString>,
+/// The Finder grows a window out of the icon that was opened, and back into it. Only its own setting stops that, and it follows
+/// a change at once.
+const FINDER: &str = "com.apple.finder";
+const FINDER_SETTING: &str = "DisableAllAnimations";
+/// The Finder ignores any text there, so our own settings say whether the change is ours.
+const OURS: &str = "io.github.brianmacy.remote-desktop-agent";
+const FINDER_CHANGED: &str = "FinderAnimationsDisabled";
+
+/// Whose settings to change.
+struct Domains {
+    all_apps: CFRetained<CFString>,
+    finder: CFRetained<CFString>,
+    ours: CFRetained<CFString>,
 }
 
-impl Off {
-    /// Does nothing if the user has chosen a setting of their own.
-    pub fn new() -> Result<Self> {
-        Self::within(everywhere().retain())
+impl Domains {
+    fn real() -> Self {
+        Self {
+            all_apps: everywhere().retain(),
+            finder: CFString::from_static_str(FINDER),
+            ours: CFString::from_static_str(OURS),
+        }
     }
 
-    fn within(domain: CFRetained<CFString>) -> Result<Self> {
-        if get(&domain).is_none() {
-            set(&domain, Some(OFF))?;
+    fn turn_off(&self) -> Result<()> {
+        if get(&self.all_apps, SETTING).is_none() {
+            set(
+                &self.all_apps,
+                SETTING,
+                Some(&CFString::from_static_str(OFF)),
+            )?;
         }
-        Ok(Self { domain })
+        if get(&self.finder, FINDER_SETTING).is_none() {
+            let yes = CFBoolean::new(true);
+            // First, so that a change is never taken for the user's.
+            set(&self.ours, FINDER_CHANGED, Some(yes))?;
+            set(&self.finder, FINDER_SETTING, Some(yes))?;
+        }
+        Ok(())
+    }
+
+    fn restore(&self) -> Result<()> {
+        let ours = get(&self.all_apps, SETTING)
+            .and_then(|value| value.downcast_ref::<CFString>().map(CFString::to_string))
+            .is_some_and(|value| value == OFF);
+        if ours {
+            set(&self.all_apps, SETTING, None)?;
+        }
+        if get(&self.ours, FINDER_CHANGED).is_some() {
+            set(&self.finder, FINDER_SETTING, None)?;
+            set(&self.ours, FINDER_CHANGED, None)?;
+        }
+        Ok(())
+    }
+}
+
+/// Windows of this user appear without animations as long as this exists.
+pub struct Off(Domains);
+
+impl Off {
+    /// Leaves alone what the user has chosen.
+    pub fn new() -> Result<Self> {
+        Self::within(Domains::real())
+    }
+
+    fn within(domains: Domains) -> Result<Self> {
+        // Undoes the first change too if the second one fails.
+        let off = Self(domains);
+        off.0.turn_off()?;
+        Ok(off)
     }
 }
 
 impl Drop for Off {
     fn drop(&mut self) {
-        if let Err(e) = restore_within(&self.domain) {
+        if let Err(e) = self.0.restore() {
             warn!("{e:#}");
         }
     }
@@ -42,17 +97,7 @@ impl Drop for Off {
 
 /// Undoes what an earlier run of this program left behind.
 pub fn restore() -> Result<()> {
-    restore_within(everywhere())
-}
-
-fn restore_within(domain: &CFString) -> Result<()> {
-    let ours = get(domain)
-        .and_then(|value| value.downcast_ref::<CFString>().map(CFString::to_string))
-        .is_some_and(|value| value == OFF);
-    if ours {
-        set(domain, None)?;
-    }
-    Ok(())
+    Domains::real().restore()
 }
 
 /// The settings that count for all apps.
@@ -67,20 +112,19 @@ fn whose() -> (&'static CFString, &'static CFString) {
     unsafe { (kCFPreferencesCurrentUser, kCFPreferencesAnyHost) }
 }
 
-fn get(domain: &CFString) -> Option<CFRetained<CFType>> {
+fn get(domain: &CFString, key: &str) -> Option<CFRetained<CFType>> {
     let (user, host) = whose();
-    CFPreferencesCopyValue(&CFString::from_str(SETTING), domain, user, host)
+    CFPreferencesCopyValue(&CFString::from_str(key), domain, user, host)
 }
 
-fn set(domain: &CFString, value: Option<&str>) -> Result<()> {
+/// `value` is a text or a yes or no.
+fn set(domain: &CFString, key: &str, value: Option<&CFType>) -> Result<()> {
     let (user, host) = whose();
-    let value = value.map(CFString::from_str);
-    let value = value.as_ref().map(|value| -> &CFType { value });
-    // SAFETY: a string is a property list.
-    unsafe { CFPreferencesSetValue(&CFString::from_str(SETTING), value, domain, user, host) };
+    // SAFETY: texts and booleans are property lists.
+    unsafe { CFPreferencesSetValue(&CFString::from_str(key), value, domain, user, host) };
     ensure!(
         CFPreferencesSynchronize(domain, user, host),
-        "could not save the setting for window animations"
+        "could not save the setting {key}"
     );
     Ok(())
 }
@@ -89,34 +133,60 @@ fn set(domain: &CFString, value: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// Instead of the settings for all apps, so that nothing changes on the Mac that runs this.
-    fn domain() -> CFRetained<CFString> {
-        CFString::from_static_str("io.github.brianmacy.porthole.test")
+    /// Instead of the real settings, so that nothing changes on the Mac that runs this.
+    fn domains() -> Domains {
+        let name = |part| CFString::from_str(&format!("io.github.brianmacy.porthole.test.{part}"));
+        Domains {
+            all_apps: name("all"),
+            finder: name("finder"),
+            ours: name("ours"),
+        }
     }
 
-    fn text() -> Option<String> {
-        get(&domain()).map(|value| value.downcast_ref::<CFString>().unwrap().to_string())
+    /// The settings for all apps and for the Finder.
+    fn now() -> (Option<String>, Option<bool>) {
+        let Domains {
+            all_apps, finder, ..
+        } = domains();
+        (
+            get(&all_apps, SETTING)
+                .map(|value| value.downcast_ref::<CFString>().unwrap().to_string()),
+            get(&finder, FINDER_SETTING)
+                .map(|value| value.downcast_ref::<CFBoolean>().unwrap().value()),
+        )
     }
 
     #[test]
     fn a_change_is_undone_but_the_users_own_choice_stays() {
-        set(&domain(), None).unwrap();
+        let test = domains();
+        let clear = || {
+            set(&test.all_apps, SETTING, None).unwrap();
+            set(&test.finder, FINDER_SETTING, None).unwrap();
+            set(&test.ours, FINDER_CHANGED, None).unwrap();
+        };
+        clear();
 
-        let off = Off::within(domain()).unwrap();
-        assert_eq!(text().as_deref(), Some(OFF));
+        let off = Off::within(domains()).unwrap();
+        assert_eq!(now(), (Some(OFF.into()), Some(true)));
         drop(off);
-        assert_eq!(text(), None);
+        assert_eq!(now(), (None, None));
 
         // As after a crash.
-        std::mem::forget(Off::within(domain()).unwrap());
-        restore_within(&domain()).unwrap();
-        assert_eq!(text(), None);
+        std::mem::forget(Off::within(domains()).unwrap());
+        // A second start before anything was undone.
+        std::mem::forget(Off::within(domains()).unwrap());
+        domains().restore().unwrap();
+        assert_eq!(now(), (None, None));
 
-        set(&domain(), Some("YES")).unwrap();
-        drop(Off::within(domain()).unwrap());
-        restore_within(&domain()).unwrap();
-        assert_eq!(text().as_deref(), Some("YES"));
+        for finder in [true, false] {
+            let chosen = CFString::from_static_str("YES");
+            set(&test.all_apps, SETTING, Some(&chosen)).unwrap();
+            set(&test.finder, FINDER_SETTING, Some(CFBoolean::new(finder))).unwrap();
+            drop(Off::within(domains()).unwrap());
+            domains().restore().unwrap();
+            assert_eq!(now(), (Some("YES".into()), Some(finder)));
+        }
 
-        set(&domain(), None).unwrap();
+        clear();
     }
 }

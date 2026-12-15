@@ -41,8 +41,8 @@ A YubiKey that types its code works like your keyboard: click into the window an
 
 The other Mac's screen has the size of your window, and follows when you resize it.
 
-Windows that apps open there appear without animations, which only look slow from far away. That is a setting of your account on that
-Mac, and it goes back when the session ends. If you set it yourself, Porthole leaves it alone. The Dock still shows its own animation
+Windows that apps and the Finder open there appear without animations, which only look slow from far away. These are two settings of
+your account on that Mac, and they go back when the session ends. What you have set yourself, Porthole leaves alone. The Dock still shows its own animation
 when you minimize a window or bring it back.
 
 Porthole does not show the other Mac's wallpaper. A moving one would cost more than everything else together.
