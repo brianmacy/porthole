@@ -28,7 +28,12 @@ use crate::{REPLY_TIMEOUT, display, failure, raw_failure, wait_for};
 /// Pictures that macOS keeps at once. Two of them may be ours for a while: one being compared, one waiting.
 const PICTURES: isize = 5;
 
-/// Whether this program may record the screen. Asks the user the first time.
+/// Whether this program may record the screen.
+pub fn is_allowed() -> bool {
+    cg::CGPreflightScreenCaptureAccess()
+}
+
+/// The same, but asks the user the first time.
 pub fn allowed() -> bool {
     cg::CGRequestScreenCaptureAccess()
 }

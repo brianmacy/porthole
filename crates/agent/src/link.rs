@@ -183,6 +183,25 @@ enum End {
     Stopped,
 }
 
+/// Why no session can start, if System Settings has not allowed this program what it needs. A program signed differently,
+/// such as a new build of it, must be allowed again.
+fn not_allowed(may_record: bool, may_control: bool) -> Option<String> {
+    let missing: Vec<_> = [
+        (may_record, "Screen & System Audio Recording"),
+        // Without it, the shortcut that locks the screen does nothing.
+        (may_control, "Accessibility"),
+    ]
+    .into_iter()
+    .filter_map(|(allowed, name)| (!allowed).then_some(name))
+    .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "on that Mac, Porthole Host is not allowed under {}: allow it there in System Settings → Privacy & Security",
+            missing.join(" and ")
+        )
+    })
+}
+
 async fn show(
     size: Size,
     guarded: bool,
@@ -190,6 +209,10 @@ async fn show(
     pipeline: Pipeline<Captured>,
     (from_daemon, to_daemon): (&mut OwnedReadHalf, &mut OwnedWriteHalf),
 ) -> Result<End> {
+    if let Some(reason) = not_allowed(mac_sys::capture::is_allowed(), mac_sys::input::is_allowed())
+    {
+        bail!(reason);
+    }
     let pipeline = Arc::new(pipeline);
     let handler = {
         let pipeline = pipeline.clone();
@@ -392,5 +415,25 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
             (false, false) => {}
         }
         shared = may;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_allowed;
+
+    #[test]
+    fn names_what_system_settings_must_allow() {
+        assert_eq!(not_allowed(true, true), None);
+        let control = not_allowed(true, false).unwrap();
+        assert!(control.contains("not allowed under Accessibility:"));
+        assert!(!control.contains("Recording"));
+        let record = not_allowed(false, true).unwrap();
+        assert!(record.contains("not allowed under Screen & System Audio Recording:"));
+        assert!(!record.contains("Accessibility"));
+        let both = not_allowed(false, false).unwrap();
+        assert!(both.contains("Screen & System Audio Recording and Accessibility"));
+        assert!(both.contains("Porthole Host"));
+        assert!(both.contains("Privacy & Security"));
     }
 }
