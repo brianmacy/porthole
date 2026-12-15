@@ -129,6 +129,7 @@ async fn session(
         size,
         guarded,
         lock_after,
+        visitor: _,
     } = first.context("the daemon closed the connection")?
     else {
         bail!("the daemon sent something else before the session");

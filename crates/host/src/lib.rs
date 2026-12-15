@@ -62,6 +62,9 @@ pub struct Status {
     pub code: String,
     /// What the service is doing at the moment.
     pub phase: Phase,
+    /// Who is connected now, such as "alice@example.com on alices-macbook".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor: Option<String>,
 }
 
 /// Where the service is on the way to the tailnet.
@@ -142,17 +145,29 @@ mod tests {
             Phase::SignIn("https://login.tailscale.com/a/1".into()),
             Phase::Ready([100, 64, 0, 1].into()),
         ] {
-            let status = Status {
-                code: "ABCD-EFGH".into(),
-                phase,
-            };
-            status.save(&status_file).unwrap();
-            assert_eq!(Status::load(&status_file).unwrap(), status);
-            let mode = fs::metadata(&status_file).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o640);
+            for visitor in [None, Some("alice@example.com on alices-macbook".into())] {
+                let status = Status {
+                    code: "ABCD-EFGH".into(),
+                    phase: phase.clone(),
+                    visitor,
+                };
+                status.save(&status_file).unwrap();
+                assert_eq!(Status::load(&status_file).unwrap(), status);
+                let mode = fs::metadata(&status_file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o640);
+            }
         }
         for file in [file, status_file] {
             fs::remove_file(file).unwrap();
         }
+    }
+
+    #[test]
+    fn a_status_from_before_visitors_loads() {
+        let file = std::env::temp_dir().join(format!("host-{}-old.yaml", std::process::id()));
+        fs::write(&file, "code: ABCD-EFGH\nphase: joining\n").unwrap();
+        let status = Status::load(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        assert_eq!(status.visitor, None);
     }
 }
