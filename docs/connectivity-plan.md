@@ -13,12 +13,14 @@ Sizes are first guesses of the changed lines, tests included: S up to 300, M up 
 |---|---|---|---|---|
 | 1. Fixed port | make a router rule for Porthole's own traffic | `fixed-udp-port` | S | |
 | 2. See the path | read in the title and the log whether a relay is used | `path-changes` | S | |
-| 3. All outside addresses | connect directly from more networks | `netcheck-stun` | M | 1 |
+| 2b. Repair one peer | connect directly also while another device is, though macOS blocked you | `rebind-blocked-socket` | S | 1 |
+| 3. All outside addresses | connect directly from more networks | `netcheck-stun` | M | 1, 2b |
 | 4. Best DERP region | trust that the relay is a near one, also after an outage | `derp-home-region` | M | 3 |
-| 5. Port mapping | connect directly to a home with one router that changes ports; turn it off in the settings | `port-mapping` | L | 1, 3 |
+| 5. Port mapping | connect directly to a home with one router that changes ports; turn it off in the settings | `port-mapping` | L | 1, 2b, 3 |
 | Deferred: peer relays | | `peer-relay-client` | L | a device that can be the relay |
 
-Steps 1 and 2 make one release of the fork together, because step 2 shows whether the others work. Each later step is a release of its own.
+Steps 1, 2 and 2b make one release of the fork together, because step 2 shows whether the others work, and steps 3 and 5 make blocks by macOS more
+frequent. Each later step is a release of its own.
 
 **For every step:**
 
@@ -64,11 +66,23 @@ Going from home to the hotspot and back while connected has to work as well as i
 - **Tests:** real answers of `tailscale status`, with made-up names and addresses: direct, relay, not connected yet. One line for each change and none without one.
 - **Done when** going to the hotspot and back shows the right words within 10 s, and the log on the mini has the same changes.
 
+## 2b. Repair one peer
+
+- **Tried first, between the two Macs,** on 2026-12-15 with a script: it works in both directions, over IPv4 and link-local IPv6, see
+  [ADR 0017](adr/0017-finding-a-direct-path.md#what-macoss-firewall-allows).
+- **Fork:** `Socket::bind` in `ts_runtime/src/direct.rs` sets `SO_REUSEPORT`. `send` looks for a socket of that address first. `should_rebind` asks whether
+  the socket is dead and no longer looks at `has_direct_path`. The limits are in [ADR 0017](adr/0017-finding-a-direct-path.md#2b-repairing-one-peer).
+- **Tests:** a connected socket gets the packets of its address and the shared one all others; the limits on number, time and repeats; a change of network closes them; a
+  dead socket is opened again on the same port; another user can't open the port.
+- **Done when,** on the mini, with a second device connected directly: the viewer goes to the hotspot and back, is direct again within 10 s, and the
+  second device's path does not change in the log.
+
 ## 3. All outside addresses
 
 - **Fork:** `stunner.rs` becomes a report as in Go's netcheck: several servers at once, one socket for each of IPv4 and IPv6, counted answers, "varies" and IPv6.
   `direct.rs` publishes a list in place of one address, with the types that Tailscale's server knows (`Stun`, `Stun4LocalPort`).
-  `control_runner.rs` sends the rest in `NetInfo`. `path_discoverer.rs` fills `endpoints_cmm`.
+  `control_runner.rs` sends the rest in `NetInfo`. `path_discoverer.rs` fills `endpoints_cmm`, and
+  pings before it sends "call me maybe".
 - `ts_netcheck/src/stun.rs`: no `unwrap` on what came from the network, DEBUG in place of ERROR, and a fuzz test.
 - **Tests:** local STUN servers that give the same address, different ones, none, garbage, and an answer nobody asked for. Addresses go away after their time.
 - **Done when** Tailscale's admin page lists the addresses of both lines for the node (or only the first line's, once the router's rule
@@ -94,7 +108,8 @@ Two parts. The first changes nothing for anybody until the second.
 - Fuzz tests for NAT-PMP, PCP, SSDP, the device description and the SOAP answers, and for packet type, disco and the WireGuard
   handshake. One hour each before the release, a minute each in CI.
 - **Tests:** the recorded router answers that come with Go's tests. `miniupnpd` (BSD-3-Clause) in a Linux network namespace as a real router for
-  all three protocols: map, renew, release, router restarted, outside address private.
+  all three protocols: map, renew, release, router restarted, outside address private. On a router that changes ports: a connection through the mapping,
+  once with the node sending first and once with the peer.
 - A test that sends packets of a stranger to the node and gets no answer.
 
 **5b. Porthole:**
