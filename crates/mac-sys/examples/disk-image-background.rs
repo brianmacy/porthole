@@ -17,7 +17,8 @@ fn main() -> Result<()> {
     let settings = PathBuf::from(args.next().context("which settings?")?);
     let folder = PathBuf::from(args.next().context("which folder?")?);
     let settings: Value = serde_json::from_slice(&fs::read(&settings)?)?;
-    let size = &settings["window"]["size"];
+    // The window's size has its title bar too.
+    let size = &settings["background-size"];
     let place = |index: usize| -> Result<(f64, f64)> {
         let item = &settings["contents"][index];
         Ok((number(&item["x"])?, number(&item["y"])?))
