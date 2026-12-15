@@ -2,7 +2,7 @@
 
 This is for people who build, test or release Porthole. If you only want to use it, read the [README](../README.md) and the [user guide](user-guide.md).
 
-The reasons behind the design are in [docs/adr](adr). The plan is in the [M1 plan](m1-plan.md).
+The reasons behind the design are in [docs/adr](adr). The early plans, [M0](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m0-plan.md) and [M1](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m1-plan.md), and the spikes that tested the design are in the git history.
 
 ## Parts
 
@@ -79,8 +79,8 @@ cargo audit
 ```
 
 `cargo deny` and `cargo audit` have two exceptions, both from tailscale-rs and neither a risk here: RUSTSEC-2026-0620 (only the
-AVX-512 code of curve25519-dalek is wrong, and Apple silicon has none) and RUSTSEC-2024-0436 (`paste` is unmaintained). The
-[S1 notes](../spikes/s1-transport/README.md) explain why. They are in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
+AVX-512 code of curve25519-dalek is wrong, and Apple silicon has none) and RUSTSEC-2024-0436 (`paste` is unmaintained).
+They are in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
 warns about a crate named `clipboard`. That is the unmaintained crate of that name on crates.io, and not ours, which has the same
 name. It does not fail the check.
 

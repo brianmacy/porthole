@@ -1,7 +1,7 @@
 # ADR 0001: Login page capture and input from a LaunchAgent
 
 - **Status:** accepted (2026-12-13); all three pass criteria met
-- **Spike:** S7, code in [spikes/s7-login](../../spikes/s7-login)
+- **Spike:** S7, code in [spikes/s7-login](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s7-login), removed since
 - **Test Mac:** Mac mini M1, macOS 26.6.2, FileVault on, display is a JetKVM
 
 ## Decision

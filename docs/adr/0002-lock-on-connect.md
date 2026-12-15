@@ -1,7 +1,7 @@
 # ADR 0002: Lock on connect without leaking the desktop
 
 - **Status:** accepted (2026-12-13), with the lock time limit raised from 1 s to 2 s
-- **Spike:** S8, code in [spikes/s7-login](../../spikes/s7-login) (`lock-test`)
+- **Spike:** S8, code in [spikes/s7-login](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s7-login) (`lock-test`), removed since
 - **Test Mac:** Mac mini M1, macOS 26.6.2, display is a JetKVM
 
 ## Decision
