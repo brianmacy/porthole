@@ -1,4 +1,4 @@
-# ADR 0014: The menu bar icon
+# ADR 0015: The menu bar icon
 
 - **Status:** design approved by the owner (2026-12-15), not built yet
 - **Code:** `mac-sys::status_item`, `mac-sys::login_item`, `crates/viewer/src/menu_bar.rs`, `crates/agent`, and the `Start` message of
