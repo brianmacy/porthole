@@ -13,6 +13,7 @@ pub mod keyboard;
 pub mod login_item;
 pub mod porthole;
 pub mod power;
+pub mod preferences;
 pub mod session;
 pub mod settings;
 pub mod status_item;

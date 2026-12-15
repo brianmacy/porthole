@@ -4132,6 +4132,7 @@ name = "viewer"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "clipboard",
  "engine",
  "host",
@@ -4139,6 +4140,7 @@ dependencies = [
  "mux",
  "proto",
  "quinn",
+ "rustix",
  "serde",
  "serde_json",
  "tokio",

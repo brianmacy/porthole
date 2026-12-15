@@ -54,7 +54,7 @@ pub struct Mac {
 /// What the menu is made of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    /// The version of an update that is ready. Filled by whatever checks for updates, which is not built yet.
+    /// The version of an update of the app that is ready to install.
     pub update: Option<String>,
     /// The user's Macs, or why there are none.
     pub macs: Result<Vec<Mac>, String>,

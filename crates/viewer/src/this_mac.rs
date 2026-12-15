@@ -7,11 +7,13 @@ use std::{
     process::{self, Stdio},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use host::{Choices, Phase, Status};
 use mac_sys::settings::{Button, Control, Group, Id, Mark, Row};
 use serde::Deserialize;
 use tokio::process::Command;
+
+use crate::admin::{as_root, output, quoted};
 
 pub const ON: Id = 10;
 pub const USERS: Id = 11;
@@ -24,12 +26,6 @@ pub const REVERT: Id = 17;
 
 /// Only root can look into it, so nobody can change what is copied there.
 const PRIVATE: &str = "/private/var/root";
-/// Runs its first argument as root. macOS asks for the password.
-const AS_ROOT: &str = "on run argv
-    do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges
-end run";
-/// How `osascript` ends if the user does not want to give the password.
-const CANCELLED: &str = "(-128)";
 
 /// Where the service is, if it is installed.
 #[derive(Debug, Clone, Deserialize)]
@@ -179,20 +175,8 @@ async fn restarts_are_blocked() -> Result<bool> {
     Ok(output.status.success() && output.stdout.trim_ascii() == b"1")
 }
 
-async fn output(program: &str, arguments: &[&str]) -> Result<String> {
-    let output = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .with_context(|| program.to_owned())?;
-    let error = String::from_utf8_lossy(&output.stderr);
-    ensure!(output.status.success(), "{program}: {}", error.trim());
-    Ok(String::from_utf8(output.stdout)?)
-}
-
 /// The running app.
-fn app() -> Result<PathBuf> {
+pub fn app() -> Result<PathBuf> {
     let program = env::current_exe()?.canonicalize()?;
     let app = program.ancestors().nth(3).context("this is not an app")?;
     Ok(app.to_owned())
@@ -580,19 +564,7 @@ impl Change {
         let app = app()?;
         let requirement = requirement(&format!("+{}", process::id())).await?;
         let command = self.command(&app, &requirement, PRIVATE)?;
-        let output = Command::new("/usr/bin/osascript")
-            .args(["-e", AS_ROOT, &command, self.prompt()])
-            .stdin(Stdio::null())
-            .output()
-            .await?;
-        if output.status.success() {
-            return Ok(true);
-        }
-        let error = String::from_utf8_lossy(&output.stderr);
-        if error.trim_end().ends_with(CANCELLED) {
-            return Ok(false);
-        }
-        bail!("{}", error.trim());
+        as_root(&command, self.prompt()).await
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check.
@@ -633,11 +605,6 @@ async fn requirement(what: &str) -> Result<String> {
         .lines()
         .find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => "));
     Ok(requirement.context("the app is not signed")?.to_owned())
-}
-
-/// One word for the shell, whatever is in it.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

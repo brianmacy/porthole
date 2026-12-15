@@ -1,6 +1,7 @@
 //! Porthole, the app that lists the user's Macs and shows their screens. It reaches them through the Tailscale app on
 //! this Mac.
 
+mod admin;
 mod desk;
 mod known;
 mod menu_bar;
@@ -9,6 +10,7 @@ mod session;
 mod settings;
 mod tailnet;
 mod this_mac;
+mod updates;
 
 use std::{env, path::PathBuf, process, thread};
 
@@ -40,6 +42,7 @@ struct Config {
     this_mac: this_mac::Config,
     /// The program on a host that restarts it, over SSH.
     restart: String,
+    updates: updates::Config,
 }
 
 /// In points.

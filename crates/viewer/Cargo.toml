@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+aws-lc-rs.workspace = true
 clipboard.workspace = true
 engine.workspace = true
 host.workspace = true
@@ -15,6 +16,7 @@ mac-sys.workspace = true
 mux.workspace = true
 proto.workspace = true
 quinn.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }

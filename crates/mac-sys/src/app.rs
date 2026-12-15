@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
+use dispatch2::run_on_main;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::ProtocolObject, sel,
@@ -68,7 +69,12 @@ pub enum Event {
     },
     /// Somebody opened a link for this app, such as `porthole://settings/this-mac`.
     Opened(String),
+    /// The user chose the menu item about updates.
+    Updates,
 }
+
+/// Finds the menu item about updates.
+const UPDATES: isize = 1;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
@@ -121,6 +127,11 @@ define_class!(
         fn show_settings(&self, _: &NSMenuItem) {
             self.ivars()(Event::Settings);
         }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _: &NSMenuItem) {
+            self.ivars()(Event::Updates);
+        }
     }
 );
 
@@ -149,7 +160,7 @@ fn is_login_launch() -> bool {
 
 /// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only.
 pub fn set_in_dock(on: bool) {
-    dispatch2::run_on_main(|main| {
+    run_on_main(|main| {
         let app = NSApplication::sharedApplication(main);
         let policy = if on {
             NSApplicationActivationPolicy::Regular
@@ -170,6 +181,28 @@ pub fn is_running(bundle: &str) -> bool {
     let apps =
         NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(bundle));
     apps.iter().any(|app| !app.isTerminated())
+}
+
+/// Names the menu item about updates, such as “Update to 1.2.3…”.
+pub fn set_update_item(title: &str) {
+    run_on_main(|main| {
+        let title = NSString::from_str(title);
+        let app = NSApplication::sharedApplication(main);
+        let menu = app.mainMenu().and_then(|bar| bar.itemAtIndex(0)?.submenu());
+        if let Some(item) = menu.and_then(|menu| menu.itemWithTag(UPDATES)) {
+            item.setTitle(&title);
+        }
+    });
+}
+
+/// Shows a badge on the app's icon in the Dock, or none.
+pub fn set_badge(label: Option<&str>) {
+    run_on_main(|main| {
+        let label = label.map(NSString::from_str);
+        NSApplication::sharedApplication(main)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
+    });
 }
 
 /// Opens a page of System Settings, an app or a website.
@@ -194,6 +227,9 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
             // SAFETY: NSApplication, its delegate, windows and text fields implement these for a menu item.
             let item =
                 unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
+            if *action == sel!(checkForUpdates:) {
+                item.setTag(UPDATES);
+            }
             if *action == sel!(hideOtherApplications:) {
                 item.setKeyEquivalentModifierMask(
                     NSEventModifierFlags::Command | NSEventModifierFlags::Option,
@@ -211,6 +247,11 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
             (
                 ns_string!("About Porthole"),
                 sel!(orderFrontStandardAboutPanel:),
+                ns_string!(""),
+            ),
+            (
+                ns_string!("Check for Updates…"),
+                sel!(checkForUpdates:),
                 ns_string!(""),
             ),
             line,

@@ -12,6 +12,10 @@ struct Contents {
     shortcuts: Option<bool>,
     /// Whether what was copied on one Mac can be pasted on the other. `None` until the user has chosen, and then it can.
     clipboard: Option<bool>,
+    /// Whether the app looks for updates by itself. `None` until the user has chosen, and then it does.
+    check_updates: Option<bool>,
+    /// Whether it installs them by itself. `None` until the user has chosen, and then it does not.
+    install_updates: Option<bool>,
     /// The user's own names for hosts, by Tailscale's id. Nobody else sees them.
     #[serde(default)]
     names: BTreeMap<String, String>,
@@ -52,6 +56,23 @@ impl Settings {
 
     pub fn set_clipboard(&mut self, on: bool) -> Result<()> {
         self.change(|contents| contents.clipboard = Some(on))
+    }
+
+    /// What the user has chosen, if anything. Management software may decide otherwise.
+    pub fn check_updates(&self) -> Option<bool> {
+        self.contents.check_updates
+    }
+
+    pub fn set_check_updates(&mut self, on: bool) -> Result<()> {
+        self.change(|contents| contents.check_updates = Some(on))
+    }
+
+    pub fn install_updates(&self) -> Option<bool> {
+        self.contents.install_updates
+    }
+
+    pub fn set_install_updates(&mut self, on: bool) -> Result<()> {
+        self.change(|contents| contents.install_updates = Some(on))
     }
 
     pub fn name(&self, id: &str) -> Option<&str> {

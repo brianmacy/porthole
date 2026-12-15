@@ -54,8 +54,9 @@ everyone else keeps it.
   running apps. Nothing new listens anywhere.
 - **A menu line is chosen by a key,** such as `host:ID`, which it keeps from the moment it was clicked. A menu that changes meanwhile,
   because a Mac went offline, cannot make the click do something else.
-- **The update slot:** the app's menu model has a field for an available update. Whatever checks for updates fills it; this ADR does
-  not decide how. Until then the field stays empty and the menu and icon look as without it.
+- **An update:** when the app has one ready ([ADR 0016](0016-app-updates.md)), the icon has a dot and the menu starts with
+  **Update to VERSION…**, which does the same as that line in the Porthole menu. Only the app's own update shows there, because the
+  Dock badge may be hidden with the Dock icon. An update of the service still waits under **Settings → This Mac**.
 - **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
   crates (Zlib, Apache 2.0 or MIT). macOS marks an app that it opened at login, so Porthole knows to show no window then.
 - **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. See
