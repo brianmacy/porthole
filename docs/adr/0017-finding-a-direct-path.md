@@ -1,0 +1,223 @@
+# ADR 0017: Finding a direct path
+
+- **Status:** design approved by the owner (2026-12-15). Nothing is built yet. The steps are in the [plan](../connectivity-plan.md)
+- **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
+
+## Decision
+
+Port from Tailscale's Go client what our fork lacks, in this order:
+
+1. **A fixed UDP port** for the node, so that a router can have a rule for it.
+2. **A log line for every change of path,** and a note in the viewer's title while the connection goes through a relay.
+3. **STUN as in Go:** ask several servers, over IPv4 and IPv6, and publish all outside addresses.
+4. **The DERP region measured again and again,** with Go's rule against flapping.
+5. **Port mapping** with UPnP, NAT-PMP and PCP, on by default, with a switch in **Settings → This Mac**.
+
+**Peer relays are designed here but deferred** until the tailnet has a device that can be one.
+
+These stay as they are: the firewall on "Block all incoming connections", the Tailscale app on both Macs, no servers of our own, and
+no relays but Tailscale's DERP and devices of the tailnet.
+
+## What is wrong at home
+
+`tailscale netcheck` says `MappingVariesByDestIP: true`. We took that for a router that gives each destination a new outside port. It
+is something else. Measured on 2026-12-15 from the viewer's Mac, in the same network as the mini:
+
+| Question | Answer |
+|---|---|
+| Who is connected to the internet? | Not the inner router. Its own outside address is a private one. An outer router in front of it spreads traffic over two internet lines |
+| Does a line change the port for each destination? | No. In 24 of 24 tests with one socket and up to 27 servers, each line showed one port for all. On the first line it was the local port |
+| So why "varies"? | About half of the servers saw the first line's address and half the second's |
+| How long does an idle port stay? | 25 s in 4 of 4 tests. After 45 to 240 s, 9 of 16 had changed |
+| Do the routers answer port-mapping requests? | The inner one by UPnP only. The outer one did not answer from behind the inner one |
+| IPv6 | no global address |
+
+### Why the router's rule for Tailscale does not catch it
+
+The outer router has a rule that sends Tailscale's traffic through the first line while that works. It catches packets **to** UDP port
+41641, the official client's usual port, and nothing else that we tried:
+
+| UDP packets to port | Took the first line |
+|---|---|
+| 41641 | 24 of 24 |
+| 41642 | 12 of 24 |
+| 3478, which is STUN | 13 of 24 |
+| 50000 | 12 of 24 |
+| 12522 | 11 of 23 |
+
+A packet from the mini goes to whatever port the viewer's router or phone network has given the viewer, which is rarely 41641. STUN
+goes to 3478. Both are spread over the two lines. The port that a packet comes **from** does not help today either: the fork takes
+any free port, so there is nothing to make a rule for. The official client has the same problem here: it
+publishes addresses on both lines.
+
+TCP, which carries DERP, could not be measured this way.
+
+## What macOS's firewall allows
+
+With "Block all incoming connections", a packet gets in only from an address and port that our socket has sent to first. If the other
+side's packet comes first, macOS blocks that address and port until the socket is opened again. Both were
+[tried between the two Macs](0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks).
+
+So the viewer's outside port must be known **before** its first packet. That decides what can help:
+
+| Viewer's network | Home router | Direct path with "Block all" on |
+|---|---|---|
+| one outside port for all destinations | the same | yes, once both sides know all addresses (step 3) |
+| one outside port for all destinations | a new port for each destination | with a port mapping (step 5) |
+| a new port for each destination, as in many phone networks | any | **no, not even with a port mapping.** It brings the packet to the Mac, and macOS drops it. Only IPv6 or a peer relay avoids DERP |
+| IPv6, if the home has it too | | yes: nobody changes the ports, so both sides know them |
+
+Without "Block all", a port mapping helps in the third row too.
+
+## 1. A fixed port
+
+- **Fork,** branch `fixed-udp-port`: `Config` gets `udp_port`, 0 for any. As in Go's `bindSocket`, the node tries that port, then the
+  one it had, then any free one. It says so in the log if the port was taken. IPv4 and IPv6 use the same number.
+- **Porthole:** `udp_port: 41642` in the `tailnet` part of `daemon.yaml`. The Tailscale app on the same Mac uses 41641.
+- **What it gives us:** a rule for packets **from** UDP port 41642 is now possible. The code alone does not change which line is
+  used. The rule is the owner's to make.
+- **Its limit:** the inner router translates the port too. On the first line, the number was kept for every new socket we tried, but after a
+  pause some got a new one. We don't know from which router. The node sends at least every 26 s, which should avoid that. If the rule
+  still misses packets, only a rule for all UDP from the inner router is sure.
+- **Risk:** small. The number is easier to guess, but a stranger's packet is dropped by the routers and the firewall as before. The socket is opened
+  again on the same port, as today, not on a new one as tailscale/tailscale#23123 proposes: the other Mac's firewall would block a new one.
+
+## 2. Seeing the path
+
+- **Fork,** branch `path-changes`: one line at level INFO when the way to a peer changes between direct, peer relay and DERP, with the
+  region and the round trip, and one when the home region changes. It names the peer, not its address.
+- **Porthole:** `daemon.yaml` lets these lines into the log. The viewer asks its own Tailscale app, which it already does for the list
+  of Macs, and the title says **through Tailscale's relay** while that is so.
+- **Risk:** small. The log belongs to the service and administrators.
+
+## 3. STUN as in Go
+
+Ported from `net/netcheck` and `magicsock.determineEndpoints`, branch `netcheck-stun`:
+
+- Every 20 to 26 s, at random, the node asks its home region and the three nearest ones, and every 5 minutes all of them. Over IPv4 and
+  IPv6, from the socket that also carries the traffic.
+- It publishes the first address that it hears and each one that was seen at least twice, and keeps them for 5 minutes and 10 seconds. If the addresses
+  differ, it also publishes the outside address with its own fixed port.
+- It tells Tailscale's server whether the mapping varies and whether IPv6 works.
+- Addresses that a peer sends in a "call me maybe" are remembered and pinged again. The fork has a place for them (`endpoints_cmm`) that
+  nothing fills.
+
+At home this is likely to help most. The fork now publishes the address of one line, the one that the first server happened to see. The
+packets to the viewer may take the other. With both published, it does not matter which line they take.
+
+**Risks:** more published addresses mean more pings. Answers from servers are untrusted: the parser gets a fuzz test and no longer panics, an answer must
+belong to a request, and a bad packet is logged at level DEBUG, so that nobody can fill the log.
+
+## 4. The DERP region
+
+Ported from `addReportHistoryAndSetPreferredDERP`, branch `derp-home-region`, on top of step 3:
+
+- It uses the times that step 3 measures anyway, and the best one of the last 5 minutes for each region.
+- It keeps the region unless a new one is at least 10 ms faster **and** takes at most two thirds of the time, or the old one no longer
+  answers. A region that has sent something in the last 8 s counts as there.
+- If STUN is blocked, it measures over HTTPS as today, but in a task of its own: the fork now does it inside the message handler, which
+  can block (upstream's open pull request #512).
+- Tailscale's server hears of a new region, not of every new measurement.
+
+**Go's rule would not have moved the mini back on 2026-12-15.** From 43 ms it asks for 28.7 ms or less, and the better region had 29. We keep the
+rule: 14 ms matter little, and a looser one could flap. It does fix larger differences and a region that has failed.
+
+**Risks:** flapping. With two lines, two regions may be measured over different ones; the best of 5 minutes and the rule dampen that.
+
+## 5. Port mapping
+
+Ported from `net/portmapper`, branch `port-mapping`, as a new crate `ts_portmapper`:
+
+- It asks the default gateway by NAT-PMP and PCP, then by UPnP. Leases last 2 hours and are renewed at half time. The mapped address is
+  published with the others, and Tailscale's server hears which protocols the router speaks.
+- XML is read with `roxmltree` (MIT or Apache-2.0), with DTDs refused and limits on size and number of nodes. No other new crate.
+
+Differences from Go, each for a reason:
+
+| Go | Here | Why |
+|---|---|---|
+| maps a port even if the router's outside address is private | asks for that address first, and maps nothing if it is private or shared (100.64.0.0/10) | it can't work. The inner router at home has at least 40 such entries from the Tailscale app |
+| first asks UPnP for a random outside port | asks for the node's own port first | the same entry is used again after a restart, so they don't pile up |
+| asks for a mapping without an end if the router refuses one with an end | gives up | after a crash it would stay for good, though somebody has turned it off |
+
+**It does nothing at the owner's home,** because the inner router has no public address. It is for homes with one router.
+
+### The switch
+
+**Settings → This Mac → Access**, after **Allow Tailscale SSH**. It is there on every Mac, also one without FileVault:
+
+> **Ask the router for a direct connection**
+> Faster from some networks, if your router allows it. Opens a port on the router for Porthole's encrypted connection. Off: it may go
+> through Tailscale's relay instead.
+
+- It is stored as `port_mapping: true` in `choices.yaml`, where the user's other choices are
+  ([ADR 0011](0011-one-app-for-both-macs.md)). `daemon.yaml` is replaced by every update. A file without the line means on.
+- It behaves as the other switches: nothing happens until **Apply Settings…**, which asks for an administrator's password and cuts off whoever is
+  connected for a few seconds. It needs no warning about locking yourself out, because DERP still works.
+- Turning it off removes the mapping when the service ends. `rdd` has to learn to end in an orderly way for that. If it
+  is killed instead, the router forgets the mapping after at most 2 hours.
+
+### Security
+
+A port mapping lets packets from anybody on the internet reach the Mac. What happens to them there:
+
+| The Mac's firewall | A stranger's packet |
+|---|---|
+| "Block all incoming connections" on, as on the owner's Macs | macOS drops it. Our code never sees it |
+| otherwise | it may reach the fork, which has had no outside audit |
+
+On by default is the owner's decision (2026-12-15). So this has to hold for the second row before the switch comes:
+
+- **A stranger gets no answer.** Disco only from known peers, WireGuard handshakes only with the right keys and limited in
+  number. The fork has both already. A test sends such packets to the node, and unasked STUN answers too, and expects silence.
+- **No parser can crash or fill the log.** Fuzz tests for what reads a packet before we know who sent it: packet type, disco, STUN,
+  the WireGuard handshake.
+- **The router's answers are untrusted.** Only the gateway's address is asked, redirects are not followed, every answer has a size and a time limit,
+  and the PCP nonce has to match. All parsers are fuzzed.
+- **Only this one UDP port** is ever asked for, never another port or another device.
+- **The release notes and the user guide say so,** because an update turns it on for Macs that already have Porthole.
+
+`SECURITY.md` and the user guide promise that nobody on the internet can reach the other Mac at all. With a mapping and without "Block
+all", a packet can, though it gets no answer. The new words are in the [plan](../connectivity-plan.md#5-port-mapping), and go in together with the code.
+
+## Deferred: peer relays
+
+A device of the tailnet passes on the encrypted packets. It is the only way around DERP over IPv4 for a viewer in the third row
+[above](#what-macoss-firewall-allows), because the mini contacts the relay first.
+
+**Waits for:** a device that the viewer can reach from anywhere, with one forwarded UDP port, and a rule in the tailnet's policy. There is none
+(2026-12-15). Without it the code would do nothing.
+
+**Design,** branch `peer-relay-client`, size L, ported from `magicsock/relaymanager.go`:
+
+- The fork only answers. The viewer's Tailscale app gets the place on the relay and tells the node in `CallMeMaybeVia`, over
+  DERP. The fork never asks for a place itself, and contains no relay server.
+- It needs that message and the three of the handshake (bind, challenge, answer), the Geneve header on data packets in both directions, and an
+  address type of relay plus channel number.
+- The order is direct, then peer relay, then DERP, whatever their round trips are.
+- Porthole's title would say **through NAME**.
+
+**Risk:** a peer can make the node send packets to addresses that the peer names. Limits as in Go: only known peers, only over DERP, one
+handshake for each offer, at most 10 pings and 30 s. Messages from the relay's key are accepted only during its handshake. The relay sees only
+encrypted packets.
+
+## Not chosen
+
+- **`igd-next`** for UPnP: lacks Go's workarounds for real routers, and brings an HTTP client.
+- **An extra socket for each peer,** so that one blocked peer does not disturb the others: Go does not do it. A peer that macOS blocks while another
+  one is connected directly stays on DERP, as today.
+- **Guessing ports** for networks that change them: Go does not do it.
+- **Reading blocked packets with packet capture:** needs root, and goes around the firewall.
+
+## Not tested or not explained
+
+- The measurements at home come from the viewer's Mac, not from the mini.
+- Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
+- That a port mapping gives a direct path in the second row of the [table](#what-macoss-firewall-allows). It follows from what the firewall
+  did in our tests.
+- What the owner's phone network does with ports, and whether it has IPv6.
+- A port mapping on a real router with a public address: there is none here.
+
+## Sources
+
+Tailscale's Go client at 68e9e9d and tailscale-rs (both BSD-3-Clause), tailscale/tailscale#23123 and #23124, and our own measurements.
