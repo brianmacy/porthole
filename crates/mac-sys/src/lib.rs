@@ -5,6 +5,7 @@ pub mod app;
 pub mod capture;
 pub mod clipboard;
 pub mod cursor;
+pub mod dates;
 pub mod devices;
 pub mod display;
 pub mod drag;
