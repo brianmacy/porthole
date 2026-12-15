@@ -1,6 +1,6 @@
 # ADR 0017: Finding a direct path
 
-- **Status:** design approved by the owner (2026-12-15), with [step 2b](#2b-repairing-one-peer), which waits for a test between the two Macs.
+- **Status:** design approved by the owner (2026-12-15), and [step 2b](#2b-repairing-one-peer) after it, on the same day.
   Nothing is built yet. The steps are in the [plan](../connectivity-plan.md)
 - **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
 
@@ -75,12 +75,13 @@ answers a search sent to everybody from an address that the socket has not sent 
 
 Then with a script that plays both sides, with another connection on the first socket all the time:
 
-| | Both sides on the viewer's Mac | Between the two Macs |
-|---|---|---|
-| Packets that come first are blocked, and the socket lives | yes, over IPv4 and over IPv6 with link-local addresses | yes, at the mini, over both |
-| The second socket gets through | yes, in both directions, the first packet within 50 ms | **not shown**, see [below](#not-tested-or-not-explained) |
-| The other connection meanwhile | no packet lost | not shown |
-| The first socket opened again instead, while the other side of that connection keeps sending | that connection is blocked too | not shown |
+| Between the two Macs, each one blocked in turn, over IPv4 and over IPv6 with link-local addresses | All four cases |
+|---|---|
+| Packets that come first are blocked, and the socket lives | yes |
+| The second socket gets through while the other Mac keeps sending | yes, in both directions, the first packet within 55 ms at 20 packets per second, twice in a row |
+| The other connection on the first socket meanwhile | no packet lost |
+| After the second socket is closed, the same repair again | works |
+| The first socket opened again instead, while the other connection keeps sending | **that connection is blocked too** |
 
 Tailscale describes the same in tailscale/tailscale#23124: macOS marks one connection, and the socket stays healthy for all other peers. That
 all peers fail at once comes from the official client. It opens its one socket again and forgets the paths of all peers. Whoever keeps
@@ -286,10 +287,10 @@ encrypted packets.
 
 - The measurements at home come from the viewer's Mac, not from the mini.
 - Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
-- **The second socket on the same port, between the two Macs.** Tried on 2026-12-15 without a result: the script on the mini, started over SSH, could not
-  send to the viewer's Mac at all ("No route to host"), only to the router and the internet. The likely cause is macOS's permission for the
-  local network. Apple exempts programs started over SSH, root and services, but our SSH connections are started by `rd-ssh` and
-  not by macOS. `rdd` is a service, so this should not concern it. Not proven. The second socket has not been tried in the fork either.
+- The second socket on the same port, in the fork, and over IPv6 with public addresses, which the home does not have.
+- **A test over SSH through Porthole can't reach other devices in the mini's network.** The script got "No route to host" when started over SSH, and worked
+  when started in Terminal on the mini. This is most likely macOS's permission for the local network. Apple exempts Terminal, SSH, root and services, but
+  our SSH connections are started by `rd-ssh` and not by macOS. `rdd` is a service, so this does not concern it.
 - **What the official client does after #23124.** It would no longer repair a block on the viewer's side, only wait. The fork pings every address of
   a peer every 5 s, which would keep that block alive. If that release comes, test going from the hotspot back home, and if necessary
   let the fork pause for more than 30 s with an address that does not answer.

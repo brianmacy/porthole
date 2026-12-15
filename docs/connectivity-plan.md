@@ -1,6 +1,6 @@
 # Connectivity plan: more direct paths from away
 
-**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Step 2b waits for a test between the two Macs. Nothing is built yet. This file goes away when the plan is
+**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Nothing is built yet. This file goes away when the plan is
 done, as the earlier ones did.
 
 Today almost every connection from away goes through Tailscale's relay (DERP), with a round trip of 90 to 100 ms instead of 8 to 9.
@@ -68,12 +68,8 @@ Going from home to the hotspot and back while connected has to work as well as i
 
 ## 2b. Repair one peer
 
-- **First, between the two Macs,** before any code: the script of 2026-12-15 with the mini as the other side. It needs no new build and changes no setting.
-  The mini sends 20 packets per second to a socket that has not sent yet. Then a second socket on the same port, connected to the mini, sends. Both
-  directions have to work within a second, while a third device keeps its connection over the first socket. The same the other way round, and
-  over IPv6 with link-local addresses. If it fails, the repair stays as it is, and step 5 has to be decided again.
-  Tried on 2026-12-15 without a result, see [ADR 0017](adr/0017-finding-a-direct-path.md#not-tested-or-not-explained): on the mini the script has to be
-  started in Terminal, or by root, not over SSH.
+- **Tried first, between the two Macs,** on 2026-12-15 with a script: it works in both directions, over IPv4 and link-local IPv6, see
+  [ADR 0017](adr/0017-finding-a-direct-path.md#what-macoss-firewall-allows).
 - **Fork:** `Socket::bind` in `ts_runtime/src/direct.rs` sets `SO_REUSEPORT`. `send` looks for a socket of that address first. `should_rebind` asks whether
   the socket is dead and no longer looks at `has_direct_path`. The limits are in [ADR 0017](adr/0017-finding-a-direct-path.md#2b-repairing-one-peer).
 - **Tests:** a connected socket gets the packets of its address and the shared one all others; the limits on number, time and repeats; a change of network closes them; a
@@ -145,7 +141,6 @@ destination and has no IPv6, nothing else gives a direct path there.
 
 ## Open for the owner
 
-- Start the script of step 2b in Terminal on the mini.
 - The router's rule after step 1.
 - `tailscale netcheck` on the hotspot: the lines `MappingVariesByDestIP` and `IPv6`.
 - Who can try step 5 in a home with one router.
