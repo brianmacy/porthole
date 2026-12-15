@@ -158,6 +158,11 @@ On a Mac that others connect to, the new app brings a new version of the service
 This Mac** when it suits you. It never happens by itself, because it cuts off whoever is connected for a few seconds. On a Mac
 without a screen, click it while you are connected: the window connects again by itself.
 
+To check yourself, choose **Check for Updates…** in the Porthole menu, or click **Check Now** under **Settings → Updates**. When
+nothing is new, the page says **Porthole is up to date** with a green check and the time of the check, such as *Last checked today
+at 3:12 PM*, in your Mac's language and time zone. It still says so after Porthole opens again, until a new version of Porthole
+checks for the first time. When automatic checking is off, the page says that too.
+
 **Settings → Updates** has two switches:
 
 | Switch | At first | What it does |

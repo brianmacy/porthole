@@ -6,7 +6,7 @@ exclude = ["forks", "fuzz", "spikes"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.1"
+version = "0.1.2"
 publish = false
 license = "Apache-2.0"
 
@@ -19,13 +19,13 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
-clipboard = { version = "0.1.1", path = "crates/clipboard" }
-engine = { version = "0.1.1", path = "crates/engine" }
-host = { version = "0.1.1", path = "crates/host" }
-mac-sys = { version = "0.1.1", path = "crates/mac-sys" }
-mux = { version = "0.1.1", path = "crates/mux" }
-proto = { version = "0.1.1", path = "crates/proto" }
-tailnet = { version = "0.1.1", path = "crates/tailnet" }
+clipboard = { version = "0.1.2", path = "crates/clipboard" }
+engine = { version = "0.1.2", path = "crates/engine" }
+host = { version = "0.1.2", path = "crates/host" }
+mac-sys = { version = "0.1.2", path = "crates/mac-sys" }
+mux = { version = "0.1.2", path = "crates/mux" }
+proto = { version = "0.1.2", path = "crates/proto" }
+tailnet = { version = "0.1.2", path = "crates/tailnet" }
 
 anyhow = "1.0.100"
 aws-lc-rs = { version = "1.17", default-features = false, features = ["aws-lc-sys"] }

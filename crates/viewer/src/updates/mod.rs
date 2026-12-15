@@ -11,11 +11,14 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 pub use install::{Way, relaunch, root_command, swap, way};
-use mac_sys::settings::{Button, Control, Group, Id, Mark, Row};
+use mac_sys::{
+    dates,
+    settings::{Button, Control, Group, Id, Mark, Row},
+};
 pub use release::{Version, running};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 pub use trust::Trust;
 
 pub const CHECK_NOW: Id = 30;
@@ -74,9 +77,10 @@ pub enum State {
     /// Has not looked yet.
     Idle,
     Checking,
-    UpToDate,
-    /// GitHub shows no release, which it also says of a private repository.
-    NoReleases,
+    /// Nothing newer at the time of the check.
+    UpToDate(SystemTime),
+    /// GitHub shows no release, which it also says of a private repository. At the time of the check.
+    NoReleases(SystemTime),
     Downloading(Version),
     /// Downloaded and checked.
     Ready(Version),
@@ -155,11 +159,54 @@ fn clean(folder: &Path, keep: Option<Version>) -> Result<()> {
     Ok(())
 }
 
-/// When the last check began. `None` if there was none.
-fn checked(folder: &Path) -> Option<SystemTime> {
+/// When the last check began or found nothing new. `None` if there was none.
+pub fn checked(folder: &Path) -> Option<SystemTime> {
     fs::metadata(folder.join("checked"))
         .and_then(|it| it.modified())
         .ok()
+}
+
+/// What a check found when it found nothing to download. Kept in `checked`, which is empty while a check runs, and after one
+/// that failed or found a newer version.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Found {
+    /// The version that checked.
+    running: String,
+    newest: Newest,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Newest {
+    /// The one that checked.
+    Running,
+    /// No release at all.
+    None,
+}
+
+/// Keeps what the check found, at the time it ends. Returns that.
+fn remember(folder: &Path, running: Version, newest: Newest) -> Result<State> {
+    let found = Found {
+        running: running.to_string(),
+        newest,
+    };
+    mux::save(&folder.join("checked"), &found)?;
+    last(folder, running).context("the result of the check is lost")
+}
+
+/// What the last check found, if it found nothing new and `running` made it.
+pub fn last(folder: &Path, running: Version) -> Option<State> {
+    let path = folder.join("checked");
+    let found = mux::load::<Found>(&path).ok()?;
+    if found.running != running.to_string() {
+        return None;
+    }
+    let at = checked(folder)?;
+    Some(match found.newest {
+        Newest::Running => State::UpToDate(at),
+        Newest::None => State::NoReleases(at),
+    })
 }
 
 /// Whether it is time to check again.
@@ -219,12 +266,12 @@ async fn look_or_fail(
     fs::write(folder.join("checked"), "")?;
     let Some(release) = release::latest(config).await? else {
         clean(folder, None)?;
-        return Ok(State::NoReleases);
+        return remember(folder, running, Newest::None);
     };
     let version = release.version;
     if version <= running {
         clean(folder, None)?;
-        return Ok(State::UpToDate);
+        return remember(folder, running, Newest::Running);
     }
     let app = staged(config, folder, version);
     if trust.check_app(&app, version).await.is_ok() {
@@ -241,8 +288,8 @@ async fn look_or_fail(
     Ok(State::Ready(version))
 }
 
-/// Where the app stands when it starts: whether it can update itself, and whether a checked download is waiting. Checks only
-/// if `check` and it is time.
+/// Where the app stands when it starts: whether it can update itself, whether a checked download is waiting, and what the
+/// last check found. Checks only if `check` and it is time.
 pub async fn start(
     config: &Config,
     trust: &Trust,
@@ -267,7 +314,7 @@ pub async fn start(
         progress(State::Checking);
         return look(config, trust, folder, running, progress).await;
     }
-    State::Idle
+    last(folder, running).unwrap_or(State::Idle)
 }
 
 /// What Settings → Updates shows.
@@ -288,19 +335,28 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
     };
     let check_now = button(CHECK_NOW, "Check Now", !state.is_busy());
     let yours = format!("You have Porthole {running}.");
+    let off = if check.on {
+        ""
+    } else {
+        " Automatic checking is off."
+    };
+    let at = |time| format!("Last checked {}.", dates::date_and_time(time));
     let status = match state {
-        State::Idle => row(None, "Updates", &yours, check_now),
+        State::Idle => row(None, "Updates", &format!("{yours}{off}"), check_now),
         State::Checking => row(None, "Checking for updates…", &yours, check_now),
-        State::UpToDate => row(
+        State::UpToDate(time) => row(
             Some(Mark::Good),
             "Porthole is up to date",
-            &yours,
+            &format!("{yours} {}{off}", at(*time)),
             check_now,
         ),
-        State::NoReleases => row(
+        State::NoReleases(time) => row(
             None,
             "No published releases yet",
-            &format!("{yours} GitHub shows no release of Porthole yet."),
+            &format!(
+                "{yours} GitHub shows no release of Porthole yet. {}{off}",
+                at(*time)
+            ),
             check_now,
         ),
         State::Downloading(version) => row(
@@ -433,7 +489,7 @@ pub(crate) mod tests {
             on: false,
             forced: true,
         };
-        let rows = rows(&State::UpToDate, forced, forced);
+        let rows = rows(&State::UpToDate(SystemTime::now()), forced, forced);
         let switches = rows.iter().filter(|row| {
             matches!(
                 row.control,
@@ -486,7 +542,111 @@ pub(crate) mod tests {
             State::Ready("0.1.2".parse().unwrap()).menu_item(),
             "Update to 0.1.2…"
         );
-        assert_eq!(State::UpToDate.menu_item(), "Check for Updates…");
+        assert_eq!(
+            State::UpToDate(SystemTime::now()).menu_item(),
+            "Check for Updates…"
+        );
+    }
+
+    #[test]
+    fn the_page_says_when_it_last_checked() {
+        let on = Switch {
+            on: true,
+            forced: false,
+        };
+        let off = Switch { on: false, ..on };
+        let then = SystemTime::now() - Duration::from_secs(3600);
+        let when = format!("Last checked {}.", dates::date_and_time(then));
+        let up_to_date = rows(&State::UpToDate(then), on, on);
+        assert_eq!(up_to_date[0].title, "Porthole is up to date");
+        assert_eq!(up_to_date[0].mark, Some(Mark::Good));
+        assert_eq!(
+            up_to_date[0].note,
+            format!("You have Porthole 0.1.1. {when}")
+        );
+        let none = rows(&State::NoReleases(then), on, on);
+        assert!(none[0].note.ends_with(&when), "{}", none[0].note);
+        // Without automatic checks, the page says so, whether it has checked or not.
+        let up_to_date = rows(&State::UpToDate(then), off, on);
+        assert_eq!(
+            up_to_date[0].note,
+            format!("You have Porthole 0.1.1. {when} Automatic checking is off.")
+        );
+        let idle = rows(&State::Idle, off, on);
+        assert_eq!(
+            idle[0].note,
+            "You have Porthole 0.1.1. Automatic checking is off."
+        );
+        assert_eq!(
+            rows(&State::Idle, on, on)[0].note,
+            "You have Porthole 0.1.1."
+        );
+    }
+
+    /// A configuration whose latest release, read from a file, is `release`. With `None` the file stays as it is.
+    fn feed(folder: &Path, release: Option<&str>) -> Config {
+        let feed = folder.join("latest.json");
+        if let Some(release) = release {
+            let json = include_str!("testdata.json").replace("0.1.1", release);
+            fs::write(&feed, json).unwrap();
+        }
+        Config {
+            latest: format!("file://{}", feed.display()),
+            ..config()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_result_outlasts_the_app() {
+        let folder = trust::tests::folder("updates-last");
+        let downloads = folder.join("downloads");
+        let trust = trust::tests::test_trust();
+        let running: Version = "0.1.1".parse().unwrap();
+        assert_eq!(last(&downloads, running), None);
+
+        let config = feed(&folder, Some("0.1.1"));
+        let state = look(&config, &trust, &downloads, running, |_| {}).await;
+        let State::UpToDate(at) = state else {
+            panic!("{state:?}");
+        };
+        assert_eq!(Some(at), checked(&downloads));
+        assert!(SystemTime::now().duration_since(at).unwrap() < Duration::from_secs(60));
+        // As if the app opened again.
+        assert_eq!(last(&downloads, running), Some(State::UpToDate(at)));
+        assert!(!is_due(&config, &downloads, SystemTime::now()));
+        // Another version has not checked yet.
+        assert_eq!(last(&downloads, "0.1.2".parse().unwrap()), None);
+        assert_eq!(last(&downloads, "0.1.0".parse().unwrap()), None);
+
+        // An older release than the one running is nothing new either.
+        let config = feed(&folder, Some("0.1.0"));
+        let state = look(&config, &trust, &downloads, running, |_| {}).await;
+        assert!(matches!(state, State::UpToDate(_)), "{state:?}");
+        assert_eq!(last(&downloads, running), Some(state));
+
+        // A check that fails confirms nothing, though it counts as one.
+        fs::remove_file(folder.join("latest.json")).unwrap();
+        let state = look(&config, &trust, &downloads, running, |_| {}).await;
+        assert!(matches!(state, State::Failed(_)), "{state:?}");
+        assert_eq!(last(&downloads, running), None);
+        assert!(checked(&downloads).is_some());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn no_releases_is_kept_too() {
+        let folder = trust::tests::folder("updates-none");
+        let running: Version = "0.1.2".parse().unwrap();
+        let State::NoReleases(at) = remember(&folder, running, Newest::None).unwrap() else {
+            panic!();
+        };
+        assert_eq!(last(&folder, running), Some(State::NoReleases(at)));
+        let text = fs::read_to_string(folder.join("checked")).unwrap();
+        assert_eq!(text, "running: \"0.1.2\"\nnewest: none\n");
+        // A file that the app does not understand is as if there were none.
+        fs::write(folder.join("checked"), "running: [").unwrap();
+        assert_eq!(last(&folder, running), None);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -569,7 +729,7 @@ pub(crate) mod tests {
         trust.check_app(&old, version).await.unwrap();
         // Nothing newer than itself.
         let state = look(&config, &trust, &downloads, version, |_| {}).await;
-        assert_eq!(state, State::UpToDate);
+        assert!(matches!(state, State::UpToDate(_)), "{state:?}");
         fs::remove_dir_all(folder).unwrap();
     }
 

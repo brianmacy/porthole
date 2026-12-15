@@ -39,14 +39,22 @@ updates itself, and Settings says why.
 
 ### Showing it
 
-An update that is ready shows in three places, all from one state in the app (nothing, checking, downloading, ready with its
-version, failed with why), so that the menu bar icon of [ADR 0014](0014-menu-bar-icon.md) can show it as well:
+An update that is ready shows in three places, all from one state in the app (nothing, checking, up to date or no
+releases with the time of the check, downloading, ready with its version, failed with why), so that the menu bar icon of [ADR 0014](0014-menu-bar-icon.md) can show it as well:
 
 - a badge on the Porthole icon in the Dock,
 - **Update to VERSION…** in the Porthole menu, in place of *Check for Updates…*,
 - a row at the top of Settings → Updates, with **Update and Relaunch…**.
 
 The Dock badge also shows while the service needs *Update Service…* (below).
+
+When a check finds nothing new, the row says *Porthole is up to date* (or *No published releases yet*) with the time of the check,
+*Last checked today at 3:12 PM*, formatted by `NSDateFormatter` in the user's locale and time zone, so that people can see that
+checks happen. It adds *Automatic checking is off* when that switch is off. The result outlasts the app: the file `checked` in the
+downloads folder, whose time says when the last check ended or began, holds what that check found as YAML (`running`, the version
+that checked, and `newest`: `running` or `none`). It is emptied when a check begins, so a check that fails, is cut short or finds a
+newer version leaves nothing to show. At start the app shows the kept result only if `running` is the version that runs now: an
+updated app has not checked yet. A ready download still comes first.
 
 ### Installing
 
@@ -116,6 +124,9 @@ from YAML, because management software can only send macOS preferences.
 - The swap of two folders, and the command that runs as root, run as the user in a temporary folder, the way the test of
   *Update Service…* does.
 - The settings and what Settings shows for each state, with and without a forced MDM value.
+- The time of the last check on the page, and the kept result: a check against a release in a `file://` answer is up to date, the
+  same result is read back as after a relaunch, another version does not reuse it, and a failed check leaves none. The format of
+  the time with fixed locales and time zones.
 - **With a real release, while the repository is private:** `package/test-update-feed.sh` copies a published disk image into a folder
   and writes what GitHub would answer, and a `viewer.yaml` whose two addresses are `file://` paths to it. The app reads them with
   `curl` as it reads GitHub, and checks everything as for a real update. Nothing listens anywhere, and no check is relaxed.

@@ -914,7 +914,7 @@ impl Desk {
     fn check_for_updates(&mut self, now: bool) {
         let can = matches!(
             self.update,
-            State::Idle | State::UpToDate | State::NoReleases | State::Failed(_)
+            State::Idle | State::UpToDate(_) | State::NoReleases(_) | State::Failed(_)
         );
         let due = updates::is_due(&self.config.updates, &self.downloads, SystemTime::now());
         if !can || !(now || self.update_switches().0.on && due) {
@@ -1032,7 +1032,9 @@ impl Desk {
                     return false;
                 }
                 Err(e) => {
-                    self.updated(State::UpToDate);
+                    // The check that found it was the last.
+                    let checked = updates::checked(&self.downloads).unwrap_or_else(SystemTime::now);
+                    self.updated(State::UpToDate(checked));
                     self.tell_in_settings("Porthole is updated. Quit it and open it again", &e);
                 }
             },
