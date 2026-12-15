@@ -24,6 +24,9 @@ objc2-screen-capture-kit.workspace = true
 tracing.workspace = true
 rustix.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 # As for the whole workspace, except that unsafe code is allowed here.
 [lints.rust]
 missing_docs = "warn"

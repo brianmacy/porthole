@@ -1,0 +1,17 @@
+{
+  "title": "Porthole",
+  "heading": "Drag Porthole to Applications",
+  "icon": "Porthole.app/Contents/Resources/Porthole.icns",
+  "background": "background.png",
+  "icon-size": 128,
+  "text-size": 14,
+  "format": "UDZO",
+  "window": {
+    "position": { "x": 200, "y": 200 },
+    "size": { "width": 640, "height": 400 }
+  },
+  "contents": [
+    { "x": 170, "y": 220, "type": "file", "path": "Porthole.app", "hide_extension": true },
+    { "x": 470, "y": 220, "type": "link", "path": "/Applications" }
+  ]
+}
