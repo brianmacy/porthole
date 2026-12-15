@@ -58,6 +58,17 @@ jobs:
       - name: Build
         run: cargo build --release --workspace --locked
 
+      # Also before the certificate: only these exact files, and nothing that is built here.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: dmgbuild
+        run: |
+          python -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --require-hashes --only-binary :all: -r package/dmgbuild-requirements.txt
+          echo "DMGBUILD=$RUNNER_TEMP/dmgbuild/bin/dmgbuild" >> "$GITHUB_ENV"
+
       - name: Certificate
         env:
           CERTIFICATE: ${{ secrets.DEVELOPER_ID_APPLICATION_P12 }}
@@ -110,11 +121,15 @@ jobs:
       - name: Disk image
         env:
           SECURE_TIMESTAMP: "1"
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: |
           mkdir target/release-files
           package/make-dmg.sh target/package/Porthole.app "target/release-files/$DMG" "$IDENTITY"
+
+      - name: Notarize the disk image
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
           package/notarize.sh "target/release-files/$DMG"
           package/verify.sh notarized "target/release-files/$DMG"
           cd target/release-files

@@ -140,6 +140,32 @@ If a run fails, fix the cause and run it again for the same tag. A draft is repl
 
 Why a disk image and not a package: [ADR 0012](adr/0012-dmg-release.md).
 
+### The disk image's window
+
+When the image opens, Finder shows one fixed window: the app on the left, an arrow, and a link to Applications on the right, on a
+picture with *Drag Porthole to Applications* across the top. There is no toolbar and no sidebar.
+
+- [package/disk-image.json](../package/disk-image.json) lays it out: the size of the picture and of the window (32 points taller,
+  for its title bar), where the icons are, how big, and the heading. It does not hide the app's `.app`: that would set a Finder
+  flag on the app, and `codesign --verify --strict` refuses an app with one. Finder hides it anyway.
+- `cargo run -p mac-sys --example disk-image-background -- package/disk-image.json FOLDER` draws the picture from that, once for
+  ordinary screens and once, as `background@2x.png`, for Retina ones. The drawing is in `crates/mac-sys/src/porthole.rs`, next to
+  the icon's. The picture is the same in light and dark mode. Finder on macOS 26 writes the icons' names on it in black in both,
+  and the colour behind them could be read with white names too.
+- [dmgbuild](https://github.com/dmgbuild/dmgbuild) (MIT) makes the image. It writes Finder's settings for the window itself, so it
+  needs no Finder and works on a build server. [package/dmgbuild-requirements.txt](../package/dmgbuild-requirements.txt) pins it
+  and its two helpers by version and hash. The release workflow installs them before the certificate is there.
+
+`package/make-dmg.sh` does all of this. To make an image on your Mac, give it dmgbuild in a throwaway environment:
+
+```bash
+python3 -m venv /tmp/dmgbuild
+/tmp/dmgbuild/bin/pip install --require-hashes --only-binary :all: -r package/dmgbuild-requirements.txt
+DMGBUILD=/tmp/dmgbuild/bin/dmgbuild package/make-dmg.sh target/package/Porthole.app target/Porthole.dmg -
+```
+
+The `-` signs it ad hoc. Open the image to see the window.
+
 ### Secrets to make once
 
 The workflow reads five secrets, from an **environment** called `release`. Nothing else may have them, and the check workflow gets none.

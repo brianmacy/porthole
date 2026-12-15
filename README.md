@@ -28,7 +28,7 @@ want to reach.
 1. On **your Mac**, install the [Tailscale app](https://tailscale.com/download), version 1.106 or newer, and sign in. The other Mac
    does not need it.
 2. Download `Porthole-VERSION.dmg` from [Releases](../../releases).
-3. On **both Macs**, open it and drag **Porthole** onto **Applications**. It is the same app.
+3. On **both Macs**, open it and drag **Porthole** onto **Applications**, as its window shows. It is the same app.
 
 ## Set up
 
