@@ -60,7 +60,7 @@ goes on working. You can take the monitor away, and leave FileVault and automati
   <img src="docs/images/macs-light.png" width="520" alt="Porthole's window with three Macs: Basement mini is Ready, office-studio is New, and garage-mini is Offline and has a closed porthole.">
 </picture>
 
-1. Open Porthole. It finds the other Mac by itself.
+1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Click it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
 3. Log in with your password for that Mac.
 
@@ -77,6 +77,8 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 | open a terminal | `ssh YOU@HOST`, with the name that Tailscale shows |
 | restart it | Right-click it in Porthole's list and choose **Restart…** |
 | leave | Close the window. That locks the other Mac at once. |
+| connect without the window | Click the ring with a wave in the menu bar, and choose a Mac. |
+| see who is connected to a Mac | Look at its menu bar: the glass of the ring fills while somebody is. Its menu says who. |
 
 **If FileVault is on, restart it only that way.** After an ordinary restart, the Mac waits for its disk password at its own keyboard,
 and nobody can reach it. **Restart…** skips that once. [More about restarts](docs/user-guide.md#restarting).

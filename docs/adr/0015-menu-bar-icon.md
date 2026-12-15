@@ -1,8 +1,8 @@
 # ADR 0015: The menu bar icon
 
-- **Status:** design approved by the owner (2026-12-15), not built yet
-- **Code:** `mac-sys::status_item`, `mac-sys::login_item`, `crates/viewer/src/menu_bar.rs`, `crates/agent`, and the `Start` message of
-  `crates/proto`
+- **Status:** design approved by the owner (2026-12-15), built the same day. Not yet tried on the owner's Macs, see [Tests](#tests)
+- **Code:** `mac-sys::status_item`, `mac-sys::login_item`, `mac-sys::app`, `crates/viewer/src/menu_bar.rs`, `crates/agent/src/menu.rs`,
+  `Visits` in `crates/daemon/src/viewer.rs`, and the `Start` message of `crates/proto`
 
 ## Decision
 
@@ -26,7 +26,7 @@ A thick ring with a wave in it, drawn in code as a template image, so macOS make
   click connects; **Open Porthole**; **Settings…**; **Quit Porthole**.
 - **The Dock icon is there only while a window is open.** With all windows closed, Porthole stays in the menu bar only.
 - **Open at login** is a setting, turned on once at the first start. If you turn it off, Porthole leaves it off. Started at login,
-  Porthole opens without a window.
+  Porthole opens without a window. The setting is on the page **General**, which was called **Keyboard & Clipboard** before.
 
 ### On the host: the agent
 
@@ -52,7 +52,11 @@ connected. That part needs an administrator's account, because only administrato
 - **The update slot:** the app's menu model has a field for an available update. Whatever checks for updates fills it; this ADR does
   not decide how. Until then the field stays empty and the menu and icon look as without it.
 - **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
-  crates. macOS marks an app that it opened at login, so Porthole knows to show no window then.
+  crates (Zlib, Apache 2.0 or MIT). macOS marks an app that it opened at login, so Porthole knows to show no window then.
+- **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. Any program or
+  web page could open it, but it only opens the settings on that page, and the app ignores every other `porthole://` link.
+- **An agent and a service of different versions:** an older service sends no visitor, and the agent says "somebody". An older agent
+  refuses the new `Start`, but `install.sh` replaces both together, and the agent starts again when its program has changed.
 
 ## Not chosen
 
@@ -64,8 +68,12 @@ connected. That part needs an administrator's account, because only administrato
 
 ## Tests
 
-- The menu that the app and the agent build from given Macs and states: which lines, in which order, and which icon.
-- The `Start` message with the new field, through the wire format, and an older agent's or service's message still understood.
-- The service passes who connects to a real agent socket, and writes it into its status file, and removes it at the end.
-- The icon drawn into a picture: the ring is there, the glass is filled only when somebody is connected, the dot only with an update.
-- By hand: the icon, the menu, the Dock icon coming and going, and Open at login, on the owner's Mac.
+| What | Result |
+|---|---|
+| The menus that the app and the agent build from given Macs and states: lines, order, what each does, the icon | pass |
+| `Start` with a visitor, an empty one, and one of 600 `é` that arrives cut between characters | pass |
+| `status.yaml` with and without a visitor, and one from before visitors | pass |
+| The service tells a real agent socket who connects, says so for the status file, and that nobody is any more at the end | pass |
+| The icon drawn into a picture: the ring, the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
+| By hand on the owner's Mac: the icon, the menu, the Dock icon coming and going, Open at login, the link from the host's menu | not yet |
+| On the mini: the host's icon and who is connected | not yet |
