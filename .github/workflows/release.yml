@@ -42,8 +42,8 @@ jobs:
           [[ $GITHUB_REF_TYPE == tag ]] || { echo "Choose a version tag, not $GITHUB_REF_NAME" >&2; exit 1; }
           VERSION=$(package/version.sh)
           [[ $GITHUB_REF_NAME == "v$VERSION" ]] || { echo "The tag is $GITHUB_REF_NAME, but Cargo.toml has version $VERSION" >&2; exit 1; }
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
+          # The checkout has fetched all branches. It leaves no login behind, so a private repository could not be asked again.
+          git merge-base --is-ancestor HEAD origin/main || { echo "$GITHUB_REF_NAME is not on main" >&2; exit 1; }
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "DMG=Porthole-$VERSION.dmg" >> "$GITHUB_ENV"
 
