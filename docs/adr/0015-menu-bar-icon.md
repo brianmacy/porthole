@@ -23,7 +23,7 @@ A thick ring with a wave in it, drawn in code as a template image, so macOS make
 
 - The icon is there whenever the app runs.
 - Its menu has, from the top: **Update to VERSION…**, only when there is one; your Macs with **Ready**, **New** or **Offline**, and a
-  click connects; **Open Porthole**; **Settings…**; **Quit Porthole**.
+  click connects; **Open Porthole**; **Settings…**; **Check for Updates…**; **Quit Porthole**.
 - **The Dock icon is there only while a window is open.** With all windows closed, Porthole stays in the menu bar only.
 - **Open at login** is a setting, turned on once at the first start that macOS accepts: it refuses an app that runs from the disk
   image or Downloads. If you turn it off, Porthole leaves it off. Started at login,
@@ -56,7 +56,9 @@ everyone else keeps it.
   because a Mac went offline, cannot make the click do something else.
 - **An update:** when the app has one ready ([ADR 0016](0016-app-updates.md)), the icon has a dot and the menu starts with
   **Update to VERSION…**, which does the same as that line in the Porthole menu. Only the app's own update shows there, because the
-  Dock badge may be hidden with the Dock icon. An update of the service still waits under **Settings → This Mac**.
+  Dock badge may be hidden with the Dock icon. Without one, **Check for Updates…** stands below **Settings…** and does the same as in
+  the Porthole menu: it opens Settings → Updates and checks, and that page says what was found. An update of the service still waits
+  under **Settings → This Mac**.
 - **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
   crates (Zlib, Apache 2.0 or MIT). macOS marks an app that it opened at login, so Porthole knows to show no window then.
 - **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. See

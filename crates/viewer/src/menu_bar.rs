@@ -131,6 +131,10 @@ pub fn build(state: &State) -> Menu {
     lines.push(Line::Separator);
     lines.push(item("Open Porthole", None, Some(Pick::Open)));
     lines.push(item("Settings…", None, Some(Pick::Settings)));
+    // A ready update is at the top. Otherwise people can still look for one, and Settings → Updates says what was found.
+    if state.update.is_none() {
+        lines.push(item("Check for Updates…", None, Some(Pick::Update)));
+    }
     lines.push(Line::Separator);
     lines.push(item("Quit Porthole", None, Some(Pick::Quit)));
     Menu { look, lines }
@@ -206,12 +210,14 @@ mod tests {
                 "—",
                 "Open Porthole",
                 "Settings…",
+                "Check for Updates…",
                 "—",
                 "Quit Porthole"
             ]
         );
         assert_eq!(picks(&menu)[1], Some(Pick::Host("b".into())));
-        assert_eq!(picks(&menu)[6], Some(Pick::Quit));
+        assert_eq!(picks(&menu)[5], Some(Pick::Update));
+        assert_eq!(picks(&menu)[7], Some(Pick::Quit));
         assert!(!menu.look.badge);
         state.update = Some("1.2.0".into());
         let menu = build(&state);
@@ -220,6 +226,8 @@ mod tests {
             ["Update to 1.2.0…", "—", "a-mini (Ready)"]
         );
         assert_eq!(picks(&menu)[0], Some(Pick::Update));
+        // Only one line about updates.
+        assert!(!titles(&menu).contains(&"Check for Updates…".to_owned()));
         assert!(menu.look.badge);
     }
 
@@ -281,6 +289,7 @@ mod tests {
                 "—",
                 "Open Porthole",
                 "Settings…",
+                "Check for Updates…",
                 "—",
                 "Quit Porthole"
             ]

@@ -32,7 +32,7 @@ the screen when another user logs in.
 Porthole has an icon in the menu bar, a ring with a wave, on both Macs.
 
 **On your Mac,** its menu lists your Macs with **Ready**, **New** or **Offline**. Click one to connect. Below are **Open Porthole**,
-**Settings…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
+**Settings…**, **Check for Updates…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
 menu bar. It opens at login, without a window, unless you turn off **Open at login** in **Porthole → Settings… → General** or in
 macOS's **General → Login Items**.
 
@@ -47,7 +47,9 @@ macOS's **General → Login Items**.
 **Porthole Settings…** in its menu opens the page **This Mac**. While the Porthole app runs on that Mac, its own icon shows the same
 under **This Mac**, if you are an administrator, and the other icon goes away.
 
-A dot on the icon means that an update of Porthole is ready. Its menu then starts with **Update to VERSION…**. See [Updates](#updates).
+**Check for Updates…** opens **Settings → Updates** and asks GitHub at once; the page then says what it found. A dot on the icon
+means that an update of Porthole is ready. Its menu then starts with **Update to VERSION…** in place of **Check for Updates…**. See
+[Updates](#updates).
 
 ## Keys and shortcuts
 
@@ -160,7 +162,7 @@ without a screen, click it while you are connected: the window connects again by
 
 | Switch | At first | What it does |
 |---|---|---|
-| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu. |
+| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
 | **Install updates automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
 
 GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
