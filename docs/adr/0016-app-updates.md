@@ -116,7 +116,12 @@ from YAML, because management software can only send macOS preferences.
 - The swap of two folders, and the command that runs as root, run as the user in a temporary folder, the way the test of
   *Update Service…* does.
 - The settings and what Settings shows for each state, with and without a forced MDM value.
-- **By hand:** the real disk image of 0.1.1 passes every check (a test that is left out of the usual run because it needs that
-  file). Only the release workflow can sign with the Developer ID, so the whole way, finding, downloading and replacing, can first
-  be tried with the first release that has this code installed, when the release after it comes out: once as an administrator and
-  once as a standard user.
+- **With a real release, while the repository is private:** `package/test-update-feed.sh` copies a published disk image into a folder
+  and writes what GitHub would answer, and a `viewer.yaml` whose two addresses are `file://` paths to it. The app reads them with
+  `curl` as it reads GitHub, and checks everything as for a real update. Nothing listens anywhere, and no check is relaxed.
+  - The ignored test `a_real_release_is_found_checked_and_installed` does that with the disk image of 0.1.1: it finds it, downloads
+    it, checks it as a release and installs it in a temporary folder.
+  - The whole way needs two releases with this code, since only the release workflow can sign with the Developer ID: install the
+    first (0.1.2) in Applications, make a copy of the second (0.1.3) with the script, start 0.1.2 with that `viewer.yaml`, and see it
+    update itself and start again as 0.1.3. The owner makes the repository public only after that has worked.
+  - Once it is public, the next release shows the part that differs: GitHub serving the same files.
