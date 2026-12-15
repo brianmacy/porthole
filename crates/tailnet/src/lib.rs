@@ -7,7 +7,7 @@ mod socket;
 use std::{
     fs,
     io::ErrorKind,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
 };
@@ -121,5 +121,45 @@ impl Tailnet {
 
     fn gate(&self) -> Gate {
         Gate::new(self.device.clone(), self.allowed_users.clone())
+    }
+
+    /// Who is at `ip`, for people: their login and the name of their machine, as far as Tailscale knows them.
+    pub async fn visitor(&self, ip: IpAddr) -> String {
+        let user = self.device.user_by_tailnet_ip(ip).await;
+        let node = self.device.peer_by_tailnet_ip(ip).await;
+        let login = user.ok().flatten().map(|user| user.login_name);
+        let machine = node.ok().flatten().map(|node| node.hostname);
+        describe(login.as_deref(), machine.as_deref())
+    }
+}
+
+/// Such as "alice@example.com on alices-macbook".
+fn describe(login: Option<&str>, machine: Option<&str>) -> String {
+    fn known(name: Option<&str>) -> Option<&str> {
+        name.map(str::trim).filter(|name| !name.is_empty())
+    }
+    match (known(login), known(machine)) {
+        (Some(login), Some(machine)) => format!("{login} on {machine}"),
+        (Some(name), None) | (None, Some(name)) => name.to_owned(),
+        (None, None) => "somebody".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_visitor_is_described_with_what_is_known() {
+        let login = Some("alice@example.com");
+        let machine = Some("alices-macbook");
+        assert_eq!(
+            describe(login, machine),
+            "alice@example.com on alices-macbook"
+        );
+        assert_eq!(describe(login, None), "alice@example.com");
+        assert_eq!(describe(None, machine), "alices-macbook");
+        assert_eq!(describe(Some(" "), Some("")), "somebody");
+        assert_eq!(describe(None, None), "somebody");
     }
 }

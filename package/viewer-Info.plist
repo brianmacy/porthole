@@ -8,5 +8,13 @@
     <key>CFBundleName</key><string>Porthole</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <!-- Only porthole://settings/this-mac does anything, from the host's menu bar icon. See ADR 0015. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>io.github.brianmacy.porthole</string>
+            <key>CFBundleURLSchemes</key><array><string>porthole</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>

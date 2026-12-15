@@ -4,6 +4,7 @@
 mod admin;
 mod desk;
 mod known;
+mod menu_bar;
 mod restart;
 mod session;
 mod settings;

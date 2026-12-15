@@ -3,6 +3,8 @@
 use std::{
     convert::Infallible,
     mem,
+    net::IpAddr,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -23,10 +25,24 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// An agent needs a moment to connect again after a session, and to create the screen.
 const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
+/// Tailscale knows who is at an address at once, so a lookup that takes longer is not waited for.
+const NAME_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+
 /// Pieces that wait for the viewer's network. More than it may ask for at a time.
 const BULK: usize = 256;
 /// Messages that wait for the agent.
 const WAITING: usize = 64;
+
+/// Who is at an address, for people.
+pub type Name = Box<dyn Fn(IpAddr) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
+/// Who is connected now, or that nobody is any more.
+pub type Seen = Box<dyn Fn(Option<&str>) + Send + Sync>;
+
+/// Who connects, for the menu bar on the host. See ADR 0015.
+pub struct Visits {
+    pub name: Name,
+    pub seen: Seen,
+}
 
 /// Serves viewers until the endpoint closes. A new viewer replaces the one before. The screen locks `lock_after` seconds
 /// after a viewer is lost.
@@ -35,11 +51,14 @@ pub async fn serve(
     agents: Arc<Agents>,
     devices: Devices,
     lock_after: u16,
+    visits: Visits,
 ) -> Result<Infallible> {
     let host = Arc::new(Host {
         agents,
         devices,
         lock_after,
+        visits,
+        shown: Mutex::default(),
         current: Mutex::default(),
         guest: Mutex::new(Guest::new(Duration::from_secs(lock_after.into()))),
     });
@@ -69,9 +88,23 @@ struct Host {
     current: Mutex<Option<Connection>>,
     lock_after: u16,
     guest: Mutex<Guest>,
+    visits: Visits,
+    /// The number of the session that is shown, as [`Guest::arrive`] gives it.
+    shown: Mutex<Option<u64>>,
 }
 
 impl Host {
+    /// Says who is connected in session `number`, or that it has ended. A session that was replaced says nothing any more.
+    fn visited(&self, number: u64, visitor: Option<&str>) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        match visitor {
+            Some(_) => *shown = Some(number),
+            None if *shown == Some(number) => *shown = None,
+            None => return,
+        }
+        (self.visits.seen)(visitor);
+    }
+
     fn guest(&self) -> MutexGuard<'_, Guest> {
         // Every change is complete before anything can panic.
         self.guest.lock().unwrap_or_else(PoisonError::into_inner)
@@ -103,6 +136,7 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
             let number = host.guest().arrive(device);
             let streams = (&mut to_viewer, &mut from_viewer);
             let result = pictures(connection, host, (device, number), hello, streams).await;
+            host.visited(number, None);
             host.guest().leave(number, has_left(connection));
             result
         }
@@ -175,6 +209,12 @@ async fn pictures(
     (version, size): (u16, Size),
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
+    // Before the agent is taken, which then waits for nothing.
+    let lookup = (host.visits.name)(connection.remote_address().ip());
+    let visitor = timeout(NAME_PATIENCE, lookup).await.unwrap_or_else(|_| {
+        warn!("Tailscale did not say in time who connects");
+        "somebody".to_owned()
+    });
     let Ok(agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
@@ -184,6 +224,7 @@ async fn pictures(
         size,
         guarded: host.guest().is_guarded(),
         lock_after: host.lock_after,
+        visitor: visitor.clone(),
     };
     mux::write(&mut to_agent, &start).await?;
     let size = match timeout(AGENT_PATIENCE, mux::read(&mut from_agent)).await?? {
@@ -192,6 +233,7 @@ async fn pictures(
         _ => bail!("the agent sent something else before it started"),
     };
     info!(width = size.width(), height = size.height(), "showing");
+    host.visited(number, Some(&visitor));
     mux::write(to_viewer, &ToViewer::Welcome { size }).await?;
 
     let (send_bulk, bulk) = channel(BULK);
@@ -302,11 +344,15 @@ mod tests {
     use super::*;
     use crate::{agent, devices};
 
+    const VISITOR: &str = "alice@example.com on alices-macbook";
+
     /// A daemon on this Mac's own network, with keys for both sides.
     struct Daemon {
         folder: PathBuf,
         address: SocketAddr,
         transport: Transport,
+        /// What it said about who is connected, in order.
+        seen: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl Daemon {
@@ -316,6 +362,11 @@ mod tests {
         }
 
         fn with_devices(test: &str, console: Option<&str>, allow_new: bool) -> Self {
+            let name: Name = Box::new(|_| Box::pin(async { VISITOR.to_owned() }));
+            Self::with_name(test, console, allow_new, name)
+        }
+
+        fn with_name(test: &str, console: Option<&str>, allow_new: bool, name: Name) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
             let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
             let transport = mux::load::<crate::Config>(example.as_ref())
@@ -330,12 +381,25 @@ mod tests {
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
             let address = endpoint.local_addr().unwrap();
-            tokio::spawn(serve(endpoint, agents, devices, 30));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let visits = Visits {
+                name,
+                seen: Box::new({
+                    let seen = seen.clone();
+                    move |visitor| seen.lock().unwrap().push(visitor.map(str::to_owned))
+                }),
+            };
+            tokio::spawn(serve(endpoint, agents, devices, 30, visits));
             Self {
                 folder,
                 address,
                 transport,
+                seen,
             }
+        }
+
+        fn seen(&self) -> Vec<Option<String>> {
+            self.seen.lock().unwrap().clone()
         }
 
         async fn agent(&self) -> UnixStream {
@@ -433,6 +497,45 @@ mod tests {
         assert_eq!(goodbye, ToViewer::Goodbye { reason });
         let confirmed = agent.await.unwrap().unwrap();
         assert_eq!(confirmed, (0..20).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn the_agent_and_the_status_learn_who_connects() {
+        let daemon = Daemon::start("visitor", None);
+        let mut agent = daemon.agent().await;
+        let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        let ToAgent::Start { size, visitor, .. } = mux::read(&mut agent).await.unwrap() else {
+            panic!("no start");
+        };
+        assert_eq!(visitor, VISITOR);
+        mux::write(&mut agent, &FromAgent::Started { size })
+            .await
+            .unwrap();
+        let welcome = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(welcome, ToViewer::Welcome { size });
+        assert_eq!(daemon.seen(), [Some(VISITOR.to_owned())]);
+        connection.close(mux::LEFT.into(), b"left");
+        assert!(matches!(mux::read(&mut agent).await, Ok(ToAgent::Lock)));
+        let gone = async {
+            while daemon.seen().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(PATIENCE, gone).await.unwrap();
+        assert_eq!(daemon.seen(), [Some(VISITOR.to_owned()), None]);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_hangs_names_somebody() {
+        let name: Name = Box::new(|_| Box::pin(std::future::pending()));
+        let daemon = Daemon::with_name("hangs", None, true, name);
+        let mut agent = daemon.agent().await;
+        let _viewer = daemon.viewer(VERSION).await;
+        let start = timeout(PATIENCE, mux::read(&mut agent)).await.unwrap();
+        let Ok(ToAgent::Start { visitor, .. }) = start else {
+            panic!("no start");
+        };
+        assert_eq!(visitor, "somebody");
     }
 
     #[tokio::test]

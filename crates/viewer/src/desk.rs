@@ -12,10 +12,11 @@ use anyhow::{Context, Error, Result};
 use mac_sys::{
     app,
     devices::{Choice, Contents, Devices, Item},
-    input, keyboard, preferences,
+    input, keyboard, login_item, preferences,
     settings::{
         self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
     },
+    status_item::{self, StatusItem},
     window::Answers,
 };
 use mux::{Identity, Keys, Side};
@@ -32,6 +33,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Config,
     known::Known,
+    menu_bar::{self, Mac, Pick},
     restart,
     session::{self, Name, Session, Target},
     settings::Settings,
@@ -57,6 +59,7 @@ const KEYBOARD: Id = 3;
 const THIS_MAC: Id = 4;
 const SHARE_CLIPBOARD: Id = 5;
 const UPDATES: Id = 6;
+const OPEN_AT_LOGIN: Id = 7;
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
@@ -65,6 +68,8 @@ const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
 pub enum Event {
     App(app::Event),
     Choice(Choice),
+    /// In the menu bar.
+    Menu(status_item::Choice),
     Setting(settings::Choice),
     /// Whether macOS's own shortcuts shall go to the hosts. The user wants to connect to the one with this id.
     Shortcuts(String, bool),
@@ -117,6 +122,11 @@ struct Desk {
     this_mac: Option<ThisMac>,
     /// What the settings window shows.
     pane: Id,
+    menu_bar: StatusItem,
+    /// Whether the app is in the Dock, `None` at first.
+    in_dock: Option<bool>,
+    /// Why macOS refused Open at login, until it works.
+    login_refused: Option<String>,
     /// Whether this Mac was looked at once. Until then the settings window has no panes, which never change afterwards.
     looked: bool,
     update: State,
@@ -138,6 +148,11 @@ pub async fn run(
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Choice(choice)))
     })?;
+    let menu_bar = StatusItem::new({
+        let send = send.clone();
+        // Nobody listens only while the program ends.
+        move |choice| drop(send.send(Event::Menu(choice)))
+    });
     let settings_window = SettingsWindow::new({
         let send = send.clone();
         // Nobody listens only while the program ends.
@@ -168,14 +183,20 @@ pub async fn run(
         data,
         keys,
         window,
-        window_open: true,
+        window_open: false,
         send,
         found: None,
         searching: false,
         meeting: Vec::new(),
         sessions: HashMap::new(),
         running: JoinSet::new(),
+        menu_bar,
+        in_dock: None,
+        login_refused: None,
     };
+    desk.offer_login();
+    // For the menu bar, also while no window is open.
+    desk.search();
     desk.show();
     desk.set_up_shortcuts();
     // The main window helps with setting it up.
@@ -185,7 +206,13 @@ pub async fn run(
         tokio::select! {
             _ = ticks.tick() => desk.look_around(),
             _ = update_ticks.tick() => desk.check_for_updates(false),
-            _ = refresh.tick(), if desk.settings_open => desk.show_settings(),
+            _ = refresh.tick() => {
+                if desk.settings_open {
+                    desk.show_settings();
+                }
+                // Who is connected to this Mac.
+                desk.show_menu_bar();
+            }
             Some(ended) = desk.running.join_next() => desk.ended(ended?),
             Some(event) = events.recv() => {
                 if !desk.handle(event) {
@@ -193,9 +220,11 @@ pub async fn run(
                 }
             }
         }
-        let is_installing = matches!(desk.update, State::Installing(_));
-        if !desk.window_open && !desk.settings_open && desk.sessions.is_empty() && !is_installing {
-            break;
+        // With no window, Porthole stays in the menu bar only.
+        let in_dock = desk.window_open || desk.settings_open || !desk.sessions.is_empty();
+        if desk.in_dock != Some(in_dock) {
+            desk.in_dock = Some(in_dock);
+            app::set_in_dock(in_dock);
         }
     }
     for session in desk.sessions.values() {
@@ -213,22 +242,39 @@ impl Desk {
     fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::App(app::Event::Quit) => return false,
-            Event::App(app::Event::Reopened) => {
-                self.window_open = true;
-                self.window.bring_back();
-                self.look_around();
+            Event::App(app::Event::Reopened) => self.bring_back(),
+            // Opened at login, it waits in the menu bar.
+            Event::App(app::Event::Launched { at_login }) => {
+                if !at_login {
+                    self.bring_back();
+                }
             }
+            Event::App(app::Event::Opened(link)) => {
+                if menu_bar::opens_this_mac(&link) {
+                    self.pane = THIS_MAC;
+                    self.open_settings();
+                } else {
+                    // Whoever made it is not to be trusted, so not even its text goes into the log.
+                    warn!("ignored a link that Porthole does not know");
+                }
+            }
+            Event::Menu(status_item::Choice::Opening) => self.search(),
+            Event::Menu(status_item::Choice::Picked(key)) => match Pick::from_key(&key) {
+                Some(Pick::Update) => self.choose_update(),
+                None => {}
+                Some(Pick::Host(id)) => self.connect(&id),
+                Some(Pick::ThisMac) => {
+                    self.pane = THIS_MAC;
+                    self.open_settings();
+                }
+                Some(Pick::Open) => self.bring_back(),
+                Some(Pick::Settings) => self.open_settings(),
+                Some(Pick::Quit) => return false,
+            },
             // They may have been in System Settings.
             Event::App(app::Event::Returned) => self.show_settings(),
             Event::App(app::Event::Settings) => self.open_settings(),
-            Event::App(app::Event::Updates) => {
-                self.pane = UPDATES;
-                self.open_settings();
-                match self.update.ready() {
-                    Some(version) => self.ask_to_install(version),
-                    None => self.check_for_updates(true),
-                }
-            }
+            Event::App(app::Event::Updates) => self.choose_update(),
             Event::Updated(state) => self.updated(state),
             Event::Install(version) => self.install(version),
             Event::Installed(version, result) => {
@@ -266,6 +312,8 @@ impl Desk {
             Event::Confirmed(change) => self.make(change),
             Event::Changed(result) => self.changed(result),
             Event::Choice(Choice::Closed) => self.window_open = false,
+            // Also for an alert about a Mac chosen in the menu bar.
+            Event::Choice(Choice::Shown) => self.window_open = true,
             Event::Choice(Choice::Connect(id)) => self.connect(&id),
             Event::Choice(Choice::Forget(id)) => {
                 if let Err(e) = self.known.forget(&id) {
@@ -359,6 +407,7 @@ impl Desk {
             (Opened(pane), _) => self.pane = pane,
             (Switched(SEND_SHORTCUTS, on), _) => return self.use_shortcuts(on),
             (Switched(SHARE_CLIPBOARD, on), _) => return self.share_clipboard(on),
+            (Switched(OPEN_AT_LOGIN, on), _) => self.open_at_login(on),
             (Pressed(ASK_MACOS), _) => return self.ask_macos(),
             (Switched(updates::AUTO_CHECK, on), _) => {
                 if let Err(e) = self.settings.set_check_updates(on) {
@@ -579,12 +628,26 @@ impl Desk {
                 enabled: true,
             },
         };
+        let login = Row {
+            mark: self.login_refused.as_ref().map(|_| Mark::Attention),
+            title: "Open at login".to_owned(),
+            note: match &self.login_refused {
+                Some(why) => format!("macOS refused: {why}"),
+                None => "Porthole waits in the menu bar, ready to connect.".to_owned(),
+            },
+            is_wrong: false,
+            control: Control::Switch {
+                id: OPEN_AT_LOGIN,
+                on: login_item::is_on(),
+                enabled: true,
+            },
+        };
         let group = |rows| Group {
             title: String::new(),
             rows,
         };
         let mut page = Page {
-            groups: vec![group(rows), group(vec![clipboard])],
+            groups: vec![group(vec![login]), group(rows), group(vec![clipboard])],
             ..Page::default()
         };
         if self.looked {
@@ -593,7 +656,7 @@ impl Desk {
                 title: title.to_owned(),
                 symbol: symbol.to_owned(),
             };
-            page.panes = vec![pane(KEYBOARD, "Keyboard & Clipboard", "keyboard")];
+            page.panes = vec![pane(KEYBOARD, "General", "gearshape")];
             // Only an app that can let others connect has something to choose from.
             if self.this_mac.is_some() {
                 page.panes
@@ -621,9 +684,13 @@ impl Desk {
     }
 
     fn look_around(&mut self) {
-        if !self.window_open {
-            return;
+        if self.window_open {
+            self.search();
         }
+    }
+
+    /// Asks Tailscale which Macs there are, unless that is under way.
+    fn search(&mut self) {
         if !self.searching {
             self.searching = true;
             let (programs, send) = (self.config.tailscale.clone(), self.send.clone());
@@ -902,6 +969,16 @@ impl Desk {
         }
     }
 
+    /// From the app's menu or the menu bar: install a ready update, or look for one.
+    fn choose_update(&mut self) {
+        self.pane = UPDATES;
+        self.open_settings();
+        match self.update.ready() {
+            Some(version) => self.ask_to_install(version),
+            None => self.check_for_updates(true),
+        }
+    }
+
     fn ask_to_install(&self, version: Version) {
         if self.sessions.is_empty() {
             // Nobody listens only while the program ends.
@@ -971,8 +1048,65 @@ impl Desk {
         true
     }
 
-    fn show(&self) {
+    fn show(&mut self) {
         self.window.show(self.contents());
+        self.show_menu_bar();
+    }
+
+    fn bring_back(&mut self) {
+        self.window_open = true;
+        self.window.bring_back();
+        self.look_around();
+    }
+
+    fn show_menu_bar(&mut self) {
+        let macs = match self.contents() {
+            Contents::Items(items) => Ok(items
+                .into_iter()
+                .map(|item| Mac {
+                    id: item.id,
+                    name: item.name,
+                    detail: item.detail,
+                })
+                .collect()),
+            Contents::Message { title, .. } => Err(title),
+        };
+        let this_mac = self
+            .config
+            .this_mac
+            .status()
+            .map(|status| (status.phase, status.visitor));
+        let state = menu_bar::State {
+            update: self.update.ready().map(|version| version.to_string()),
+            macs,
+            this_mac,
+        };
+        let menu = menu_bar::build(&state);
+        self.menu_bar.show(menu.look, menu.lines);
+    }
+
+    /// Turns on Open at login at the first start that macOS accepts, which may be the first from Applications. After that only
+    /// the user changes it.
+    fn offer_login(&mut self) {
+        if self.settings.login_offered() {
+            return;
+        }
+        self.open_at_login(true);
+        if self.login_refused.is_none()
+            && let Err(e) = self.settings.set_login_offered()
+        {
+            warn!("{e:#}");
+        }
+    }
+
+    fn open_at_login(&mut self, on: bool) {
+        self.login_refused = match login_item::set(on) {
+            Ok(()) => None,
+            Err(e) => {
+                warn!("Open at login: {e:#}");
+                Some(format!("{e:#}"))
+            }
+        };
     }
 
     fn contents(&self) -> Contents {

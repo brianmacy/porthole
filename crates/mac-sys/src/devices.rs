@@ -83,6 +83,8 @@ pub enum Choice {
     Act(isize),
     /// The window was closed.
     Closed,
+    /// The window came to the front, also for an alert.
+    Shown,
 }
 
 struct State {
@@ -106,6 +108,11 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn closing(&self, _: &NSNotification) {
             (self.ivars().handler)(Choice::Closed);
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn shown(&self, _: &NSNotification) {
+            (self.ivars().handler)(Choice::Shown);
         }
     }
 
@@ -197,7 +204,7 @@ struct Parts {
 }
 
 impl Devices {
-    /// Opens the window with `size` in points. `handler` runs on the main thread.
+    /// Makes the window with `size` in points, hidden until [`Self::bring_back`]. `handler` runs on the main thread.
     pub fn open(
         title: &str,
         size: (f64, f64),
@@ -206,8 +213,6 @@ impl Devices {
         run_on_main(|main| {
             let parts = Parts::new(main, title, size, Box::new(handler))?;
             parts.window.center();
-            parts.window.makeKeyAndOrderFront(None);
-            NSApplication::sharedApplication(main).activate();
             Ok(Self(MainThreadBound::new(parts, main)))
         })
     }
