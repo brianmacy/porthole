@@ -3,7 +3,7 @@ auth_key_file: /path/to/auth-key      # only needed until the first successful j
 state_file: /path/to/state/node.json  # this node's keys; keep it private
 allowed_users:                        # Tailscale login names; everyone else is refused
   - you@example.com
-hostname: remote-desktop-s1
+hostname: porthole-test               # this node's name in the tailnet
 tags: ["tag:remote-desktop"]
 port: 4500                            # UDP and TCP, inside the tailnet only
 forward: { port: 22, to: "127.0.0.1:22" } # optional; SSH through the tailnet, with its normal login
