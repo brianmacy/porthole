@@ -29,7 +29,7 @@ the screen when another user logs in.
 
 ## The menu bar icon
 
-Porthole has an icon in the menu bar, a ring with a wave, on both Macs.
+Porthole has an icon in the menu bar, a porthole with rivets around its rim and a wave inside, on both Macs.
 
 **On your Mac,** its menu lists your Macs with **Ready**, **New** or **Offline**. Click one to connect. Below are **Open Porthole**,
 **Settings…**, **Check for Updates…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
@@ -40,7 +40,7 @@ macOS's **General → Login Items**.
 
 | The icon | Means |
 |---|---|
-| a ring with a wave | the service runs, and nobody is connected |
+| the porthole with a wave | the service runs, and nobody is connected |
 | the glass filled | somebody is connected. The menu says who, and from which Mac |
 | a closed cover, faint | the service does not answer |
 

@@ -1,4 +1,4 @@
-//! Writes what the device window and the icon look like into a folder, for reviewing the design:
+//! Writes what the device window, the icon and the menu bar icon look like into a folder, for reviewing the design:
 //! `cargo run -p mac-sys --example looks -- FOLDER`. Add `-NSRequiresAquaSystemAppearance YES` for light mode.
 
 use std::{env, fs, path::PathBuf, process, thread, time::Duration};
@@ -9,12 +9,26 @@ use mac_sys::{
     devices::{Contents, Devices, Item},
     porthole,
     settings::{Button, Control, Group, Mark, Page, Pane, Row, Settings},
+    status_item::{self, Glyph, Look},
     window::Window,
 };
 
 fn main() -> Result<()> {
     let folder = PathBuf::from(env::args().nth(1).context("which folder?")?);
     fs::write(folder.join("icon.png"), porthole::icon(1024)?)?;
+    for (name, glyph) in [
+        ("ring", Glyph::Ring),
+        ("connected", Glyph::Connected),
+        ("closed", Glyph::Closed),
+    ] {
+        for badge in [false, true] {
+            let file = format!("menu-bar-{name}{}.png", if badge { "-update" } else { "" });
+            fs::write(
+                folder.join(file),
+                status_item::glyph_png(Look { glyph, badge }, 72)?,
+            )?;
+        }
+    }
     app::run(
         |_| {},
         move || {

@@ -22,14 +22,19 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
 /// Width and height of the icon in points, as macOS's own.
 const SIDE: f64 = 18.0;
 const CENTER: f64 = SIDE / 2.0;
-const RING: f64 = 7.0;
-const RING_WIDTH: f64 = 2.2;
-const WAVE_WIDTH: f64 = 1.4;
-const GLASS: f64 = 4.4;
-const BADGE: (f64, f64) = (14.6, 3.4);
-const BADGE_RADIUS: f64 = 2.3;
-/// Around the badge, so that it stands apart from the ring.
-const BADGE_GAP: f64 = 3.6;
+/// The middle of the porthole's rim, which is thick and solid, unlike Spotlight's thin glass with a handle.
+const RING: f64 = 6.6;
+const RING_WIDTH: f64 = 3.6;
+/// Cut out of the rim, evenly around it, none straight up, down or sideways.
+const RIVETS: usize = 8;
+const RIVET_RADIUS: f64 = 0.8;
+const WAVE_WIDTH: f64 = 1.3;
+/// Slightly more than the rim leaves inside, so that no gap shows.
+const GLASS: f64 = 4.9;
+const BADGE: (f64, f64) = (15.0, 3.0);
+const BADGE_RADIUS: f64 = 2.2;
+/// Around the badge, so that it stands apart from the rim.
+const BADGE_GAP: f64 = 3.5;
 /// How much of the icon shows while the service cannot be reached.
 const FAINT: f64 = 0.45;
 
@@ -104,6 +109,24 @@ fn stroke(path: &NSBezierPath, width: f64) {
     path.stroke();
 }
 
+/// Draws `paths` as holes in what is drawn already.
+fn cut(paths: impl FnOnce()) {
+    if let Some(context) = NSGraphicsContext::currentContext() {
+        let before = context.compositingOperation();
+        context.setCompositingOperation(NSCompositingOperation::Clear);
+        paths();
+        context.setCompositingOperation(before);
+    }
+}
+
+/// Where the rivets are: between the straight directions, so the rim stays whole at the top, bottom and sides.
+fn rivets() -> impl Iterator<Item = (f64, f64)> {
+    (0..RIVETS).map(|i| {
+        let angle = std::f64::consts::TAU * (i as f64 + 0.5) / RIVETS as f64;
+        (CENTER + RING * angle.cos(), CENTER + RING * angle.sin())
+    })
+}
+
 /// Draws into the current graphics context, in units of [`SIDE`] with y going down.
 fn draw(look: Look) {
     let alpha = if look.glyph == Glyph::Closed {
@@ -113,20 +136,25 @@ fn draw(look: Look) {
     };
     NSColor::colorWithWhite_alpha(0.0, alpha).set();
     stroke(&circle(CENTER, CENTER, RING), RING_WIDTH);
+    cut(|| {
+        for (x, y) in rivets() {
+            circle(x, y, RIVET_RADIUS).fill();
+        }
+    });
     match look.glyph {
         Glyph::Ring => {
             let wave = NSBezierPath::bezierPath();
-            let (left, middle, right) = (4.4, 9.0, 13.6);
-            let level = 10.0;
+            let (left, middle, right) = (5.6, 9.0, 12.4);
+            let level = 9.5;
             wave.moveToPoint(CGPoint::new(left, level));
-            let up = CGPoint::new((left + middle) / 2.0, level - 1.7);
+            let up = CGPoint::new((left + middle) / 2.0, level - 2.0);
             quadratic(
                 &wave,
                 CGPoint::new(left, level),
                 up,
                 CGPoint::new(middle, level),
             );
-            let down = CGPoint::new((middle + right) / 2.0, level + 1.7);
+            let down = CGPoint::new((middle + right) / 2.0, level + 2.0);
             quadratic(
                 &wave,
                 CGPoint::new(middle, level),
@@ -137,7 +165,7 @@ fn draw(look: Look) {
         }
         Glyph::Connected => circle(CENTER, CENTER, GLASS).fill(),
         Glyph::Closed => {
-            for (y, inset) in [(7.0, 5.6), (9.2, 5.0), (11.4, 5.6)] {
+            for (y, inset) in [(8.0, 6.0), (10.2, 6.0)] {
                 let bar = NSBezierPath::bezierPath();
                 bar.moveToPoint(CGPoint::new(inset, y));
                 bar.lineToPoint(CGPoint::new(SIDE - inset, y));
@@ -146,12 +174,7 @@ fn draw(look: Look) {
         }
     }
     if look.badge {
-        if let Some(context) = NSGraphicsContext::currentContext() {
-            let before = context.compositingOperation();
-            context.setCompositingOperation(NSCompositingOperation::Clear);
-            circle(BADGE.0, BADGE.1, BADGE_GAP).fill();
-            context.setCompositingOperation(before);
-        }
+        cut(|| circle(BADGE.0, BADGE.1, BADGE_GAP).fill());
         NSColor::blackColor().set();
         circle(BADGE.0, BADGE.1, BADGE_RADIUS).fill();
     }
@@ -372,19 +395,22 @@ mod tests {
         let connected = look(Glyph::Connected, false);
         let closed = look(Glyph::Closed, false);
         let badged = look(Glyph::Ring, true);
-        // The ring at the bottom, which the badge does not touch.
+        // The rim at the bottom, which the badge does not touch, and a rivet cut out of it at the bottom left.
+        let rivet = rivets().nth(2).unwrap();
+        assert!(rivet.0 < CENTER && rivet.1 > CENTER);
         for pixels in [&ring, &connected, &badged] {
             assert!(at(pixels, CENTER, CENTER + RING) > 200);
+            assert!(at(pixels, rivet.0, rivet.1) < 50);
         }
         // The glass is filled only while somebody is connected.
         assert!(at(&connected, CENTER, CENTER - 2.0) > 200);
         assert!(at(&ring, CENTER, CENTER - 2.0) < 50);
         // The dot only with an update, with a gap around it.
-        // Inside the dot, but outside the ring.
+        // Inside the dot, but outside the rim.
         let (x, y) = (BADGE.0 + 1.0, BADGE.1 - 1.0);
         assert!(at(&badged, x, y) > 200 && at(&ring, x, y) < 50);
-        // On the ring, in the middle of the gap.
-        let (x, y) = (12.0, 2.7);
+        // On the rim, in the middle of the gap, and not on a rivet.
+        let (x, y) = (12.9, 5.1);
         assert!(at(&ring, x, y) > 200 && at(&badged, x, y) < 50);
         // Closed is faint everywhere.
         let most = closed.iter().flatten().max().unwrap();
