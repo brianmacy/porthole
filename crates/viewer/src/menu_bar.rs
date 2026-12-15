@@ -45,6 +45,14 @@ pub struct Menu {
     pub picks: Vec<Option<Pick>>,
 }
 
+/// The host's menu bar icon opens it. Any program or web page can open a link, so only exactly this one does anything.
+const THIS_MAC_LINK: &str = "porthole://settings/this-mac";
+
+/// Whether `link` asks for the settings page This Mac. Nothing else of it is used.
+pub fn opens_this_mac(link: &str) -> bool {
+    link == THIS_MAC_LINK
+}
+
 /// Such as "Ready".
 pub fn phase(phase: &Phase) -> &'static str {
     match phase {
@@ -190,6 +198,25 @@ mod tests {
         let menu = build(&state);
         assert_eq!(menu.look.glyph, Glyph::Connected);
         assert!(titles(&menu).contains(&format!("Connected: {visitor}")));
+    }
+
+    #[test]
+    fn only_the_one_link_is_heard() {
+        assert!(opens_this_mac("porthole://settings/this-mac"));
+        for other in [
+            "porthole://settings/this-mac/",
+            "porthole://settings/this-mac?apply=1",
+            "porthole://settings/this-mac#apply",
+            "porthole://settings/this-mac/../general",
+            "porthole://settings/",
+            "porthole://connect/basement-mini",
+            "PORTHOLE://settings/this-mac",
+            " porthole://settings/this-mac",
+            "https://settings/this-mac",
+            "",
+        ] {
+            assert!(!opens_this_mac(other), "{other}");
+        }
     }
 
     #[test]

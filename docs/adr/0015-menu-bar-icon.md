@@ -53,10 +53,19 @@ connected. That part needs an administrator's account, because only administrato
   not decide how. Until then the field stays empty and the menu and icon look as without it.
 - **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
   crates (Zlib, Apache 2.0 or MIT). macOS marks an app that it opened at login, so Porthole knows to show no window then.
-- **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. Any program or
-  web page could open it, but it only opens the settings on that page, and the app ignores every other `porthole://` link.
+- **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. See
+  [Security](#security).
 - **An agent and a service of different versions:** an older service sends no visitor, and the agent says "somebody". An older agent
   refuses the new `Start`, but `install.sh` replaces both together, and the agent starts again when its program has changed.
+
+## Security
+
+- **The link `porthole://`** can be opened by any program and any web page. So the app does something only for exactly
+  `porthole://settings/this-mac`: it opens the settings on the page This Mac, which still asks for an administrator's password before
+  any change. Other paths, a query, a fragment, another spelling: all ignored, and not even written to the log. A test checks these.
+- **Who is connected** goes only to the agent of whoever is on the screen, through the socket that already exists, and into
+  `status.yaml`, which only the service and administrators can read. Nothing new listens anywhere.
+- **The visitor's name** comes from Tailscale and is shown as text. In the message it is cut at 512 bytes.
 
 ## Not chosen
 

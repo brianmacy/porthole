@@ -52,8 +52,6 @@ const KEYBOARD: Id = 3;
 const THIS_MAC: Id = 4;
 const SHARE_CLIPBOARD: Id = 5;
 const OPEN_AT_LOGIN: Id = 6;
-/// The host's menu bar icon opens it. See ADR 0015.
-const THIS_MAC_LINK: &str = "porthole://settings/this-mac";
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
@@ -225,11 +223,12 @@ impl Desk {
                 }
             }
             Event::App(app::Event::Opened(link)) => {
-                if link == THIS_MAC_LINK {
+                if menu_bar::opens_this_mac(&link) {
                     self.pane = THIS_MAC;
                     self.open_settings();
                 } else {
-                    warn!(link, "a link that Porthole does not know");
+                    // Whoever made it is not to be trusted, so not even its text goes into the log.
+                    warn!("ignored a link that Porthole does not know");
                 }
             }
             Event::Menu(status_item::Choice::Opening) => self.search(),
