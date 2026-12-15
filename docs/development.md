@@ -62,7 +62,7 @@ root at the login page, so whoever can write files as you can then also run prog
 |---|---|
 | Which apps' pictures are not sent, such as the wallpaper, which costs more than everything else together | `hidden_apps` in [config/agent.yaml](../config/agent.yaml) |
 | How long a lost connection waits before the Mac locks (30 s) | `lock_after_seconds` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0002](adr/0002-lock-on-connect.md) |
-| Windows opening without animations while somebody is connected. It is the user's account setting `NSAutomaticWindowAnimationsEnabled` there, and goes back when the session ends. A value that the user has set is left alone | `mac-sys/src/animations.rs` |
+| Windows opening without animations while somebody is connected. These are the user's account settings `NSAutomaticWindowAnimationsEnabled` for all apps, and `DisableAllAnimations` for the Finder, which zooms windows out of icons on its own. They go back when the session ends. A value that the user has set is left alone | `mac-sys/src/animations.rs` |
 | Whether a new device of an allowed user may see the login page (`true`), or only remembered devices (`false`) | `devices.allow_new` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0007](adr/0007-finding-and-pairing.md) |
 | A Tailscale auth key instead of signing in, and the port | `tailnet` in [config/daemon.yaml](../config/daemon.yaml) |
 
