@@ -188,6 +188,7 @@ before our socket has sent one there, macOS blocks that address for this socket 
 
 So the fork opens the socket again on the same port, at most every 5 s, as the official client does. Unlike that, it only does so
 while no peer is reached directly, because the new socket would be blocked for the others.
+[ADR 0017](0017-finding-a-direct-path.md#2b-repairing-one-peer) proposes a repair for one peer alone, and has more measurements of the block.
 
 ## Against the pass criteria
 

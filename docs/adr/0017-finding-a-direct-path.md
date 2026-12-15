@@ -1,6 +1,7 @@
 # ADR 0017: Finding a direct path
 
-- **Status:** design approved by the owner (2026-12-15). Nothing is built yet. The steps are in the [plan](../connectivity-plan.md)
+- **Status:** design approved by the owner (2026-12-15), except [step 2b](#2b-repairing-one-peer), which was added later that day and waits for
+  approval. Nothing is built yet. The steps are in the [plan](../connectivity-plan.md)
 - **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
 
 ## Decision
@@ -9,6 +10,8 @@ Port from Tailscale's Go client what our fork lacks, in this order:
 
 1. **A fixed UDP port** for the node, so that a router can have a rule for it.
 2. **A log line for every change of path,** and a note in the viewer's title while the connection goes through a relay.
+
+   **2b. Repair only the peer that macOS's firewall blocks,** not the socket that all peers share. Steps 3 and 5 need this.
 3. **STUN as in Go:** ask several servers, over IPv4 and IPv6, and publish all outside addresses.
 4. **The DERP region measured again and again,** with Go's rule against flapping.
 5. **Port mapping** with UPnP, NAT-PMP and PCP, on by default, with a switch in **Settings → This Mac**.
@@ -55,8 +58,24 @@ TCP, which carries DERP, could not be measured this way.
 ## What macOS's firewall allows
 
 With "Block all incoming connections", a packet gets in only from an address and port that our socket has sent to first. If the other
-side's packet comes first, macOS blocks that address and port until the socket is opened again. Both were
+side's packet comes first, macOS blocks that address and port until the socket is opened again or both sides
+have been silent for a while. Both were
 [tried between the two Macs](0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks).
+
+More about the block, measured on 2026-12-15 on the viewer's Mac (macOS 27.2.1) with a small script. The router was the other side: it
+answers a search sent to everybody from an address that the socket has not sent to.
+
+| Question | Answer |
+|---|---|
+| What is blocked? | one address and port. A DNS query from the same socket was answered meanwhile |
+| Is the socket dead? | no. macOS says so if asked (`SO_ISDEFUNCT` is 0), and needs no administrator for it |
+| How long? | until nobody has sent for about 10 s: still blocked after 8 s of silence, free after 12 s. With a packet every 3 s still blocked after 45 s |
+| How long does a permission last? | at least 120 s of silence |
+| What about a second socket on the same port, connected to the blocked address, that sends first? | it works in both directions, while the first socket stays open and serves the others |
+
+Tailscale describes the same in tailscale/tailscale#23124: macOS marks one connection, and the socket stays healthy for all other peers. That
+all peers fail at once comes from the official client. It opens its one socket again and forgets the paths of all peers. Whoever keeps
+sending then reaches the new socket first and is blocked too, see tailscale/tailscale#23123.
 
 So the viewer's outside port must be known **before** its first packet. That decides what can help:
 
@@ -90,6 +109,49 @@ Without "Block all", a port mapping helps in the third row too.
   of Macs, and the title says **through Tailscale's relay** while that is so.
 - **Risk:** small. The log belongs to the service and administrators.
 
+## 2b. Repairing one peer
+
+Being blocked is not an exception. Between two Macs that block everything, one always sends first, and the other blocks it unless a router in
+between drops that packet. So the repair is part of finding a path.
+
+Today the fork opens its socket again on the same port, at most every 5 s, and only while no peer is reached directly. If
+another device is connected directly, a blocked viewer stays on DERP.
+
+**Fork,** a change to the branch `rebind-blocked-socket`:
+
+- If sending fails with "Broken pipe", the node asks macOS whether the socket is dead, as tailscale/tailscale#23124 does. If so, for example after
+  sleep, it opens the socket again as today, but also while other peers are reached directly.
+- If the socket lives, the node opens a **second one on the same port, connected to the blocked address,** and sends the packet again at once. All
+  packets to that address go through it from then on. Nobody else notices.
+- Each address gets at most one new socket every 5 s. There are at most 8, and the one unused for longest goes first. One that has sent nothing for
+  60 s is closed, and all are when the network changes. If the address is blocked again later, the same repair runs again.
+- Both sockets need `SO_REUSEPORT`, so the first one must be opened with it. Only on macOS.
+
+**It differs from Go,** which has no such sockets. Its open pull requests (#23123 to #23126) leave the blocked peer on DERP and open the shared socket
+on a new port only if it is dead. The other Mac's firewall would block that new port.
+
+**One socket for every peer from the start** is not needed. It would cost a socket and a task for each, and packets from a new address would still
+arrive at the shared one.
+
+**Risks:** another program could try to open the same port. macOS should allow that only to the same user or an administrator, which a test
+has to show. Asking whether the socket is dead needs one `unsafe` call, in the fork and not in Porthole.
+
+### Does the Mac have to hide its addresses?
+
+No. Steps 3 and 5 invite others to send first, but hiding the addresses would be worse:
+
+| | Who sends first? | What happens |
+|---|---|---|
+| Addresses found by STUN (step 3) | the viewer | a router that lets in only answers drops its packet, because the mini has not sent there yet. macOS never sees it and blocks nothing. With other routers, see the next row |
+| A mapped port (step 5), an open router, or the same network | the viewer | its packet reaches the Mac and is blocked. Its "call me maybe" comes through DERP, the mini pings the addresses in it, and the repair above makes the path |
+| No address published | the mini | **never direct** between two Macs that block everything: the viewer's Mac also lets in only what it has sent to, so it must know the mini's address |
+
+Hiding them helps only with a peer that has a fixed public address and no such firewall, such as a server. The tailnet has none.
+
+**"Block all" could be read while running:** `socketfilterfw --getblockall` answers within 10 ms without an administrator. But it is a sentence for people,
+not an interface, and nothing here would depend on it. "Broken pipe" on a living socket says the same at the right moment, also when the firewall
+blocks only this program.
+
 ## 3. STUN as in Go
 
 Ported from `net/netcheck` and `magicsock.determineEndpoints`, branch `netcheck-stun`:
@@ -99,6 +161,8 @@ Ported from `net/netcheck` and `magicsock.determineEndpoints`, branch `netcheck-
 - It publishes the first address that it hears and each one that was seen at least twice, and keeps them for 5 minutes and 10 seconds. If the addresses
   differ, it also publishes the outside address with its own fixed port.
 - It tells Tailscale's server whether the mapping varies and whether IPv6 works.
+- The node pings first and sends its "call me maybe" afterwards, as Go does. The fork does it the other way round. The peer's answer should
+  find the way already open.
 - Addresses that a peer sends in a "call me maybe" are remembered and pinged again. The fork has a place for them (`endpoints_cmm`) that
   nothing fills.
 
@@ -204,8 +268,8 @@ encrypted packets.
 ## Not chosen
 
 - **`igd-next`** for UPnP: lacks Go's workarounds for real routers, and brings an HTTP client.
-- **An extra socket for each peer,** so that one blocked peer does not disturb the others: Go does not do it. A peer that macOS blocks while another
-  one is connected directly stays on DERP, as today.
+- **An extra socket for every peer** from the start, and **publishing fewer addresses** while the firewall blocks everything: see
+  [step 2b](#2b-repairing-one-peer). This ADR first rejected any extra socket, because Go has none.
 - **Guessing ports** for networks that change them: Go does not do it.
 - **Reading blocked packets with packet capture:** needs root, and goes around the firewall.
 
@@ -213,6 +277,12 @@ encrypted packets.
 
 - The measurements at home come from the viewer's Mac, not from the mini.
 - Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
+- The second socket on the same port was tried with a router as the other side, not between the two Macs, not over IPv6, and not in the fork.
+- **What the official client does after #23124.** It would no longer repair a block on the viewer's side, only wait. The fork pings every address of
+  a peer every 5 s, which would keep that block alive. If that release comes, test going from the hotspot back home, and if necessary
+  let the fork pause for more than 12 s with an address that does not answer.
+- With a port mapping on a router that changes ports, it may matter who sends first: if the mini does, the router may use another outside port for that
+  connection. The test with `miniupnpd` has to try both orders.
 - That a port mapping gives a direct path in the second row of the [table](#what-macoss-firewall-allows). It follows from what the firewall
   did in our tests.
 - What the owner's phone network does with ports, and whether it has IPv6.
@@ -220,4 +290,5 @@ encrypted packets.
 
 ## Sources
 
-Tailscale's Go client at 68e9e9d and tailscale-rs (both BSD-3-Clause), tailscale/tailscale#23123 and #23124, and our own measurements.
+Tailscale's Go client at 68e9e9d and tailscale-rs (both BSD-3-Clause), tailscale/tailscale#23123 to #23126
+(open since 2026-12-11), and our own measurements.
