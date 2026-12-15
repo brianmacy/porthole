@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
+use dispatch2::run_on_main;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     runtime::ProtocolObject, sel,
@@ -56,7 +57,12 @@ pub enum Event {
     Returned,
     /// The user chose Settings in the menu.
     Settings,
+    /// The user chose the menu item about updates.
+    Updates,
 }
+
+/// Finds the menu item about updates.
+const UPDATES: isize = 1;
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
@@ -93,6 +99,11 @@ define_class!(
         fn show_settings(&self, _: &NSMenuItem) {
             self.ivars()(Event::Settings);
         }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _: &NSMenuItem) {
+            self.ivars()(Event::Updates);
+        }
     }
 );
 
@@ -109,6 +120,28 @@ pub fn run(handler: impl Fn(Event) + 'static, ready: impl FnOnce()) -> Result<()
     ready();
     app.run();
     Ok(())
+}
+
+/// Names the menu item about updates, such as “Update to 1.2.3…”.
+pub fn set_update_item(title: &str) {
+    run_on_main(|main| {
+        let title = NSString::from_str(title);
+        let app = NSApplication::sharedApplication(main);
+        let menu = app.mainMenu().and_then(|bar| bar.itemAtIndex(0)?.submenu());
+        if let Some(item) = menu.and_then(|menu| menu.itemWithTag(UPDATES)) {
+            item.setTitle(&title);
+        }
+    });
+}
+
+/// Shows a badge on the app's icon in the Dock, or none.
+pub fn set_badge(label: Option<&str>) {
+    run_on_main(|main| {
+        let label = label.map(NSString::from_str);
+        NSApplication::sharedApplication(main)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
+    });
 }
 
 /// Opens a page of System Settings, an app or a website.
@@ -133,6 +166,9 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
             // SAFETY: NSApplication, its delegate, windows and text fields implement these for a menu item.
             let item =
                 unsafe { menu.addItemWithTitle_action_keyEquivalent(title, Some(*action), key) };
+            if *action == sel!(checkForUpdates:) {
+                item.setTag(UPDATES);
+            }
             if *action == sel!(hideOtherApplications:) {
                 item.setKeyEquivalentModifierMask(
                     NSEventModifierFlags::Command | NSEventModifierFlags::Option,
@@ -150,6 +186,11 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
             (
                 ns_string!("About Porthole"),
                 sel!(orderFrontStandardAboutPanel:),
+                ns_string!(""),
+            ),
+            (
+                ns_string!("Check for Updates…"),
+                sel!(checkForUpdates:),
                 ns_string!(""),
             ),
             line,
