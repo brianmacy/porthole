@@ -114,6 +114,23 @@ network connection still gets through to it.
 
 The other bulletins concern parts that the fork or our host does not have, or are fixed in the fork.
 
+### Finding a direct path, compared with Go
+
+Checked on 2026-12-15 against the fork at `0.8.0+brianmacy.8` and tailscale-rs's README. The tables above compare changes and
+bulletins, so they missed features that the fork never had. This one compares features.
+
+At home, the router gives the mini a new outside port for each address it sends to (`tailscale netcheck`:
+`MappingVariesByDestIP: true`), and the home network has no IPv6. So away from home almost every connection goes through DERP.
+
+| Tailscale's Go client | The fork | What it means for us | Status |
+|---|---|---|---|
+| Asks the router for a fixed port, with UPnP, NAT-PMP or PCP | does not; upstream lists port mapping as coming soon | the main reason why connections from away go through DERP | open |
+| Asks several DERP servers for its outside address, over IPv4 and IPv6, and so notices a router that changes the port | asks over IPv4 only, every 20 s, and stops at the first server that answers | the mini cannot tell that its router defeats direct paths | open |
+| Peer relays: a device of the tailnet passes packets on when no direct path works | not supported | DERP is the only way through | open |
+| Measures the DERP regions again and again, and moves only to one that is clearly faster | measures once for each DERP map and keeps the fastest of that one measurement | after the outage on 2026-12-15 the mini stayed on a region that was 14 ms slower | open |
+| Direct paths over IPv6 | the same: a second socket, and the device's IPv6 addresses | would give direct paths if the home network had IPv6 | the same |
+
+
 ## Results
 
 | Measurement | Result |
