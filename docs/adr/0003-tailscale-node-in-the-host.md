@@ -1,7 +1,7 @@
 # ADR 0003: The host is its own Tailscale node
 
 - **Status:** accepted for continuing to S2 (2026-12-13); three checks are still open, see below
-- **Spike:** S1, code in [spikes/s1-transport](../../spikes/s1-transport)
+- **Spike:** S1, code in [spikes/s1-transport](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s1-transport), removed since
 - **Test setup:** Mac mini M1, macOS 26.6.2, on Ethernet and Wi-Fi; MacBook viewer on the same network, using the
   Tailscale app 1.106.4. The MacBook blocks all incoming connections; the mini did not during this test.
 

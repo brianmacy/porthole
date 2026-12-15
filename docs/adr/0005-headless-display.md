@@ -2,7 +2,7 @@
 
 - **Status:** accepted (2026-12-13). The owner chose virtual, because most Macs will run with nothing attached. Works
   with nothing attached. The login page still needs a test before M1 relies on it; see the end.
-- **Spike:** S3, code in [spikes/s3-capture](../../spikes/s3-capture)
+- **Spike:** S3, code in [spikes/s3-capture](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s3-capture), removed since
 - **Test setup:** Mac mini M1, macOS 26.6.2, user logged in, screen unlocked. The "real" display is the JetKVM, which
   looks like an ordinary 1920x1200 monitor and stands in for a dummy plug. The virtual displays were made by our own
   program with no hardware.

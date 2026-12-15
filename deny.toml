@@ -1,5 +1,5 @@
 [advisories]
-# Both come in through tailscale-rs, and neither is a risk here. The S1 notes (spikes/s1-transport/README.md) explain why.
+# Both come in through tailscale-rs, and neither is a risk here. docs/development.md says why.
 # `.cargo/audit.toml` has the same exception for cargo-audit. Everything else fails the check.
 ignore = [
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: only its AVX-512 code is wrong, and Apple silicon has none" },
@@ -19,7 +19,7 @@ allow = [
     "Zlib",
 ]
 private = { ignore = true }
-# All needed by tailscale-rs. See docs/m0-plan.md section 1.1.
+# All needed by tailscale-rs. See section 1.1 of the M0 plan, now in the git history: https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m0-plan.md
 exceptions = [
     { crate = "dyn-eq", allow = ["MPL-2.0"] },
     { crate = "managed", allow = ["0BSD"] },

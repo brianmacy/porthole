@@ -17,7 +17,7 @@
 ## Why a disk image
 
 [ADR 0011](0011-one-app-for-both-macs.md) made the app install its own service, and only when somebody turns on *Allow connections
-to this Mac*. The earlier plan ([M1 plan](../m1-plan.md)) wanted a `.pkg` because the host needs a service. That reason is gone.
+to this Mac*. The earlier plan ([M1 plan](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m1-plan.md)) wanted a `.pkg` because the host needs a service. That reason is gone.
 
 - **An installer would put the service on every Mac.** Its scripts run as root at installation, before anybody has said who may
   connect. Most Macs only view, and for them *off* has to mean that nothing of the service runs, not even a Tailscale node.

@@ -1,7 +1,7 @@
 # ADR 0006: Exact changed pixels first, video only for what is too big
 
-- **Status:** accepted (2026-12-13), together with the [M1 plan](../m1-plan.md)
-- **Spike:** S4, code in [spikes/s4-encode](../../spikes/s4-encode)
+- **Status:** accepted (2026-12-13), together with the [M1 plan](https://github.com/brianmacy/porthole/blob/f468c856ecd1692e4e0ecada6eabe1af2cf10399/docs/m1-plan.md)
+- **Spike:** S4, code in [spikes/s4-encode](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s4-encode), removed since
 - **Test setup:** Mac mini M1, macOS 26.6.2, started over SSH. The program draws its own pictures: an editor with
   colored source code, in HiDPI, changed the way a developer changes it.
 

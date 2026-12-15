@@ -2,7 +2,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["forks", "fuzz", "spikes"]
+exclude = ["forks", "fuzz"]
 
 [workspace.package]
 edition = "2024"

@@ -1,6 +1,5 @@
 target/
 *.app/
-/spikes/*/out/
 .DS_Store
 /forks/
 /fuzz/artifacts/

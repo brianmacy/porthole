@@ -2,7 +2,7 @@
 
 - **Status:** accepted (2026-12-13). How the two sides get to know each other's keys is now in
   [ADR 0007](0007-finding-and-pairing.md)
-- **Spike:** S9, code in [spikes/s9-quic](../../spikes/s9-quic)
+- **Spike:** S9, code in [spikes/s9-quic](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s9-quic), removed since
 - **Test setup:** as in [ADR 0003](0003-tailscale-node-in-the-host.md), direct path, MacBook on Wi-Fi. Plain UDP and QUIC
   were measured through the same Tailscale node.
 
