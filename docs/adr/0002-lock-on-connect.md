@@ -65,6 +65,9 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host
   would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far.
+- On 2026-12-15, `SACLockScreenImmediate`, called by a signed test app that had no permissions at all, locked the mini in 27 ms.
+  It is still not used: without Accessibility, typing does not reach the password field either, so a lock alone lets nobody back
+  in. Only somebody at the Mac itself can allow Accessibility.
 - Known gap: if the connection is lost in the second or two between logging in at the login page and the first picture of the
   desktop, nothing locks that desktop until the next viewer connects or macOS does it.
 

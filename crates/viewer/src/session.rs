@@ -256,6 +256,14 @@ async fn run(
                     break;
                 }
                 let name = target.name.get();
+                // Not a failure: the desktop follows at once.
+                if closed_with(connected.get(), mux::LOGGED_IN) {
+                    window.set_message(Some((
+                        &format!("Logged in to {name}"),
+                        "Opening the desktop…",
+                    )));
+                    continue;
+                }
                 window.set_title(&format!("{name}: not connected"));
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
@@ -299,8 +307,13 @@ fn finish(connection: &Connection) {
 
 /// Whether another viewer has taken our place.
 fn is_replaced(connection: Option<&Connection>) -> bool {
+    closed_with(connection, mux::REPLACED)
+}
+
+/// Whether the host closed the connection with this code.
+fn closed_with(connection: Option<&Connection>, code: u8) -> bool {
     matches!(connection.and_then(Connection::close_reason), Some(ConnectionError::ApplicationClosed(reason))
-        if reason.error_code == mux::REPLACED.into())
+        if reason.error_code == code.into())
 }
 
 /// What to do after a connection has ended.
@@ -883,6 +896,17 @@ mod tests {
             viewer.closed().await;
             finish(&viewer);
             assert_eq!(is_replaced(Some(&viewer)), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_viewer_knows_that_somebody_logged_in() {
+        for (code, expected) in [(mux::LOGGED_IN, true), (mux::REPLACED, false), (0, false)] {
+            let (viewer, host) = connect(&format!("logged-in-{code}")).await;
+            host.close(code.into(), b"");
+            viewer.closed().await;
+            finish(&viewer);
+            assert_eq!(closed_with(Some(&viewer), mux::LOGGED_IN), expected);
         }
     }
 

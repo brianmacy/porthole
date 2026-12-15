@@ -2,7 +2,7 @@
 
 use std::{
     convert::Infallible,
-    mem,
+    fmt, mem,
     net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -145,6 +145,10 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     if let Err(e) = &result
         && connection.close_reason().is_none()
     {
+        if e.is::<LoggedIn>() {
+            connection.close(mux::LOGGED_IN.into(), b"logged in");
+            return result;
+        }
         let reason = e.to_string();
         mux::write(&mut to_viewer, &ToViewer::Goodbye { reason }).await?;
         to_viewer.finish()?;
@@ -329,7 +333,27 @@ async fn pictures(
             debug!("could not tell the agent everything: {e:#}");
         }
     }
+    if result.is_err() && logged_in(at_login_page, host.agents.on_screen()?) {
+        return Err(LoggedIn.into());
+    }
     result
+}
+
+/// The session at the login page ended because somebody logged in. The viewer's next one shows their desktop.
+#[derive(Debug)]
+struct LoggedIn;
+
+impl fmt::Display for LoggedIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("somebody logged in")
+    }
+}
+
+impl std::error::Error for LoggedIn {}
+
+/// Whether a session that ended was at the login page, which root has left for a user.
+fn logged_in(at_login_page: bool, on_screen: u32) -> bool {
+    at_login_page && on_screen != 0
 }
 
 #[cfg(test)]
@@ -786,5 +810,12 @@ mod tests {
         let daemon = Daemon::with_devices("closed", None, false);
         let reason = goodbye(&daemon, VERSION).await;
         assert!(reason.contains("not paired"), "{reason}");
+    }
+
+    #[test]
+    fn only_the_login_page_ends_with_a_login() {
+        assert!(logged_in(true, 502));
+        assert!(!logged_in(true, 0));
+        assert!(!logged_in(false, 502));
     }
 }
