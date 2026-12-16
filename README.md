@@ -38,7 +38,7 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
-  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow connections to this Mac is on. The status is Ready, with the code of this Mac. Below are the people who can connect, and Allow Tailscale SSH.">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow connections to this Mac is on. The status is Ready, with the code of this Mac. Below are the people who can connect, Allow Tailscale SSH, and Ask the router for a direct connection.">
 </picture>
 
 1. Open Porthole and click **Let Others Connect to This Mac…**.

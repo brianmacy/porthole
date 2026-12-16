@@ -10,15 +10,19 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use tailscale::{AuthState, Device};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::gate::Gate;
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
+
+/// How long the node may take to end. The router may need a moment to close the port.
+const FAREWELL: Duration = Duration::from_secs(3);
 
 /// How to join the tailnet.
 #[derive(Debug, Clone, Deserialize)]
@@ -57,11 +61,13 @@ pub struct Tailnet {
     allowed_users: Vec<String>,
 }
 
-/// Joins the tailnet. If somebody has to sign in first, `sign_in` gets the link that they have to open, and this waits until
-/// they have done it.
+/// Joins the tailnet. With `port_mapping`, the node asks the router for a port through which others reach it directly.
+///
+/// If somebody has to sign in first, `sign_in` gets the link that they have to open, and this waits until they have done it.
 pub async fn join(
     config: &Config,
     identity: Identity,
+    port_mapping: bool,
     sign_in: impl FnOnce(String),
 ) -> Result<Tailnet> {
     let auth_key = match &config.auth_key_file {
@@ -80,6 +86,7 @@ pub async fn join(
     settings.requested_hostname = Some(identity.name);
     settings.requested_tags = identity.tags;
     settings.udp_port = config.udp_port;
+    settings.port_mapping = port_mapping;
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 
@@ -100,6 +107,13 @@ pub async fn join(
 }
 
 impl Tailnet {
+    /// Leaves the tailnet for now, and closes the port on the router.
+    pub async fn end(&self) {
+        if !self.device.shutdown(Some(FAREWELL)).await {
+            warn!("the node did not end in time");
+        }
+    }
+
     /// Where the others reach this node.
     pub async fn address(&self) -> Result<Ipv4Addr> {
         Ok(self.device.ipv4_addr().await?)

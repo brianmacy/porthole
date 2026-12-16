@@ -23,6 +23,7 @@ pub const SIGN_IN: Id = 14;
 pub const APPLY: Id = 15;
 pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
+pub const PORT_MAPPING: Id = 18;
 
 /// Only root can look into it, so nobody can change what is copied there.
 const PRIVATE: &str = "/private/var/root";
@@ -59,6 +60,7 @@ struct Draft {
     users: String,
     ssh: bool,
     block_restarts: bool,
+    port_mapping: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +146,7 @@ async fn suggested(encrypted: bool) -> Result<Choices> {
         // A restart would wait for the disk password, which only SSH can avoid.
         ssh: encrypted,
         block_restarts: encrypted,
+        port_mapping: true,
         tags: Vec::new(),
     })
 }
@@ -193,6 +196,7 @@ impl ThisMac {
             users,
             ssh,
             block_restarts,
+            port_mapping,
             ..
         } = &now.choices;
         Self {
@@ -201,6 +205,7 @@ impl ThisMac {
                 users: users.join(", "),
                 ssh: *ssh,
                 block_restarts: *block_restarts,
+                port_mapping: *port_mapping,
             },
             now,
             config,
@@ -219,6 +224,7 @@ impl ThisMac {
             }
             SSH => self.draft.ssh = on,
             BLOCK_RESTARTS => self.draft.block_restarts = on,
+            PORT_MAPPING => self.draft.port_mapping = on,
             _ => {}
         }
     }
@@ -254,6 +260,7 @@ impl ThisMac {
             users,
             ssh,
             block_restarts,
+            port_mapping,
         } = &self.draft;
         if !on {
             return Ok(self.now.on.then_some(Change::Off));
@@ -263,6 +270,7 @@ impl ThisMac {
             users: users.map(str::to_owned).collect(),
             ssh: *ssh,
             block_restarts: *block_restarts,
+            port_mapping: *port_mapping,
             ..self.now.choices.clone()
         };
         choices.check()?;
@@ -379,6 +387,7 @@ impl ThisMac {
             users,
             ssh,
             block_restarts,
+            port_mapping,
         } = &self.draft;
         let mut rows = vec![row(
             "Allow connections to this Mac",
@@ -421,6 +430,12 @@ impl ThisMac {
                     "Allow Tailscale SSH",
                     "For the same people. macOS still asks for a key or a password.",
                     switch(SSH, *ssh),
+                ),
+                row(
+                    "Ask the router for a direct connection",
+                    "Faster from some networks, if your router allows it. Opens a port on the router for Porthole’s encrypted \
+                     connection. Off: it may go through Tailscale’s relay instead.",
+                    switch(PORT_MAPPING, *port_mapping),
                 ),
             ];
             if self.now.encrypted {
@@ -619,6 +634,7 @@ mod tests {
             users: vec!["alice@example.com".into(), "bob@github".into()],
             ssh: true,
             block_restarts: true,
+            port_mapping: true,
             tags: vec!["tag:server".into()],
         }
     }
@@ -759,6 +775,38 @@ mod tests {
         // And on again.
         mac.now.encrypted = true;
         assert_eq!(mac.change().unwrap(), Some(Change::On(choices())));
+    }
+
+    #[test]
+    fn asking_the_router_can_be_turned_off() {
+        let off = Choices {
+            port_mapping: false,
+            ..choices()
+        };
+        let mut mac = this_mac(true, false, choices());
+        // Nobody needs it to get in, and not only Macs with FileVault have it.
+        mac.now.encrypted = false;
+        mac.now.blocked = false;
+        let shown = |mac: &ThisMac| {
+            let rows = mac.groups(None).into_iter().flat_map(|group| group.rows);
+            let mut switches = rows.filter_map(|row| match row.control {
+                Control::Switch { id, on, .. } if id == PORT_MAPPING => Some(on),
+                _ => None,
+            });
+            switches.next()
+        };
+        assert_eq!(shown(&mac), Some(true));
+        mac.switch(PORT_MAPPING, false, None);
+        assert_eq!(shown(&mac), Some(false));
+        let change = mac.change().unwrap().unwrap();
+        assert_eq!(change, Change::On(off.clone()));
+        assert_eq!(mac.warning(&change), None);
+        mac.revert();
+        assert_eq!(shown(&mac), Some(true));
+        assert_eq!(mac.change().unwrap(), None);
+
+        let mac = this_mac(true, true, off.clone());
+        assert_eq!(mac.update(), Some(Change::Update(off)));
     }
 
     #[test]

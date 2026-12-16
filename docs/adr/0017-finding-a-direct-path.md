@@ -1,8 +1,8 @@
 # ADR 0017: Finding a direct path
 
 - **Status:** design approved by the owner (2026-12-15), and [step 2b](#2b-repairing-one-peer) after it, on the same day.
-  Steps 1, 2 and 2b are built (2026-12-16), in the fork's `0.8.0+brianmacy.9`, and the fix for [the node that hung](#the-node-that-hung) in
-  `0.8.0+brianmacy.10`. Neither has been tried on the mini yet. The steps are in the [plan](../connectivity-plan.md)
+  All steps are built (2026-12-16): 1, 2 and 2b in the fork's `0.8.0+brianmacy.9`, the fix for [the node that hung](#the-node-that-hung) in
+  `.10`, and steps 3, 4 and 5 in `.11`, `.12` and `.13`. None has been tried on the mini yet. The steps are in the [plan](../connectivity-plan.md)
 - **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
 
 ## Decision
@@ -221,6 +221,8 @@ Ported from `net/netcheck` and `magicsock.determineEndpoints`, branch `netcheck-
 - Addresses that a peer sends in a "call me maybe" are remembered and pinged again. The fork has a place for them (`endpoints_cmm`) that
   nothing fills.
 
+As built, peers hear of new addresses only when the list changes, not after each question.
+
 At home this is likely to help most. The fork now publishes the address of one line, the one that the first server happened to see. The
 packets to the viewer may take the other. With both published, it does not matter which line they take.
 
@@ -247,8 +249,8 @@ rule: 14 ms matter little, and a looser one could flap. It does fix larger diffe
 
 Ported from `net/portmapper`, branch `port-mapping`, as a new crate `ts_portmapper`:
 
-- It asks the default gateway by NAT-PMP and PCP, then by UPnP. Leases last 2 hours and are renewed at half time. The mapped address is
-  published with the others, and Tailscale's server hears which protocols the router speaks.
+- It looks for NAT-PMP, PCP and UPnP on the default gateway at once, and takes the first of them that works, in this order. Leases last 2 hours.
+  The mapped address is published with the others, and Tailscale's server hears which protocols the router speaks.
 - XML is read with `roxmltree` (MIT or Apache-2.0), with DTDs refused and limits on size and number of nodes. No other new crate.
 
 Differences from Go, each for a reason:
@@ -258,6 +260,18 @@ Differences from Go, each for a reason:
 | maps a port even if the router's outside address is private | asks for that address first, and maps nothing if it is private or shared (100.64.0.0/10) | it can't work. The inner router at home has at least 40 such entries from the Tailscale app |
 | first asks UPnP for a random outside port | asks for the node's own port first | the same entry is used again after a restart, so they don't pile up |
 | asks for a mapping without an end if the router refuses one with an end | gives up | after a crash it would stay for good, though somebody has turned it off |
+| renews at half time, and notices a restarted router by a counter in its answers | asks again every 10 minutes at the latest | also works with routers that don't count. A lost mapping is back within 10 minutes |
+
+How it behaves, as built:
+
+- A private outside address ends the attempt with all protocols. PCP tells the address only together with a mapping, which is removed again at once.
+- If the router does not answer or refuses, the next try is after 30 s, then after twice as long each time, at most 10 minutes. A mapping that could
+  not be renewed is published until it ends.
+- The log has one line for each change, under `ts_runtime::path`.
+- When the node shuts down or the network changes, the mapping is removed, for which the router gets 2 s.
+- After sleep, or on another network whose router and own address are the same, the mapping can be missing for up to 10 minutes.
+- After a crash, a PCP router may refuse the same port until the old mapping ends, because only the number of the old request could renew it. Others are tried.
+- Whether a UPnP router really keeps to the 2 hours is not checked.
 
 **It does nothing at the owner's home,** because the inner router has no public address. It is for homes with one router.
 
@@ -273,8 +287,9 @@ Differences from Go, each for a reason:
   ([ADR 0011](0011-one-app-for-both-macs.md)). `daemon.yaml` is replaced by every update. A file without the line means on.
 - It behaves as the other switches: nothing happens until **Apply Settings…**, which asks for an administrator's password and cuts off whoever is
   connected for a few seconds. It needs no warning about locking yourself out, because DERP still works.
-- Turning it off removes the mapping when the service ends. `rdd` has to learn to end in an orderly way for that. If it
-  is killed instead, the router forgets the mapping after at most 2 hours.
+- Turning it off removes the mapping when the service ends. launchd sends SIGTERM for that, also with `launchctl kickstart -k`, which `install.sh` uses
+  for new choices (tried on macOS 27.2). `rdd` then shuts its node down, for at most 3 s. If it is killed instead, crashes, or is still waiting for somebody
+  to sign in, the router forgets the mapping after at most 2 hours.
 
 ### Security
 
@@ -285,19 +300,20 @@ A port mapping lets packets from anybody on the internet reach the Mac. What hap
 | "Block all incoming connections" on, as on the owner's Macs | macOS drops it. Our code never sees it |
 | otherwise | it may reach the fork, which has had no outside audit |
 
-On by default is the owner's decision (2026-12-15). So this has to hold for the second row before the switch comes:
+On by default is the owner's decision (2026-12-15). So this has to hold for the second row:
 
 - **A stranger gets no answer.** Disco only from known peers, WireGuard handshakes only with the right keys and limited in
-  number. The fork has both already. A test sends such packets to the node, and unasked STUN answers too, and expects silence.
+  number. A test sends such packets to a whole node, unasked STUN answers too, and expects silence. One exception is part of
+  WireGuard: somebody who knows the node's public key and floods it with handshakes gets small cookies instead of nothing.
 - **No parser can crash or fill the log.** Fuzz tests for what reads a packet before we know who sent it: packet type, disco, STUN,
-  the WireGuard handshake.
+  the WireGuard handshake. They run with each of the fork's checks, and for an hour each before a release.
 - **The router's answers are untrusted.** Only the gateway's address is asked, redirects are not followed, every answer has a size and a time limit,
   and the PCP nonce has to match. All parsers are fuzzed.
 - **Only this one UDP port** is ever asked for, never another port or another device.
 - **The release notes and the user guide say so,** because an update turns it on for Macs that already have Porthole.
 
 `SECURITY.md` and the user guide promise that nobody on the internet can reach the other Mac at all. With a mapping and without "Block
-all", a packet can, though it gets no answer. The new words are in the [plan](../connectivity-plan.md#5-port-mapping), and go in together with the code.
+all", a packet can, though it gets no answer. Both say so since this step.
 
 ## Deferred: peer relays
 
@@ -330,6 +346,7 @@ encrypted packets.
 
 ## Not tested or not explained
 
+- Steps 1 to 5 on the mini, with the firewall and the two lines of the home network.
 - That the hang on the mini was the one in our replay, and why Tailscale's server did not answer that first update.
 - Two requests to Tailscale's server still have no time limit. If it kept a connection open and never answered, the node would wait.
 - The measurements at home come from the viewer's Mac, not from the mini.
@@ -342,12 +359,12 @@ encrypted packets.
 - **What the official client does after #23124.** It would no longer repair a block on the viewer's side, only wait. The fork pings every address of
   a peer every 5 s, which would keep that block alive. If that release comes, test going from the hotspot back home, and if necessary
   let the fork pause for more than 30 s with an address that does not answer.
-- With a port mapping on a router that changes ports, it may matter who sends first: if the mini does, the router may use another outside port for that
-  connection. The test with `miniupnpd` has to try both orders.
+- A router that changes ports may only redirect incoming packets to the mapped port. `miniupnpd` did so in our test: packets passed in both orders, but if
+  the node sent first, the peer saw it under another port than the mapped one. With "Block all" on the peer's side that can cost the first tries.
 - That a port mapping gives a direct path in the second row of the [table](#what-macoss-firewall-allows). It follows from what the firewall
   did in our tests.
 - What the owner's phone network does with ports, and whether it has IPv6.
-- A port mapping on a real router with a public address: there is none here.
+- A port mapping on a real router with a public address: there is none here. `miniupnpd` in a Linux container stood in for one, with all three protocols.
 
 ## Sources
 

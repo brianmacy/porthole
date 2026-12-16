@@ -79,9 +79,8 @@ cargo deny check advisories licenses bans sources
 cargo audit
 ```
 
-`cargo deny` and `cargo audit` have two exceptions, both from tailscale-rs and neither a risk here: RUSTSEC-2026-0620 (only the
-AVX-512 code of curve25519-dalek is wrong, and Apple silicon has none) and RUSTSEC-2024-0436 (`paste` is unmaintained).
-They are in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
+`cargo deny` and `cargo audit` have one exception, which comes from tailscale-rs and is no risk here: RUSTSEC-2026-0620 (only the AVX-512
+code of curve25519-dalek is wrong, and Apple silicon has none). It is in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
 warns about a crate named `clipboard`. That is the unmaintained crate of that name on crates.io, and not ours, which has the same
 name. It does not fail the check.
 
@@ -105,7 +104,7 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 |---|---|---|
 | `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
 | `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
-| `crashes_in_a_task` in `daemon` | nothing; it ends the whole program, so another test starts it | run by that test |
+| `crashes_in_a_task` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
 
 Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the three that are ignored are marked

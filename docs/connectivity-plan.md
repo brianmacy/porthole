@@ -1,7 +1,7 @@
 # Connectivity plan: more direct paths from away
 
-**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Steps 1, 2 and 2b are built (2026-12-16), with the fix for
-[a node that hung](adr/0017-finding-a-direct-path.md#the-node-that-hung), and wait for their tests on the mini, which are the points under **Done when**. This file goes away when the plan is done, as the earlier ones did.
+**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Steps 1 to 5 are built (2026-12-16), with the fix for
+[a node that hung](adr/0017-finding-a-direct-path.md#the-node-that-hung), and wait for their tests on the mini, which are the points under **Done when**. Step 6 is next. This file goes away when the plan is done, as the earlier ones did.
 
 Today almost every connection from away goes through Tailscale's relay (DERP), with a round trip of 90 to 100 ms instead of 8 to 9.
 
@@ -107,7 +107,7 @@ Two parts. The first changes nothing for anybody until the second.
   `port_mapping` in `Config`. The gateway comes from `ts_netmon`. `NetInfo` gets `UPnP`, `PMP`, `PCP` and `HavePortMap`.
 - `roxmltree` through `cargo deny`.
 - Fuzz tests for NAT-PMP, PCP, SSDP, the device description and the SOAP answers, and for packet type, disco and the WireGuard
-  handshake. One hour each before the release, a minute each in CI.
+  handshake. One hour each before the release. The fork's CI runs them with their usual number of cases.
 - **Tests:** the recorded router answers that come with Go's tests. `miniupnpd` (BSD-3-Clause) in a Linux network namespace as a real router for
   all three protocols: map, renew, release, router restarted, outside address private. On a router that changes ports: a connection through the mapping,
   once with the node sending first and once with the peer.
@@ -118,17 +118,11 @@ Two parts. The first changes nothing for anybody until the second.
 - `port_mapping` in `host::Choices`, on if the line is missing, and in `config/choices.yaml`. `daemon` passes it to `tailnet`.
 - The switch in `this_mac.rs`: an `Id`, the `Draft`, the row in **Access** with the words from
   [ADR 0017](adr/0017-finding-a-direct-path.md#the-switch), and the example `looks.rs` for the picture in the README.
-- `rdd` ends in an orderly way on SIGTERM, with `Device::shutdown` and a limit of 3 s, which releases the mapping. To check first: what
-  `launchctl kickstart -k` in `install.sh` sends. If it is SIGKILL, the script sends SIGTERM itself and waits.
+- `rdd` ends in an orderly way on SIGTERM, with `Device::shutdown` and a limit of 3 s, which releases the mapping. `launchctl kickstart -k` in
+  `install.sh` sends it too and waits for the end.
 - **Tests:** an old `choices.yaml` without the line loads and means on; the switch is a change that can be applied and reverted; it gives no
   warning; an update keeps "off".
-- **Words,** which go in with the code:
-  - `SECURITY.md`, first point: "Somebody on the internet, or in your own network, gets no answer from the other Mac through Porthole. If the firewall
-    blocks all incoming connections, their packets do not even reach Porthole."
-  - User guide, Security: "**Porthole may ask your router to open one port.** It leads only to Porthole's encrypted connection, which does
-    not answer strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the router for a direct
-    connection** in **Settings → This Mac**."
-  - Release notes: that it is new, on by default, and where to turn it off.
+- **Release notes:** that it is new, on by default, and where to turn it off.
 - **Done when,** on the mini: the log says once that the router has no public address and that nothing was mapped, the router has no entry from
   Porthole, the switch works in both directions, and places A to C are as before.
 - **Not possible here:** a mapping on a real router with a public address. Before the release, somebody with one router should try it, or

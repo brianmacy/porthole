@@ -25,7 +25,10 @@ use mux::{Keys, Side, Transport};
 use quinn::{Endpoint, EndpointConfig, TokioRuntime};
 use serde::Deserialize;
 use tailnet::{Identity, Tailnet};
-use tokio::time::sleep;
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::sleep,
+};
 use tracing::{error, info};
 
 use crate::{devices::Devices, viewer::Visits};
@@ -104,7 +107,8 @@ async fn run(config: Config) -> Result<()> {
         ssh_host_keys: choices.ssh.then(host_keys).flatten().unwrap_or_default(),
     };
     let sign_in = |link| status(Phase::SignIn(link));
-    let tailnet = Arc::new(tailnet::join(&config.tailnet, identity, sign_in).await?);
+    let tailnet =
+        Arc::new(tailnet::join(&config.tailnet, identity, choices.port_mapping, sign_in).await?);
     let address = tailnet.address().await?;
     status(Phase::Ready(address));
     let screen = async {
@@ -126,10 +130,31 @@ async fn run(config: Config) -> Result<()> {
         ssh::serve(&config.ssh, connections).await
     };
     // Both go on forever. Whatever ends one of them ends the program, and launchd starts it again.
-    tokio::select! {
-        result = screen => result,
-        result = ssh => result,
-    }
+    let service = async {
+        tokio::select! {
+            result = screen => result,
+            result = ssh => result,
+        }
+    };
+    until_ended(service, tailnet.end()).await
+}
+
+/// Runs the service until it fails or launchd ends it, and `end` afterwards. launchd does so for an update, for other choices,
+/// when somebody turns the service off, and when the Mac shuts down.
+async fn until_ended(
+    service: impl Future<Output = Result<()>>,
+    end: impl Future<Output = ()>,
+) -> Result<()> {
+    let mut asked = signal(SignalKind::terminate())?;
+    let result = tokio::select! {
+        result = service => result,
+        _ = asked.recv() => {
+            info!("ending");
+            Ok(())
+        }
+    };
+    end.await;
+    result
 }
 
 /// For the app on this Mac.
@@ -177,7 +202,11 @@ async fn serve_screen(config: &Config, tailnet: &Tailnet, visits: Visits) -> Res
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{
+        cell::Cell,
+        io::{BufRead, BufReader},
+        path::Path,
+    };
 
     use super::*;
 
@@ -187,14 +216,54 @@ mod tests {
         let config: Config = mux::load(&folder.join("daemon.yaml")).unwrap();
         Choices::load(&folder.join(config.choices)).unwrap();
     }
+
+    /// Runs one of the tests below in a process of its own.
+    fn own_process(test: &str) -> process::Command {
+        let mut command = process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--ignored", "--exact", "--nocapture", test]);
+        command
+    }
+
     #[test]
     fn a_crash_in_any_task_ends_the_program() {
-        // Runs the next test in a process of its own.
-        let status = process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "tests::crashes_in_a_task"])
-            .status()
-            .unwrap();
+        let status = own_process("tests::crashes_in_a_task").status().unwrap();
         assert_eq!(status.code(), Some(1));
+    }
+
+    #[test]
+    fn launchd_ends_the_program_in_an_orderly_way() {
+        let mut command = own_process("tests::runs_until_launchd_ends_it");
+        let mut program = command.stdout(process::Stdio::piped()).spawn().unwrap();
+        let mut lines = BufReader::new(program.stdout.take().unwrap()).lines();
+        let mut wait_for = |wanted: &str| lines.any(|line| line.unwrap().contains(wanted));
+        assert!(wait_for("running"));
+        let pid = program.id().to_string();
+        let kill = process::Command::new("/bin/kill").arg(&pid).status();
+        assert!(kill.unwrap().success());
+        assert!(wait_for("cleaned up"));
+        assert!(program.wait().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn the_program_also_cleans_up_after_an_error() {
+        let is_clean = Cell::new(false);
+        let service = async { bail!("on purpose") };
+        let result = until_ended(service, async { is_clean.set(true) }).await;
+        assert!(result.is_err() && is_clean.get());
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for a signal, and is started by the test above"]
+    async fn runs_until_launchd_ends_it() {
+        let service = async {
+            println!("running");
+            std::future::pending().await
+        };
+        let end = async {
+            sleep(Duration::from_millis(100)).await;
+            println!("cleaned up");
+        };
+        until_ended(service, end).await.unwrap();
     }
 
     #[tokio::test]

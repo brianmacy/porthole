@@ -1,9 +1,8 @@
 [advisories]
-# Both come in through tailscale-rs, and neither is a risk here. docs/development.md says why.
+# It comes in through tailscale-rs, and is no risk here. docs/development.md says why.
 # `.cargo/audit.toml` has the same exception for cargo-audit. Everything else fails the check.
 ignore = [
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek: only its AVX-512 code is wrong, and Apple silicon has none" },
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, without a known hole" },
 ]
 
 [licenses]

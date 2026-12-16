@@ -22,9 +22,17 @@ pub struct Choices {
     pub ssh: bool,
     /// Whether macOS offers no restarts that would leave it waiting for the disk password. Ignored without FileVault.
     pub block_restarts: bool,
+    /// Whether to ask the router for a port, so that others reach this Mac without Tailscale's relay. See ADR 0017.
+    #[serde(default = "yes")]
+    pub port_mapping: bool,
     /// For the rules of the tailnet, such as `tag:server`. The user who signs in must own them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+}
+
+/// For files from before a choice that is on unless somebody turns it off.
+fn yes() -> bool {
+    true
 }
 
 impl Choices {
@@ -104,6 +112,7 @@ mod tests {
             users: users.iter().map(|&user| user.into()).collect(),
             ssh: true,
             block_restarts: false,
+            port_mapping: true,
             tags: Vec::new(),
         }
     }
@@ -160,6 +169,20 @@ mod tests {
         for file in [file, status_file] {
             fs::remove_file(file).unwrap();
         }
+    }
+
+    /// The version that brings the port mapping turns it on, but never again after somebody has turned it off.
+    #[test]
+    fn port_mapping_is_on_unless_somebody_turned_it_off() {
+        let file = std::env::temp_dir().join(format!("host-{}-ports.yaml", std::process::id()));
+        let old = "name: mini\nusers: [alice@example.com]\nssh: true\nblock_restarts: false\n";
+        fs::write(&file, old).unwrap();
+        let mut choices = Choices::load(&file).unwrap();
+        assert!(choices.port_mapping);
+        choices.port_mapping = false;
+        mux::save(&file, &choices).unwrap();
+        assert!(!Choices::load(&file).unwrap().port_mapping);
+        fs::remove_file(file).unwrap();
     }
 
     #[test]
