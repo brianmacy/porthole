@@ -1,11 +1,13 @@
 # Technical settings of rdd, the service on the host. Paths are relative to where it starts.
-log: warn,rdd=info,tailnet=info
+# `ts_runtime::path` tells whether viewers reach this Mac directly or through a relay.
+log: warn,rdd=info,tailnet=info,ts_runtime::path=info
 choices: choices.yaml               # who may connect; written by Porthole's settings
 status: state/status.yaml           # for Porthole's settings; written by rdd
 tailnet:
   auth_key_file: keys/auth-key      # joins without signing in, if it exists; delete it afterwards
   state_file: state/node.json       # the node's own keys
   port: 4500
+  udp_port: 41642                   # fixed, so that a router can have a rule for it; the Tailscale app uses 41641
   udp_buffer_bytes: 1048576         # tailscale-rs's default of 4 KiB drops most of what viewers send quickly
   udp_buffer_datagrams: 1024
   socket_queue: 64

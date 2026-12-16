@@ -1,7 +1,8 @@
 # ADR 0017: Finding a direct path
 
 - **Status:** design approved by the owner (2026-12-15), and [step 2b](#2b-repairing-one-peer) after it, on the same day.
-  Nothing is built yet. The steps are in the [plan](../connectivity-plan.md)
+  Steps 1, 2 and 2b are built (2026-12-16), in the fork's `0.8.0+brianmacy.9`, but not yet tried on the mini. The steps are in the
+  [plan](../connectivity-plan.md)
 - **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
 
 ## Decision
@@ -101,7 +102,8 @@ Without "Block all", a port mapping helps in the third row too.
 ## 1. A fixed port
 
 - **Fork,** branch `fixed-udp-port`: `Config` gets `udp_port`, 0 for any. As in Go's `bindSocket`, the node tries that port, then the
-  one it had, then any free one. It says so in the log if the port was taken. IPv4 and IPv6 use the same number.
+  one it had, then any free one. It says so in the log if the port was taken. IPv4 and IPv6 use the same number. It tries a taken port for
+  0.1 s: a port that was just closed stays taken while the same program starts another one, which has copies of the sockets for a moment.
 - **Porthole:** `udp_port: 41642` in the `tailnet` part of `daemon.yaml`. The Tailscale app on the same Mac uses 41641.
 - **What it gives us:** a rule for packets **from** UDP port 41642 is now possible. The code alone does not change which line is
   used. The rule is the owner's to make.
@@ -113,10 +115,11 @@ Without "Block all", a port mapping helps in the third row too.
 
 ## 2. Seeing the path
 
-- **Fork,** branch `path-changes`: one line at level INFO when the way to a peer changes between direct, peer relay and DERP, with the
-  region and the round trip, and one when the home region changes. It names the peer, not its address.
+- **Fork,** branch `path-changes`: one line at level INFO when the way to a peer changes between direct, with the round trip, and DERP, with
+  the region, and one when the home region changes. It names the peer, not its address. The first line for a peer comes when a direct path is found, or
+  after 5 s without one. A peer that was away gets a new line only if its way is another one than before.
 - **Porthole:** `daemon.yaml` lets these lines into the log. The viewer asks its own Tailscale app, which it already does for the list
-  of Macs, and the title says **through Tailscale's relay** while that is so.
+  of Macs, every 5 s while a window is connected. The title says **through Tailscale’s relay** while that is so.
 - **Risk:** small. The log belongs to the service and administrators.
 
 ## 2b. Repairing one peer
@@ -124,18 +127,19 @@ Without "Block all", a port mapping helps in the third row too.
 Being blocked is not an exception. Between two Macs that block everything, one always sends first, and the other blocks it unless a router in
 between drops that packet. So the repair is part of finding a path.
 
-Today the fork opens its socket again on the same port, at most every 5 s, and only while no peer is reached directly. If
-another device is connected directly, a blocked viewer stays on DERP.
+Before this step, the fork opened its socket again on the same port, at most every 5 s, and only while no peer was reached directly. If
+another device was connected directly, a blocked viewer stayed on DERP.
 
 **Fork,** a change to the branch `rebind-blocked-socket`:
 
 - If sending fails with "Broken pipe", the node asks macOS whether the socket is dead, as tailscale/tailscale#23124 does. If so, for example after
-  sleep, it opens the socket again as today, but also while other peers are reached directly.
+  sleep, it opens the socket again as before, but also while other peers are reached directly.
 - If the socket lives, the node opens a **second one on the same port, connected to the blocked address,** and sends the packet again at once. All
   packets to that address go through it from then on. Nobody else notices.
 - Each address gets at most one new socket every 5 s. There are at most 8, and the one unused for longest goes first. One that has sent nothing for
   60 s is closed, and all are when the network changes. If the address is blocked again later, the same repair runs again.
-- Both sockets need `SO_REUSEPORT`, so the first one must be opened with it. Only on macOS.
+- macOS lets two sockets have one port only if both allow it (`SO_REUSEPORT`). The shared one allows it just for the moment in which the second one is
+  opened, so that no other program can get the port. Only on macOS.
 
 **It differs from Go,** which has no such sockets. Its open pull requests (#23123 to #23126) leave the blocked peer on DERP and open the shared socket
 on a new port only if it is dead. The other Mac's firewall would block that new port.
@@ -143,8 +147,12 @@ on a new port only if it is dead. The other Mac's firewall would block that new 
 **One socket for every peer from the start** is not needed. It would cost a socket and a task for each, and packets from a new address would still
 arrive at the shared one.
 
-**Risks:** another program could try to open the same port. macOS should allow that only to the same user or an administrator, which a test
-has to show. Asking whether the socket is dead needs one `unsafe` call, in the fork and not in Porthole.
+**Tested** on the viewer's Mac with its real firewall, which also blocks between two sockets of one Mac if they use its network address: the blocked
+peer gets through in both directions, the other one notices nothing, and no other socket can open the port afterwards. (One of the same user
+can take it for a single address. macOS allows that with any socket, also without the repair.) On a busy Mac the first packets were sometimes lost
+without an error, so that the repair came only with the next try. The node pings a peer that is in use every 5 s.
+
+**Risks:** Asking whether the socket is dead needs one `unsafe` call, in the fork and not in Porthole.
 
 ### Does the Mac have to hide its addresses?
 
@@ -287,7 +295,8 @@ encrypted packets.
 
 - The measurements at home come from the viewer's Mac, not from the mini.
 - Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
-- The second socket on the same port, in the fork, and over IPv6 with public addresses, which the home does not have.
+- The second socket on the same port between two Macs in the fork itself, and over IPv6 with public addresses, which the home does not have.
+- A socket that macOS has really closed. No test can make it do so; the tests only pretend it.
 - **A test over SSH through Porthole can't reach other devices in the mini's network.** The script got "No route to host" when started over SSH, and worked
   when started in Terminal on the mini. This is most likely macOS's permission for the local network. Apple exempts Terminal, SSH, root and services, but
   our SSH connections are started by `rd-ssh` and not by macOS. `rdd` is a service, so this does not concern it.

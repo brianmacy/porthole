@@ -17,7 +17,7 @@
 ## Our fork
 
 [Our fork](https://github.com/brianmacy/tailscale-rs)'s `main` is upstream's `main` with these change sets merged, each on its own
-branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are from v0.7.1 with the first four.
+branch. Based on upstream's `0499070` since 2026-12-16; the results below are from v0.7.1 with the first four.
 
 | Branch | Change | Upstream |
 |---|---|---|
@@ -38,7 +38,9 @@ branch. Based on upstream's `850e4b7` since 2026-12-14; the results below are fr
 | `derp-tolerate-frames` | skips unknown and short messages of a DERP server | |
 | `control-input-limits` | survives keys and names that move to another device, and refuses huge messages from Tailscale's server | |
 | `mirror-handshake-retries` | sends repeated post-quantum handshakes through DERP too | |
-| `rebind-blocked-socket` | opens a UDP socket again, on the same port, when macOS has closed it or blocks a peer | |
+| `rebind-blocked-socket` | opens a UDP socket again, on the same port, when macOS has closed it, and an extra one for a peer that macOS blocks, see [ADR 0017](0017-finding-a-direct-path.md#2b-repairing-one-peer) | tailscale/tailscale#23124 |
+| `fixed-udp-port` | uses the UDP port in the settings, see [ADR 0017](0017-finding-a-direct-path.md#1-a-fixed-port) | |
+| `path-changes` | logs when a peer is reached in another way, and when the home region changes, see [ADR 0017](0017-finding-a-direct-path.md#2-seeing-the-path) | |
 | `derp-disco-pings` | answers pings that arrive through DERP, so that `tailscale ping` works without a direct path | |
 | `quiet-unreachable-endpoints` | does not warn about addresses of peers that can't be reached from here | |
 | `peer-key-change` | starts from scratch with a peer whose key has changed | |
@@ -58,9 +60,10 @@ Versions are upstream's number and the number of our release on top of it, such 
 Tailscale, and the release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The tag has no `v` in front, because
 upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
 raise the version there, tag it, and change the tag here. To try a change before that, build with
-`--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`. If the fork already has
-the next version, run `cargo update tailscale` with the same `--config` first. Otherwise Cargo builds the tagged version without an
-error.
+`--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`, always after the subcommand, because
+`cargo clippy` ignores it before. If the fork already has the next version, run `cargo update tailscale` with the same `--config` first, and again after
+each command without it, such as `cargo fmt`, which puts the tagged version back into `Cargo.lock`. Otherwise Cargo builds that one, with only
+a warning.
 
 ### Compared with Tailscale 1.106.5
 
@@ -92,6 +95,8 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | A blocked way back to one peer stayed blocked as long as we sent to it, see [below](#through-the-relay-and-switching-networks) | 42 s through DERP after the viewer changed its network, although the direct path was there | fixed in `0.8.0+brianmacy.6` |
 | Pings through DERP were not answered | `tailscale ping` timed out without a direct path. Connections worked | fixed in `0.8.0+brianmacy.6` |
 | Each address without a route was logged every 5 s | filled the log | fixed in `0.8.0+brianmacy.6` |
+| A blocked peer was only repaired while no other peer was reached directly | a viewer stayed on DERP while another device was connected | fixed in `0.8.0+brianmacy.9` |
+| The UDP port was a different one after every start | no router could have a rule for it. Go has the setting too | fixed in `0.8.0+brianmacy.9` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 
@@ -186,9 +191,9 @@ before our socket has sent one there, macOS blocks that address for this socket 
 | opens the socket again on the same port and sends at once | works in both directions, also while the other side sends 20 times per second |
 | opens a socket on another port | the other Mac's firewall blocks the unknown port |
 
-So the fork opens the socket again on the same port, at most every 5 s, as the official client does. Unlike that, it only does so
-while no peer is reached directly, because the new socket would be blocked for the others.
-[ADR 0017](0017-finding-a-direct-path.md#2b-repairing-one-peer) proposes a repair for one peer alone, and has more measurements of the block.
+So the fork opened the socket again on the same port, at most every 5 s, as the official client does, and only while no peer was
+reached directly, because the new socket would be blocked for the others. Since `0.8.0+brianmacy.9` it repairs the one peer alone, see
+[ADR 0017](0017-finding-a-direct-path.md#2b-repairing-one-peer), which also has more measurements of the block.
 
 ## Against the pass criteria
 
