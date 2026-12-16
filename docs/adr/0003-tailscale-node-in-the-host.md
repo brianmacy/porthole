@@ -57,6 +57,7 @@ branch. Based on upstream's `0499070` since 2026-12-16; the results below are fr
 | `netcheck-stun` | finds all outside addresses as Go does; based on the fork's `main` with the branches above, see [ADR 0017](0017-finding-a-direct-path.md#3-stun-as-in-go) | |
 | `derp-home-region` | chooses the DERP region again and again as Go does; based on `netcheck-stun`, see [ADR 0017](0017-finding-a-direct-path.md#4-the-derp-region) | #512 |
 | `port-mapping` | asks the router for a port, and waits for the end when the node shuts down; based on `derp-home-region`, see [ADR 0017](0017-finding-a-direct-path.md#5-port-mapping) | |
+| `post-quantum-default` | leaves the classical handshake out by default, with `classical-fallback` to bring it back; based on `port-mapping`, see [ADR 0009](0009-post-quantum.md) | |
 | `netmon-linux-dumps` | finds all addresses and routes on Linux, which the tests of the port mapping need | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
