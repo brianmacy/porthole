@@ -1,8 +1,8 @@
 # ADR 0017: Finding a direct path
 
 - **Status:** design approved by the owner (2026-12-15), and [step 2b](#2b-repairing-one-peer) after it, on the same day.
-  Steps 1, 2 and 2b are built (2026-12-16), in the fork's `0.8.0+brianmacy.9`, but not yet tried on the mini. The steps are in the
-  [plan](../connectivity-plan.md)
+  Steps 1, 2 and 2b are built (2026-12-16), in the fork's `0.8.0+brianmacy.9`, and the fix for [the node that hung](#the-node-that-hung) in
+  `0.8.0+brianmacy.10`. Neither has been tried on the mini yet. The steps are in the [plan](../connectivity-plan.md)
 - **Closes:** the open rows of [ADR 0003](0003-tailscale-node-in-the-host.md#finding-a-direct-path-compared-with-go)
 
 ## Decision
@@ -55,6 +55,43 @@ any free port, so there is nothing to make a rule for. The official client has t
 publishes addresses on both lines.
 
 TCP, which carries DERP, could not be measured this way.
+
+## The node that hung
+
+On 2026-12-15 at 5:35 PM ET the mini's node stopped answering pings, and every connection went through DERP from then on, also at home. The
+service kept running. Three faults of upstream's code led to each other:
+
+1. When Tailscale's server did not answer an update, the node connected again but kept the old connection's list of devices. The server allows one, ended
+   the old one, and that made the node connect again. This went on for 48 minutes, every 20 to 100 s.
+2. Each time, the node subscribed once more to its own news about DERP regions. So one change was sent to the server once for every past reconnect.
+3. The parts of the node send each other messages over a bus, and both the bus and each part had room for 64. With both full, they waited for each other.
+
+A replay with a server on the same Mac hangs the old version within 10 s of the first change, for good. The log of the mini fits it, but is not detailed
+enough to prove that it was the same.
+
+**Fixed** in the branch `control-reconnect-hang`: the old list ends with its connection, a new subscription replaces the old one, and the bus no longer waits for a
+part that is slow. What that part has no room for goes into a queue of its own, with a limit:
+
+| Message | When too many wait | Price |
+|---|---|---|
+| a state, such as the latency of the regions or the best path | only the newest stays | a part may never see the states in between |
+| a packet, such as a ping of a peer | of more than 256, the oldest are dropped, and the log says how many | during a flood, pings of others get lost too |
+| a list of devices, of which each change counts | its sender waits, which nobody else does for | Tailscale's server has to wait while we are busy |
+
+**A queue without a limit** would have been simpler, but then a peer that floods the node could take all memory.
+
+A test of a whole node under a flood showed that this was already so before the bus: the queues for packets had no limit, and reading from the
+socket did not end while more came. The branch `bounded-packet-queues` limits both. Measured on the viewer's Mac with four senders on the same
+Mac, about 5 million packets in 20 s, and 10 honest pings per second:
+
+| Flood | Before: memory | Before: pings answered | After: memory | After: pings answered |
+|---|---|---|---|---|
+| pings of a stranger | 924 MB | almost nothing ran | 9 MB | 142 of 198 |
+| junk | 4.3 GB | 3 of 83 | 23 MB | 171 of 198 |
+| pings of a peer | 4.3 GB | 1 of 193, and none in the 3 s after it | 24 MB | 110 of 197 |
+
+After the flood all pings are answered at once. The limits cost no speed: two nodes on one Mac reach 570 to 690 Mbit/s over TCP and lose nothing at
+500 Mbit/s over UDP, with and without them.
 
 ## What macOS's firewall allows
 
@@ -293,6 +330,8 @@ encrypted packets.
 
 ## Not tested or not explained
 
+- That the hang on the mini was the one in our replay, and why Tailscale's server did not answer that first update.
+- Two requests to Tailscale's server still have no time limit. If it kept a connection open and never answered, the node would wait.
 - The measurements at home come from the viewer's Mac, not from the mini.
 - Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
 - The second socket on the same port between two Macs in the fork itself, and over IPv6 with public addresses, which the home does not have.

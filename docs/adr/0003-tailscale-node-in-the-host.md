@@ -52,6 +52,8 @@ branch. Based on upstream's `0499070` since 2026-12-16; the results below are fr
 | `go-field-names` | reads a device's details under the names and types that Go uses | |
 | `escaped-register-strings` | reads escaped characters in the answer to a registration | |
 | `selfsigned-hash-size` | reads the certificate hash of a DERP server of your own | |
+| `control-reconnect-hang` | survives many reconnects to Tailscale's server, see [ADR 0017](0017-finding-a-direct-path.md#the-node-that-hung) | |
+| `bounded-packet-queues` | limits the memory for packets that wait; based on the fork's `main` with the branch above, not on upstream's | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
@@ -97,6 +99,8 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Each address without a route was logged every 5 s | filled the log | fixed in `0.8.0+brianmacy.6` |
 | A blocked peer was only repaired while no other peer was reached directly | a viewer stayed on DERP while another device was connected | fixed in `0.8.0+brianmacy.9` |
 | The UDP port was a different one after every start | no router could have a rule for it. Go has the setting too | fixed in `0.8.0+brianmacy.9` |
+| After many reconnects to Tailscale's server, two parts of the node could wait for each other forever | the node was no longer reached directly, and everything went through DERP until a restart. Happened on 2026-12-15 | fixed in `0.8.0+brianmacy.10` |
+| Packets that came faster than they were handled took more and more memory, whoever sent them | 4 GB in 20 s in a test on one Mac, and nobody else got an answer. "Block all incoming connections" keeps strangers' UDP packets out, but not what comes through DERP | fixed in `0.8.0+brianmacy.10` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 

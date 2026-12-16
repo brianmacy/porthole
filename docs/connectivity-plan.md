@@ -1,7 +1,7 @@
 # Connectivity plan: more direct paths from away
 
-**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Steps 1, 2 and 2b are built (2026-12-16) and wait for
-their tests on the mini, which are the points under **Done when**. This file goes away when the plan is done, as the earlier ones did.
+**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Steps 1, 2 and 2b are built (2026-12-16), with the fix for
+[a node that hung](adr/0017-finding-a-direct-path.md#the-node-that-hung), and wait for their tests on the mini, which are the points under **Done when**. This file goes away when the plan is done, as the earlier ones did.
 
 Today almost every connection from away goes through Tailscale's relay (DERP), with a round trip of 90 to 100 ms instead of 8 to 9.
 
