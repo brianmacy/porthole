@@ -693,10 +693,11 @@ impl Desk {
     fn search(&mut self) {
         if !self.searching {
             self.searching = true;
-            let (programs, send) = (self.config.tailscale.clone(), self.send.clone());
+            let (config, send) = (self.config.tailnet.clone(), self.send.clone());
             tokio::spawn(async move {
+                let sources = tailnet::sources(&config);
                 // Nobody listens only while the program ends.
-                let _ = send.send(Event::Found(tailnet::find(&programs).await));
+                let _ = send.send(Event::Found(tailnet::find(&sources).await));
             });
         }
     }
@@ -848,12 +849,12 @@ impl Desk {
         info!(name = host.name, "connecting");
         let name = Name::new(self.name(&host).to_owned());
         let Host { id, address, .. } = host;
-        let tailscale = self.config.tailscale.clone();
+        let tailnet = self.config.tailnet.clone();
         let target = Target {
             name,
             address,
             key,
-            tailscale,
+            tailnet,
         };
         let size = self.config.window.into();
         let transport = self.config.transport.clone();
@@ -1132,8 +1133,12 @@ impl Desk {
             None => return message("Looking for your Macs", String::new(), &[]),
             Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), set_up),
             Some(Ok(None)) => {
-                let text =
-                    "To reach your other Macs, install the Tailscale app on this Mac and sign in.";
+                let text = if cfg!(feature = "taillight") {
+                    "To reach your other Macs, install the Tailscale app or Taillight on this Mac, sign in and \
+                     connect."
+                } else {
+                    "To reach your other Macs, install the Tailscale app on this Mac and sign in."
+                };
                 let buttons = [&[(OPEN_TAILSCALE, "Open Tailscale")], set_up].concat();
                 return message("Tailscale isn’t connected", text.to_owned(), &buttons);
             }

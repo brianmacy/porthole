@@ -98,11 +98,31 @@ frame, are the pictures in the README.
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
 
+### Taillight
+
+The viewer asks the Tailscale apps that `tailnet.ask` in [config/viewer.yaml](../config/viewer.yaml) names, in that order, and
+uses the first one that is connected: Tailscale's own app through its command, and Taillight, a Tailscale app on tailscale-rs,
+through its library (`taillight-client`). The second needs the `taillight` feature, which is off: Taillight is not published yet,
+and its library is found beside this repository (`../tailscale-rs-app`). Builds without the feature don't ask Taillight, but Cargo
+reads that folder for every build while the dependency is a path; once Taillight is published, it becomes a tagged Git dependency.
+
+```bash
+cargo test -p viewer --features taillight
+FEATURES=viewer/taillight package/build.sh
+```
+
+The library asks Taillight's extension over XPC, on its Mach service, and fails at once if Taillight is missing or stopped; the
+viewer then asks the next app. The extension answers only programs signed by its team (`tailnet.taillight.team`), so only a
+Porthole signed with that Developer ID sees Taillight: not `package/build.sh -`, and not `cargo test`. The viewer needs no
+entitlement for it, since it is not sandboxed: the team's signature is what the extension checks. The tests run Taillight's side in
+the test process, over XPC, with the messages of Taillight's extension.
+
 ### Tests that need more than a Mac
 
 | Test | Needs | In CI |
 |---|---|---|
 | `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
+| Porthole built with `FEATURES=viewer/taillight package/build.sh`, opened | Taillight on this Mac, connected, and Tailscale's own app stopped or missing: the list shows the Macs | not run: a runner has no tailnet |
 | `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
 | `crashes_in_a_task` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |

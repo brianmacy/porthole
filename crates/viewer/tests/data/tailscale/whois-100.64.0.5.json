@@ -1,0 +1,19 @@
+{
+  "Node": {
+    "ID": 5,
+    "StableID": "n5CNTRL",
+    "Name": "imac.example.ts.net.",
+    "User": 7,
+    "Addresses": [
+      "100.64.0.5/32"
+    ],
+    "Hostinfo": {
+      "OS": "macOS",
+      "Hostname": "imac"
+    }
+  },
+  "UserProfile": {
+    "ID": 7,
+    "LoginName": "me@example.com"
+  }
+}
