@@ -107,6 +107,9 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | After many reconnects to Tailscale's server, two parts of the node could wait for each other forever | the node was no longer reached directly, and everything went through DERP until a restart. Happened on 2026-12-15 | fixed in `0.8.0+brianmacy.10` |
 | Packets that came faster than they were handled took more and more memory, whoever sent them | 4 GB in 20 s in a test on one Mac, and nobody else got an answer. "Block all incoming connections" keeps strangers' UDP packets out, but not what comes through DERP | fixed in `0.8.0+brianmacy.10` |
 | Shutting the node down returned before it had cleaned up | none until the port mapping, which has to be removed then | fixed in `0.8.0+brianmacy.13` |
+| A node kept using the connection of a peer that had restarted and no longer knew it | a viewer whose node went on running could not reach the host for up to 3 minutes after `rdd` had started again. With two local nodes 112 s, now 0.2 s, or 15.5 s if Tailscale's server does not tell about the restart | fixed in `0.8.0+brianmacy.15`, on the side that did not restart |
+| A direct path that answered was used only from the next search on | traffic went through DERP for 5 s after each start and each idle time. Now 0.02 s between two local nodes | fixed in `0.8.0+brianmacy.15` |
+| Two nodes with this library answered each other's keepalives | the viewer's and the host's node never went idle and searched for paths forever, once they had been connected | fixed in `0.8.0+brianmacy.15` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 

@@ -346,7 +346,9 @@ encrypted packets.
 
 ## Not tested or not explained
 
-- Steps 1 to 5 on the mini, with the firewall and the two lines of the home network.
+- Steps 1 to 5 on the mini for longer. They run there since 2026-12-16. The first direct path was there 4 s after the start, with the firewall on "Block all", and the
+  router had no public address, so nothing was mapped. The use of both lines of the home network was not looked at.
+- Why the first connections after that start failed for 75 s. The bug with restarted peers, fixed in the fork's `0.8.0+brianmacy.15`, fits, but nobody recorded which it was.
 - That the hang on the mini was the one in our replay, and why Tailscale's server did not answer that first update.
 - Two requests to Tailscale's server still have no time limit. If it kept a connection open and never answered, the node would wait.
 - The measurements at home come from the viewer's Mac, not from the mini.
