@@ -3,6 +3,7 @@
 use std::{
     convert::Infallible,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -25,9 +26,11 @@ use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::spawn_blocking,
-    time::{sleep, timeout},
+    time::{sleep, sleep_until, timeout},
 };
 use tracing::{debug, enabled, info, warn};
+
+use crate::tailnet::{self, Way};
 
 /// For the first answer of a host.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -48,6 +51,8 @@ const WORTH_TELLING: u64 = 10_000_000;
 const TELL_EVERY: Duration = Duration::from_millis(500);
 /// How long the title says that copying has failed.
 const TELL_FAILURE: Duration = Duration::from_secs(10);
+/// How often to ask Tailscale how the host is reached. Also before the first time, since a direct way takes a moment to find.
+const ASK_WAY_EVERY: Duration = Duration::from_secs(5);
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
@@ -77,6 +82,8 @@ pub struct Target {
     pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
+    /// Where Tailscale's command may be.
+    pub tailscale: Vec<PathBuf>,
 }
 
 /// This Mac's clipboard, for a host.
@@ -233,7 +240,7 @@ async fn run(
             let result = show(
                 connection,
                 size,
-                (&window, &target.name),
+                (&window, &target),
                 &painter,
                 &sharing,
                 &mut input,
@@ -432,7 +439,7 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
 async fn show(
     connection: &Connection,
     size: Size,
-    (window, name): (&Window, &Name),
+    (window, target): (&Window, &Target),
     painter: &Arc<Mutex<Painter>>,
     sharing: &Sharing,
     input: &mut mpsc::UnboundedReceiver<Event>,
@@ -449,7 +456,7 @@ async fn show(
         _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
-    window.set_title(&name.get());
+    window.set_title(&target.name.get());
     window.set_message(None);
 
     // Nothing typed before there was a picture may reach the host.
@@ -504,11 +511,14 @@ async fn show(
             clipboard.receive_bulk(mux::read(&mut from_host).await?);
         }
     };
+    let (send_way, way) = watch::channel(None);
+    let set_title = |title: &str| window.set_title(title);
     let result: Result<()> = tokio::select! {
         result = incoming => result,
         result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
         never = share(clipboard, sharing, ready, window) => match never {},
-        never = tell(window, name, progress) => match never {},
+        never = tell(set_title, &target.name, progress, way) => match never {},
+        never = follow_way(target, send_way) => match never {},
         result = mux::send_bulk(connection, bulk) => result,
         result = pieces => result,
     };
@@ -561,38 +571,68 @@ async fn share(
     }
 }
 
-/// Shows in the window's title how copying something large is doing.
+/// Asks again and again how the host is reached. Sends every answer, also if it is the same.
+async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infallible {
+    loop {
+        sleep(ASK_WAY_EVERY).await;
+        let way = match tailnet::way(&target.tailscale, target.address.ip()).await {
+            Ok(way) => way,
+            Err(e) => {
+                debug!("asking for the way: {e:#}");
+                None
+            }
+        };
+        let before = send.send_replace(way);
+        if way != before {
+            info!(?way, "the way to the host");
+        }
+    }
+}
+
+/// Shows in the window's title how copying something large is doing, and whether a relay slows everything down.
 async fn tell(
-    window: &Window,
+    set_title: impl Fn(&str),
     name: &Name,
     mut progress: watch::Receiver<Option<Progress>>,
+    mut way: watch::Receiver<Option<Way>>,
 ) -> Infallible {
-    let mut told = false;
+    let mut told = name.get();
+    let mut copying = None;
+    let mut forget_failure = None;
     loop {
-        // The sender lives as long as the window.
-        let _ = progress.changed().await;
-        let now = *progress.borrow_and_update();
-        let words = now.and_then(describe);
-        if words.is_none() && !told {
-            continue;
-        }
-        let name = name.get();
-        match &words {
-            Some(words) => window.set_title(&format!("{name}: {words}")),
-            None => window.set_title(&name),
-        }
-        told = words.is_some();
-        if now == Some(Progress::Failed) {
-            // Unless there is something newer to tell.
-            if timeout(TELL_FAILURE, progress.changed()).await.is_err() {
-                window.set_title(&name);
-                told = false;
-            } else {
-                progress.mark_changed();
+        // The senders live as long as the window and the connection.
+        tokio::select! {
+            _ = progress.changed() => {
+                let now = *progress.borrow_and_update();
+                copying = now.and_then(describe);
+                forget_failure = (now == Some(Progress::Failed)).then(|| Instant::now() + TELL_FAILURE);
             }
-        } else {
+            _ = way.changed() => {}
+            () = sleep_until(forget_failure.unwrap_or_else(Instant::now).into()), if forget_failure.is_some() => {
+                copying = None;
+                forget_failure = None;
+            }
+        }
+        let now = title(&name.get(), copying.as_deref(), *way.borrow_and_update());
+        if now != told {
+            set_title(&now);
+            told = now;
             sleep(TELL_EVERY).await;
         }
+    }
+}
+
+fn title(name: &str, copying: Option<&str>, way: Option<Way>) -> String {
+    let way = match way {
+        Some(Way::Relay) => Some("through Tailscale’s relay"),
+        Some(Way::PeerRelay) => Some("through a relay in your tailnet"),
+        Some(Way::Direct) | None => None,
+    };
+    let words: Vec<_> = copying.into_iter().chain(way).collect();
+    if words.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}: {}", words.join("; "))
     }
 }
 
@@ -801,6 +841,60 @@ mod tests {
             moving(1_500_000_000, 1_500_000_000).as_deref(),
             Some(expected)
         );
+    }
+
+    #[test]
+    fn the_title_tells_of_relays() {
+        assert_eq!(title("mini", None, None), "mini");
+        assert_eq!(title("mini", None, Some(Way::Direct)), "mini");
+        let relayed = title("mini", None, Some(Way::Relay));
+        assert_eq!(relayed, "mini: through Tailscale’s relay");
+        let both = title("mini", Some("copying failed"), Some(Way::Relay));
+        assert_eq!(both, "mini: copying failed; through Tailscale’s relay");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_title_follows_copying_and_the_way() {
+        let (titles, mut shown) = mpsc::unbounded_channel();
+        let (send_progress, progress) = watch::channel(None);
+        let (send_way, way) = watch::channel(None);
+        let name = Name::new("mini".to_owned());
+        let its_name = name.clone();
+        tokio::spawn(async move {
+            let set_title = move |title: &str| titles.send(title.to_owned()).unwrap();
+            tell(set_title, &its_name, progress, way).await
+        });
+
+        send_way.send_replace(Some(Way::Direct));
+        sleep(TELL_EVERY).await;
+        assert!(shown.try_recv().is_err(), "nothing new");
+
+        send_way.send_replace(Some(Way::Relay));
+        assert_eq!(
+            shown.recv().await.unwrap(),
+            "mini: through Tailscale’s relay"
+        );
+        // The same answer again.
+        send_way.send_replace(Some(Way::Relay));
+        sleep(TELL_EVERY * 2).await;
+        assert!(shown.try_recv().is_err(), "nothing new");
+
+        send_progress.send_replace(Some(Progress::Failed));
+        let both = "mini: copying failed; through Tailscale’s relay";
+        assert_eq!(shown.recv().await.unwrap(), both);
+        // Renaming puts only the name into the title, until the next answer.
+        name.set("attic".to_owned());
+        send_way.send_replace(Some(Way::Relay));
+        let both = "attic: copying failed; through Tailscale’s relay";
+        assert_eq!(shown.recv().await.unwrap(), both);
+        // The failure is forgotten after a while.
+        assert_eq!(
+            shown.recv().await.unwrap(),
+            "attic: through Tailscale’s relay"
+        );
+
+        send_way.send_replace(Some(Way::Direct));
+        assert_eq!(shown.recv().await.unwrap(), "attic");
     }
 
     #[test]

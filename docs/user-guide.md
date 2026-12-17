@@ -66,6 +66,9 @@ A YubiKey that types its code works like your keyboard: click into the window an
 
 The other Mac's screen has the size of your window, and follows when you resize it.
 
+If the title says **through Tailscale’s relay**, your Macs have not found a direct way to each other. Everything works and is just as private,
+only slower. It often goes away by itself after some seconds, and in some networks, such as a phone's hotspot, it may stay.
+
 Windows that apps and the Finder open there appear without animations, which only look slow from far away. These are two settings of
 your account on that Mac, and they go back when the session ends. What you have set yourself, Porthole leaves alone. The Dock still shows its own animation
 when you minimize a window or bring it back.

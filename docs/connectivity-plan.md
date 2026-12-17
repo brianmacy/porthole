@@ -1,7 +1,7 @@
 # Connectivity plan: more direct paths from away
 
-**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Nothing is built yet. This file goes away when the plan is
-done, as the earlier ones did.
+**Status:** the design is approved (2026-12-15, [ADR 0017](adr/0017-finding-a-direct-path.md)). Steps 1, 2 and 2b are built (2026-12-16), with the fix for
+[a node that hung](adr/0017-finding-a-direct-path.md#the-node-that-hung), and wait for their tests on the mini, which are the points under **Done when**. This file goes away when the plan is done, as the earlier ones did.
 
 Today almost every connection from away goes through Tailscale's relay (DERP), with a round trip of 90 to 100 ms instead of 8 to 9.
 
@@ -60,7 +60,7 @@ Going from home to the hotspot and back while connected has to work as well as i
 
 ## 2. See the path
 
-- **Fork:** one INFO line for each change, from `path_discoverer.rs` and `multiderp`, under one log target.
+- **Fork:** one INFO line for each change, from `path_discoverer.rs` and `derp_latency.rs`, under the log target `ts_runtime::path`.
 - **Porthole:** that target in `log` of `daemon.yaml`. In the viewer, `Peer` in `tailnet.rs` reads `CurAddr`, `Relay` and `PeerRelay` of
   `tailscale status --json`, and `session.rs` puts the words into the title, together with those for copying. A line in the user guide.
 - **Tests:** real answers of `tailscale status`, with made-up names and addresses: direct, relay, not connected yet. One line for each change and none without one.
@@ -70,10 +70,10 @@ Going from home to the hotspot and back while connected has to work as well as i
 
 - **Tried first, between the two Macs,** on 2026-12-15 with a script: it works in both directions, over IPv4 and link-local IPv6, see
   [ADR 0017](adr/0017-finding-a-direct-path.md#what-macoss-firewall-allows).
-- **Fork:** `Socket::bind` in `ts_runtime/src/direct.rs` sets `SO_REUSEPORT`. `send` looks for a socket of that address first. `should_rebind` asks whether
-  the socket is dead and no longer looks at `has_direct_path`. The limits are in [ADR 0017](adr/0017-finding-a-direct-path.md#2b-repairing-one-peer).
+- **Fork:** `send` in `ts_runtime/src/direct.rs` looks for a socket of that address first. If sending fails, it asks whether the shared socket is dead, and
+  opens either that one again or one for the address. The limits are in [ADR 0017](adr/0017-finding-a-direct-path.md#2b-repairing-one-peer).
 - **Tests:** a connected socket gets the packets of its address and the shared one all others; the limits on number, time and repeats; a change of network closes them; a
-  dead socket is opened again on the same port; another user can't open the port.
+  dead socket is opened again on the same port; no other socket can open the port. One test uses the Mac's real firewall if it blocks everything.
 - **Done when,** on the mini, with a second device connected directly: the viewer goes to the hotspot and back, is direct again within 10 s, and the
   second device's path does not change in the log.
 

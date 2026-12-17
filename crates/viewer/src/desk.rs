@@ -848,7 +848,13 @@ impl Desk {
         info!(name = host.name, "connecting");
         let name = Name::new(self.name(&host).to_owned());
         let Host { id, address, .. } = host;
-        let target = Target { name, address, key };
+        let tailscale = self.config.tailscale.clone();
+        let target = Target {
+            name,
+            address,
+            key,
+            tailscale,
+        };
         let size = self.config.window.into();
         let transport = self.config.transport.clone();
         let shares_clipboard = self.shares_clipboard.subscribe();

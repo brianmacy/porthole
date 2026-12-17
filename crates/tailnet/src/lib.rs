@@ -29,6 +29,8 @@ pub struct Config {
     /// The node's own keys. Keep it private.
     state_file: PathBuf,
     port: u16,
+    /// For the packets between the nodes, so that a router can have a rule for them. If it is taken, the node uses another one.
+    udp_port: u16,
     udp_buffer_bytes: usize,
     udp_buffer_datagrams: usize,
     /// Datagrams waiting between QUIC and the node.
@@ -77,6 +79,7 @@ pub async fn join(
     settings.ssh_host_keys = identity.ssh_host_keys;
     settings.requested_hostname = Some(identity.name);
     settings.requested_tags = identity.tags;
+    settings.udp_port = config.udp_port;
     settings.udp_buffer_size = config.udp_buffer_bytes;
     settings.udp_message_count = config.udp_buffer_datagrams;
 

@@ -30,6 +30,16 @@ pub struct Host {
     pub owner: Option<String>,
 }
 
+/// How packets get to a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Direct,
+    /// Through another device of the tailnet.
+    PeerRelay,
+    /// Through one of Tailscale's relays, which are slower.
+    Relay,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Tailnet {
     /// The login name of whoever uses this Mac.
@@ -73,9 +83,30 @@ struct Peer {
     addresses: Option<Vec<IpAddr>>,
     #[serde(default)]
     online: bool,
+    /// Whether there was traffic lately.
+    #[serde(default)]
+    active: bool,
+    /// Where it is reached directly, or nothing.
+    #[serde(default)]
+    cur_addr: String,
+    #[serde(default)]
+    peer_relay: String,
 }
 
 impl Peer {
+    /// `None` without traffic. `Relay` says nothing: it is always there, also if it is not used.
+    fn way(&self) -> Option<Way> {
+        if !self.active {
+            None
+        } else if !self.cur_addr.is_empty() {
+            Some(Way::Direct)
+        } else if !self.peer_relay.is_empty() {
+            Some(Way::PeerRelay)
+        } else {
+            Some(Way::Relay)
+        }
+    }
+
     fn name(&self) -> String {
         let name = self.dns_name.split('.').next().filter(|n| !n.is_empty());
         name.unwrap_or(&self.host_name).to_owned()
@@ -109,9 +140,30 @@ fn port(app: &str) -> Option<u16> {
     words.next()?.strip_prefix("port/")?.parse().ok()
 }
 
+impl Status {
+    fn way(&self, address: IpAddr) -> Option<Way> {
+        let mut peers = self.peer.iter().flat_map(BTreeMap::values);
+        let is_it = |peer: &&Peer| peer.addresses.iter().flatten().any(|&ip| ip == address);
+        peers.find(is_it)?.way()
+    }
+}
+
+fn installed(programs: &[PathBuf]) -> Option<&PathBuf> {
+    programs.iter().find(|program| program.exists())
+}
+
+/// `None` if Tailscale does not know, for example without any traffic.
+pub async fn way(programs: &[PathBuf], address: IpAddr) -> Result<Option<Way>> {
+    let Some(program) = installed(programs) else {
+        return Ok(None);
+    };
+    let status: Status = ask(program, &["status", "--json"]).await?;
+    Ok(status.way(address))
+}
+
 /// `None` if Tailscale is missing or not connected.
 pub async fn find(programs: &[PathBuf]) -> Result<Option<Tailnet>> {
-    let Some(program) = programs.iter().find(|program| program.exists()) else {
+    let Some(program) = installed(programs) else {
         return Ok(None);
     };
     let status: Status = ask(program, &["status", "--json"]).await?;
@@ -216,6 +268,38 @@ mod tests {
         }
     }
 
+    /// What Tailscale 1.106.4 answers, with other names and addresses, and only the fields about the way.
+    #[test]
+    fn it_knows_the_way() {
+        let status = |fields: &str| -> Status {
+            let answer = format!(
+                r#"{{"BackendState": "Running", "Self": null, "User": null, "Peer": {{
+                    "nodekey:01": {{"ID": "n1", "HostName": "other", "OS": "linux", "UserID": 1, "Online": true,
+                        "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"],
+                        "CurAddr": "192.0.2.1:41641", "Relay": "nyc", "PeerRelay": "", "Active": true}},
+                    "nodekey:02": {{"ID": "n2", "HostName": "mini", "OS": "", "UserID": 1, "Online": true,
+                        "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"], {fields}}}
+                }}}}"#
+            );
+            serde_json::from_str(&answer).unwrap()
+        };
+        let way = |fields| status(fields).way("100.64.0.2".parse().unwrap());
+
+        let direct =
+            r#""CurAddr": "192.0.2.2:41642", "Relay": "nyc", "PeerRelay": "", "Active": true"#;
+        assert_eq!(way(direct), Some(Way::Direct));
+        let relay = r#""CurAddr": "", "Relay": "nyc", "PeerRelay": "", "Active": true"#;
+        assert_eq!(way(relay), Some(Way::Relay));
+        let peer_relay =
+            r#""CurAddr": "", "Relay": "nyc", "PeerRelay": "192.0.2.3:7777:vni:1", "Active": true"#;
+        assert_eq!(way(peer_relay), Some(Way::PeerRelay));
+        let idle = r#""CurAddr": "", "Relay": "nyc", "PeerRelay": "", "Active": false"#;
+        assert_eq!(way(idle), None);
+
+        let unknown = status(direct).way("100.64.0.3".parse().unwrap());
+        assert_eq!(unknown, None);
+    }
+
     /// Needs a connected Tailscale app: `cargo test -p viewer -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore = "depends on this Mac's tailnet"]
@@ -228,5 +312,9 @@ mod tests {
             tailnet.hosts.len(),
             tailnet.others.len()
         );
+        for host in &tailnet.hosts {
+            let way = way(&config.tailscale, host.address.ip()).await.unwrap();
+            println!("online: {}, way: {way:?}", host.online);
+        }
     }
 }
