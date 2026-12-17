@@ -186,6 +186,9 @@ says so under **Settings → Updates**. Move the app to Applications first.
 
 - **Only your tailnet can reach it.** Porthole's node on the other Mac answers only Tailscale users on your list. For everybody
   else the packets are dropped before any cryptography. The firewall can stay shut, and no program of Porthole listens on a port.
+- **Porthole may ask your router to open one port.** It leads only to Porthole's encrypted connection, which does not answer
+  strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the router for a direct
+  connection** in **Settings → This Mac**.
 - **Two locks.** The Tailscale user on the list, and then the macOS password. A device of an allowed user sees only the login page
   or the lock screen. The other Mac remembers it only after somebody has logged in from it.
 - **The code protects you from impersonators.** The first time, you compare the code of the other Mac. After that Porthole accepts

@@ -11,7 +11,8 @@ The newest release only.
 
 ## What Porthole is meant to withstand
 
-- Somebody on the internet, or in your own network, cannot reach the other Mac through Porthole at all.
+- Somebody on the internet, or in your own network, gets no answer from the other Mac through Porthole. If the firewall blocks all
+  incoming connections, their packets do not even reach Porthole.
 - A device on your tailnet whose user is not on the list gets no answer.
 - A device whose user is on the list sees the login page or the lock screen, and needs a macOS password to get further.
 - Somebody who records the traffic cannot read it later, not even with a quantum computer.

@@ -54,6 +54,11 @@ branch. Based on upstream's `0499070` since 2026-12-16; the results below are fr
 | `selfsigned-hash-size` | reads the certificate hash of a DERP server of your own | |
 | `control-reconnect-hang` | survives many reconnects to Tailscale's server, see [ADR 0017](0017-finding-a-direct-path.md#the-node-that-hung) | |
 | `bounded-packet-queues` | limits the memory for packets that wait; based on the fork's `main` with the branch above, not on upstream's | |
+| `netcheck-stun` | finds all outside addresses as Go does; based on the fork's `main` with the branches above, see [ADR 0017](0017-finding-a-direct-path.md#3-stun-as-in-go) | |
+| `derp-home-region` | chooses the DERP region again and again as Go does; based on `netcheck-stun`, see [ADR 0017](0017-finding-a-direct-path.md#4-the-derp-region) | #512 |
+| `port-mapping` | asks the router for a port, and waits for the end when the node shuts down; based on `derp-home-region`, see [ADR 0017](0017-finding-a-direct-path.md#5-port-mapping) | |
+| `post-quantum-default` | leaves the classical handshake out by default, with `classical-fallback` to bring it back; based on `port-mapping`, see [ADR 0009](0009-post-quantum.md) | |
+| `netmon-linux-dumps` | finds all addresses and routes on Linux, which the tests of the port mapping need | |
 
 Upstream accepts code only from Tailscale's employees for now, so the fork is where these live. When upstream solves one itself, its
 branch goes away.
@@ -101,6 +106,12 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | The UDP port was a different one after every start | no router could have a rule for it. Go has the setting too | fixed in `0.8.0+brianmacy.9` |
 | After many reconnects to Tailscale's server, two parts of the node could wait for each other forever | the node was no longer reached directly, and everything went through DERP until a restart. Happened on 2026-12-15 | fixed in `0.8.0+brianmacy.10` |
 | Packets that came faster than they were handled took more and more memory, whoever sent them | 4 GB in 20 s in a test on one Mac, and nobody else got an answer. "Block all incoming connections" keeps strangers' UDP packets out, but not what comes through DERP | fixed in `0.8.0+brianmacy.10` |
+| Shutting the node down returned before it had cleaned up | none until the port mapping, which has to be removed then | fixed in `0.8.0+brianmacy.13` |
+| A node kept using the connection of a peer that had restarted and no longer knew it | a viewer whose node went on running could not reach the host for up to 3 minutes after `rdd` had started again. With two local nodes 112 s, now 0.2 s, or 15.5 s if Tailscale's server does not tell about the restart | fixed in `0.8.0+brianmacy.15`, on the side that did not restart |
+| A direct path that answered was used only from the next search on | traffic went through DERP for 5 s after each start and each idle time. Now 0.02 s between two local nodes | fixed in `0.8.0+brianmacy.15` |
+| Two nodes with this library answered each other's keepalives | the viewer's and the host's node never went idle and searched for paths forever, once they had been connected | fixed in `0.8.0+brianmacy.15` |
+| Packets that came in several fragments were dropped | none seen; a large packet that a peer had to split would not have arrived | fixed in `0.8.0+brianmacy.16` |
+| The node did not answer pings, and a rule for single ports kept them out | `ping` and `tailscale ping --icmp` to the host timed out, although connections worked: 0 of 4 answered, now 5 of 5 | fixed in `0.8.0+brianmacy.18` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 
@@ -130,14 +141,14 @@ bulletins, so they missed features that the fork never had. This one compares fe
 
 At home, `tailscale netcheck` says `MappingVariesByDestIP: true`, and there is no IPv6. This ADR first blamed a router that gives each
 destination a new outside port. That was wrong: the outer of two routers spreads the traffic over two internet lines, see
-[ADR 0017](0017-finding-a-direct-path.md#what-is-wrong-at-home). That ADR also has the design for each open row.
+[ADR 0017](0017-finding-a-direct-path.md#what-is-wrong-at-home). That ADR also has the design for each row. The second column is how the fork was then.
 
 | Tailscale's Go client | The fork | What it means for us | Status |
 |---|---|---|---|
-| Asks the router for a fixed port, with UPnP, NAT-PMP or PCP | does not; upstream lists port mapping as coming soon | nothing at home, where the inner router has no public address; helps in homes with one router | [planned](0017-finding-a-direct-path.md#5-port-mapping) |
-| Asks several DERP servers for its outside address, over IPv4 and IPv6, and so notices a router that changes the port | asks over IPv4 only, every 20 s, and stops at the first server that answers | the mini publishes the address of only one line, perhaps not the one that its packets take | [planned](0017-finding-a-direct-path.md#3-stun-as-in-go) |
+| Asks the router for a fixed port, with UPnP, NAT-PMP or PCP | does not; upstream lists port mapping as coming soon | nothing at home, where the inner router has no public address; helps in homes with one router | [built](0017-finding-a-direct-path.md#5-port-mapping) in `0.8.0+brianmacy.13` |
+| Asks several DERP servers for its outside address, over IPv4 and IPv6, and so notices a router that changes the port | asks over IPv4 only, every 20 s, and stops at the first server that answers | the mini publishes the address of only one line, perhaps not the one that its packets take | [built](0017-finding-a-direct-path.md#3-stun-as-in-go) in `0.8.0+brianmacy.11` |
 | Peer relays: a device of the tailnet passes packets on when no direct path works | not supported | DERP is the only way through | [deferred](0017-finding-a-direct-path.md#deferred-peer-relays) |
-| Measures the DERP regions again and again, and moves only to one that is clearly faster | measures once for each DERP map and keeps the fastest of that one measurement | after the outage on 2026-12-15 the mini stayed on a region that was 14 ms slower | [planned](0017-finding-a-direct-path.md#4-the-derp-region) |
+| Measures the DERP regions again and again, and moves only to one that is clearly faster | measures once for each DERP map and keeps the fastest of that one measurement | after the outage on 2026-12-15 the mini stayed on a region that was 14 ms slower | [built](0017-finding-a-direct-path.md#4-the-derp-region) in `0.8.0+brianmacy.12` |
 | Direct paths over IPv6 | the same: a second socket, and the device's IPv6 addresses | would give direct paths if the home network had IPv6 | the same |
 
 

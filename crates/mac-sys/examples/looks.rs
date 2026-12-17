@@ -182,6 +182,12 @@ fn draw(folder: &std::path::Path) -> Result<()> {
                 "For the same people. macOS still asks for a key or a password.",
                 switch(true),
             ),
+            row(
+                "Ask the router for a direct connection",
+                "Faster from some networks, if your router allows it. Opens a port on the router for Porthole’s encrypted \
+                 connection. Off: it may go through Tailscale’s relay instead.",
+                switch(true),
+            ),
         ],
     );
     let only_keyboard = Page {

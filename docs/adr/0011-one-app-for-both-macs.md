@@ -6,9 +6,10 @@
 
 1. **One download.** `Porthole.app` contains everything. On any Mac it shows your other Macs. On a Mac that others may connect to,
    its settings also install the service, which then runs without the app, at the login page too.
-2. **Settings → This Mac** has "Allow connections", the Tailscale users who may connect, "Allow Tailscale SSH" and "Block ordinary
-   restarts". "Allow connections" is off until somebody turns it on. Off means that nothing of the service runs, so this Mac is not
-   even a node on the tailnet. Its keys and settings stay for the next time.
+2. **Settings → This Mac** has "Allow connections", the Tailscale users who may connect, "Allow Tailscale SSH", "Ask the router
+   for a direct connection" ([ADR 0017](0017-finding-a-direct-path.md#the-switch)) and "Block ordinary restarts". "Allow
+   connections" is off until somebody turns it on. Off means that nothing of the service runs, so this Mac is not even a node on
+   the tailnet. Its keys and settings stay for the next time.
 3. **The user's choices are a file of their own,** `choices.yaml`. Everything technical stays in `daemon.yaml`, which nobody has to
    edit any more.
 4. **Every change needs an administrator's password.** macOS asks for it, Porthole never sees it. The app has no helper with
