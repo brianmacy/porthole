@@ -110,6 +110,8 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | A node kept using the connection of a peer that had restarted and no longer knew it | a viewer whose node went on running could not reach the host for up to 3 minutes after `rdd` had started again. With two local nodes 112 s, now 0.2 s, or 15.5 s if Tailscale's server does not tell about the restart | fixed in `0.8.0+brianmacy.15`, on the side that did not restart |
 | A direct path that answered was used only from the next search on | traffic went through DERP for 5 s after each start and each idle time. Now 0.02 s between two local nodes | fixed in `0.8.0+brianmacy.15` |
 | Two nodes with this library answered each other's keepalives | the viewer's and the host's node never went idle and searched for paths forever, once they had been connected | fixed in `0.8.0+brianmacy.15` |
+| Packets that came in several fragments were dropped | none seen; a large packet that a peer had to split would not have arrived | fixed in `0.8.0+brianmacy.16` |
+| The node did not answer pings, and a rule for single ports kept them out | `ping` and `tailscale ping --icmp` to the host timed out, although connections worked: 0 of 4 answered, now 5 of 5 | fixed in `0.8.0+brianmacy.18` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
 | Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
 
