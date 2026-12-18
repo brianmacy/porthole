@@ -24,6 +24,6 @@ updates:                            # how the app updates itself, see docs/adr/0
   team: YRJ3RU94RD                  # the Developer ID that signs releases
   identifier: io.github.brianmacy.porthole  # the app's; also where management software sets the two switches
   name: Porthole                    # as in Porthole.app and Porthole-1.2.3.dmg
-  check_hours: 72
+  check_hours: 24
   max_megabytes: 200
   folder: Library/Caches/Porthole/Updates  # in your home folder: downloads until they are installed

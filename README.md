@@ -99,7 +99,7 @@ The [user guide](docs/user-guide.md#troubleshooting) has the rest.
 
 ## Update or remove
 
-**Update:** Porthole looks for new releases by itself every few days. When one is ready, its Dock icon has a badge and the Porthole
+**Update:** Porthole looks for new releases by itself once a day. When one is ready, its Dock icon has a badge and the Porthole
 menu says **Update to VERSION…**. Update the other Mac first: there, click it, then **Update Service…** under **Settings → This
 Mac**, which cuts you off for a few seconds if you are connected. Then update yours. **Settings → Updates** can also install updates
 by themselves, and turn the checks off. The [user guide](docs/user-guide.md#updates) has the details.

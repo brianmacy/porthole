@@ -12,13 +12,13 @@ Macs, which does the same with Sparkle, but it is our own code, built on Apple's
 ### Checking
 
 - **On by default, and it can be turned off** in Settings → Updates (*Check for updates automatically*).
-- It asks GitHub for the latest release of `brianmacy/porthole` when the app starts, if the last check is more than 3 days ago,
-  and every 3 days while it runs. *Check for Updates…* in the Porthole menu checks at once, also when checking is off.
+- It asks GitHub for the latest release of `brianmacy/porthole` when the app starts, if the last check is more than a day ago,
+  and once a day while it runs. *Check for Updates…* in the Porthole menu checks at once, also when checking is off.
 - GitHub's "latest release" is never a draft or a pre-release. Its tag must be `v` and a version like `1.2.3`, and the version
   must be newer than the running app's. Porthole never goes back to an older version.
 - **No token.** While the repository is private, GitHub answers "not found". The automatic check stays quiet about it, and
   *Check for Updates…* says that there are no published releases yet. It works once the repository is public.
-- The address, the team, the 3 days and the largest download are in `viewer.yaml`.
+- The address, the team, the day between checks and the largest download are in `viewer.yaml`.
 
 ### What has to be true of a download
 
