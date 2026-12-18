@@ -388,16 +388,23 @@ pub(crate) mod tests {
     async fn lists_the_tailnet() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/viewer.yaml");
         let config: crate::Config = mux::load(path.as_ref()).unwrap();
-        let sources = sources(&config.tailnet);
-        let tailnet = find(&sources).await.unwrap().unwrap();
-        println!(
-            "{} hosts, {} other Macs",
-            tailnet.hosts.len(),
-            tailnet.others.len()
-        );
-        for host in &tailnet.hosts {
-            let way = way(&sources, host.address.ip()).await.unwrap();
-            println!("online: {}, way: {way:?}", host.online);
+        for source in sources(&config.tailnet) {
+            match source.find().await {
+                Ok(Some(tailnet)) => {
+                    let hosts: Vec<_> = tailnet.hosts.iter().map(|h| (&h.name, h.online)).collect();
+                    println!(
+                        "{}: hosts {hosts:?}, other Macs {:?}",
+                        source.name(),
+                        tailnet.others
+                    );
+                    for host in &tailnet.hosts {
+                        let way = source.way(host.address.ip()).await;
+                        println!("  {}: way {way:?}", host.name);
+                    }
+                }
+                other => println!("{}: {other:?}", source.name()),
+            }
         }
+        find(&sources(&config.tailnet)).await.unwrap().unwrap();
     }
 }
