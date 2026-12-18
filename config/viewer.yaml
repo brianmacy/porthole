@@ -2,10 +2,15 @@
 # to use that instead.
 log: warn,rd_viewer=info
 data: Library/Application Support/Porthole  # in your home folder: this Mac's own key, and the hosts it knows
-tailscale:                          # the first one that exists is used
-  - /Applications/Tailscale.app/Contents/MacOS/Tailscale
-  - /opt/homebrew/bin/tailscale
-  - /usr/local/bin/tailscale
+tailnet:                            # the Tailscale apps to ask for the tailnet
+  ask: [taillight, tailscale]       # in this order; the first that is connected is used
+  taillight:                        # Taillight, a Tailscale app on tailscale-rs; only builds with the `taillight` feature ask it
+    team: YRJ3RU94RD                # the Developer ID team that signs it: it answers only apps of its team
+    timeout_ms: 1000
+  tailscale:                        # Tailscale's own app or command: the first one that exists is used
+    - /Applications/Tailscale.app/Contents/MacOS/Tailscale
+    - /opt/homebrew/bin/tailscale
+    - /usr/local/bin/tailscale
 search_seconds: 10                  # looks for Macs this often while the list is open
 transport:
   mtu: 1252                         # fits Tailscale's 1280-byte packets

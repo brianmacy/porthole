@@ -30,8 +30,8 @@ struct Config {
     log: String,
     /// For this Mac's own key and the hosts it knows, in the user's home folder.
     data: PathBuf,
-    /// Where Tailscale's command may be. The first one that exists is used.
-    tailscale: Vec<PathBuf>,
+    /// The Tailscale apps to ask for the tailnet.
+    tailnet: tailnet::Config,
     /// Looks for Macs this often while the window is open.
     search_seconds: u64,
     transport: Transport,
