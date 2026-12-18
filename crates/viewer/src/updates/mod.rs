@@ -411,7 +411,7 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
         rows.push(switch(
             AUTO_CHECK,
             "Check for updates automatically",
-            "Asks GitHub every few days. GitHub sees this Mac’s address.",
+            "Asks GitHub once a day. GitHub sees this Mac’s address.",
             check,
         ));
         rows.push(switch(
@@ -459,7 +459,7 @@ pub(crate) mod tests {
         assert_eq!(config.team, "YRJ3RU94RD");
         assert_eq!(config.identifier, "io.github.brianmacy.porthole");
         assert_eq!(config.image("0.1.1".parse().unwrap()), "Porthole-0.1.1.dmg");
-        assert_eq!(config.interval(), Duration::from_secs(72 * 3600));
+        assert_eq!(config.interval(), Duration::from_secs(24 * 3600));
     }
 
     #[test]
@@ -650,7 +650,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn it_checks_again_after_three_days() {
+    fn it_checks_again_after_a_day() {
         let config = config();
         let folder = trust::tests::folder("updates-due");
         let now = SystemTime::now();
@@ -659,12 +659,12 @@ pub(crate) mod tests {
         assert!(!is_due(
             &config,
             &folder,
-            now + Duration::from_secs(71 * 3600)
+            now + Duration::from_secs(23 * 3600)
         ));
         assert!(is_due(
             &config,
             &folder,
-            now + Duration::from_secs(73 * 3600)
+            now + Duration::from_secs(25 * 3600)
         ));
         fs::remove_dir_all(folder).unwrap();
     }

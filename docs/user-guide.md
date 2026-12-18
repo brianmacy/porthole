@@ -150,7 +150,7 @@ service starts with the Mac.
 
 ## Updates
 
-Porthole asks GitHub for a new release when it starts and every three days, and downloads it in the background. It installs only a
+Porthole asks GitHub for a new release when it starts and once a day, and downloads it in the background. It installs only a
 release that Porthole's developer has signed and Apple has notarized, and never an older version than the one you have.
 
 When an update is ready, the Porthole icon in the menu bar has a dot, and its menu and the Porthole menu say **Update to VERSION…**. The
@@ -229,7 +229,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
-| **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again in three days, or when you click **Check Now**. |
+| **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again the next day, or when you click **Check Now**. |
 | Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
 
