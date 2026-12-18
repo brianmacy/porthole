@@ -19,8 +19,8 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
-# Taillight, beside this repository until it is published: only the `taillight` feature of the viewer uses it.
-taillight-client = { path = "../tailscale-rs-app/crates/client" }
+# Taillight's client: only the `taillight` feature of the viewer uses it.
+taillight-client = { git = "https://github.com/brianmacy/taillight", tag = "client-0.1.0" }
 clipboard = { version = "0.1.4", path = "crates/clipboard" }
 engine = { version = "0.1.4", path = "crates/engine" }
 host = { version = "0.1.4", path = "crates/host" }

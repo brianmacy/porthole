@@ -33,5 +33,5 @@ wildcards = "deny"
 [sources]
 unknown-git = "deny"
 unknown-registry = "deny"
-allow-git = ["https://github.com/brianmacy/tailscale-rs"]
+allow-git = ["https://github.com/brianmacy/tailscale-rs", "https://github.com/brianmacy/taillight"]
 required-git-spec = "tag"

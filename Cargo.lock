@@ -2971,7 +2971,9 @@ dependencies = [
 [[package]]
 name = "taillight-client"
 version = "0.1.0"
+source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
 dependencies = [
+ "serde_json",
  "taillight-core",
  "taillight-mac-sys",
  "thiserror",
@@ -2980,6 +2982,7 @@ dependencies = [
 [[package]]
 name = "taillight-core"
 version = "0.1.0"
+source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
 dependencies = [
  "ipnet",
  "serde",
@@ -2992,6 +2995,7 @@ dependencies = [
 [[package]]
 name = "taillight-mac-sys"
 version = "0.1.0"
+source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
 dependencies = [
  "block2",
  "cc",

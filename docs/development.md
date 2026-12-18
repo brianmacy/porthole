@@ -102,20 +102,20 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 
 The viewer asks the Tailscale apps that `tailnet.ask` in [config/viewer.yaml](../config/viewer.yaml) names, in that order, and
 uses the first one that is connected: Tailscale's own app through its command, and Taillight, a Tailscale app on tailscale-rs,
-through its library (`taillight-client`). The second needs the `taillight` feature, which is off: Taillight is not published yet,
-and its library is found beside this repository (`../tailscale-rs-app`). Builds without the feature don't ask Taillight, but Cargo
-reads that folder for every build while the dependency is a path; once Taillight is published, it becomes a tagged Git dependency.
+through its library (`taillight-client`). The second needs the `taillight` feature, which is off by default. The library comes from
+[Taillight's repository](https://github.com/brianmacy/taillight) at a tag (`client-0.1.0`), which `deny.toml` allows as a source.
 
 ```bash
 cargo test -p viewer --features taillight
 FEATURES=viewer/taillight package/build.sh
 ```
 
-The library asks Taillight's extension over XPC, on its Mach service, and fails at once if Taillight is missing or stopped; the
-viewer then asks the next app. The extension answers only programs signed by its team (`tailnet.taillight.team`), so only a
-Porthole signed with that Developer ID sees Taillight: not `package/build.sh -`, and not `cargo test`. The viewer needs no
-entitlement for it, since it is not sandboxed: the team's signature is what the extension checks. The tests run Taillight's side in
-the test process, over XPC, with the messages of Taillight's extension.
+The library asks Taillight's extension over XPC, on its Mach service, which answers only programs signed by its team
+(`tailnet.taillight.team`). An update of Taillight's extension without a restart loses that service (Taillight's ADR 0009), so when
+it is missing the library runs Taillight's command line, `status --json`, after checking that the command is signed by the same
+team. Either way it fails at once if Taillight is missing or stopped, and the viewer then asks the next app. The viewer needs no
+entitlement for it, since it is not sandboxed. The tests run Taillight's side in the test process, over XPC, with the messages of
+Taillight's extension.
 
 ### Tests that need more than a Mac
 
