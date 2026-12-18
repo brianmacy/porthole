@@ -131,6 +131,9 @@ pub(crate) mod tests {
             cur_addr: String::new(),
             relay: String::new(),
             post_quantum: true,
+            tagged: false,
+            peerapi_port: None,
+            unsigned_peer_api_only: false,
         }
     }
 
