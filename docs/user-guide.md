@@ -54,7 +54,7 @@ means that an update of Porthole is ready. Its menu then starts with **Update to
 ## Keys and shortcuts
 
 While the window has the keyboard, every key goes to the other Mac, shortcuts such as Command-Q included. Command-Space and
-Command-Tab go there too if you chose **Send Them**. You can change that later in **Porthole → Settings… → General**. macOS then
+Command-Tab go there too if you chose **Send Shortcuts**. You can change that later in **Porthole → Settings… → General**. macOS then
 wants you to turn on Porthole under **Privacy & Security → Accessibility** on your own Mac.
 
 To get your keyboard back, click outside the window. To end the session, close its window. Do that before you quit Porthole, because
@@ -104,7 +104,7 @@ folders** that you copy in Finder.
 - Nothing goes to the other Mac before somebody pastes it there, only what kind of thing you have copied, and only while you are
   connected. What comes from the other Mac is not passed on to your other Apple devices. The limits are 4 MiB of text, 256 MiB for a
   picture, and 1000 files or folders at a time.
-- **To switch it off,** turn off **Share the clipboard with the remote Mac** in **Porthole → Settings… → General**.
+- **To switch it off,** turn off **Share the clipboard** in **Porthole → Settings… → General**.
 - The first time, macOS may ask whether Porthole, or **Porthole Host** on the other Mac, may paste from other apps, or read your
   Desktop, Documents or Downloads folder. Choose **Allow**. Until somebody answers, the paste gives nothing.
 
@@ -214,8 +214,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
 
 | What you see | What to do |
 |---|---|
-| **Tailscale isn't connected** | Install the Tailscale app on your Mac and sign in. **Open Tailscale** starts it. |
-| **Tailscale has a problem** | The message under it says what. Often the app is not signed in or is not running. |
+| **Tailscale isn’t connected** | Open your Tailscale app and connect it, or install one from tailscale.com. **Open Tailscale** starts it. |
+| **Porthole can’t reach Tailscale** | The small text under it says what went wrong. Often Tailscale is not installed, not signed in or not running. |
 | **Set up your first Mac** | The list is empty. On the other Mac, allow connections in **Porthole → Settings… → This Mac**, and wait a few seconds. Both Macs must be on the same tailnet. |
 | A Mac is **Offline** | It is off, asleep, or has no internet. |
 | **NAME doesn't answer** | Check that it is switched on and on Tailscale. Your Tailscale user must be on its list, and your Tailscale app must be 1.106 or newer. |
@@ -226,7 +226,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
 | **On that Mac, Porthole Host is not allowed under …** | The window closes after a few seconds and tries again. On the other Mac, allow **Porthole Host** under the named pages of **System Settings → Privacy & Security**. A newly signed version needs this once more, such as the first release after a test build: if **Porthole Host** is listed and on already, remove it with **–** and add it again. Without **Accessibility** nothing you type reaches that Mac, not even its password, so this needs its own keyboard and screen, or a KVM. Switch on **Porthole Host**, not **Porthole**, which is the app. |
 | **macOS did not lock the screen** | Older versions of the service say this instead when **Porthole Host** is not allowed under **Accessibility**. Do the same as above. |
-| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn the switch on, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
+| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn on **Send macOS shortcuts**, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
 | **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again the next day, or when you click **Check Now**. |

@@ -125,6 +125,8 @@ pub enum Control {
         id: Id,
         /// What is in it.
         value: String,
+        /// Shown in grey while it is empty, such as an example. May be empty.
+        example: String,
         /// Whether the user can change it.
         enabled: bool,
     },
@@ -626,9 +628,10 @@ impl Parts {
                 }
                 ControlView::Switch(switch)
             }
-            Control::Field { id, .. } => {
+            Control::Field { id, example, .. } => {
                 let field = NSTextField::textFieldWithString(&NSString::new(), main);
                 field.setTag(*id);
+                field.setPlaceholderString(Some(&NSString::from_str(example)));
                 field.setAccessibilityLabel(Some(&name));
                 // SAFETY: the controller lives as long as the window, and the field does not keep it.
                 unsafe { field.setDelegate(Some(ProtocolObject::from_ref(&*self.controller))) };

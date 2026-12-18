@@ -300,7 +300,7 @@ pub async fn start(
 ) -> State {
     if !trust.is_release(app).await {
         return State::Unsupported(
-            "Only Porthole from its published releases updates itself. This copy was built somewhere else.".to_owned(),
+            "Only copies downloaded from Porthole’s releases update themselves.".to_owned(),
         );
     }
     if let Err(why) = way(app) {

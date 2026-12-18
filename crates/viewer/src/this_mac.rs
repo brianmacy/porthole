@@ -419,6 +419,7 @@ impl ThisMac {
             let field = Control::Field {
                 id: USERS,
                 value: users.clone(),
+                example: "alice@example.com, bob@example.com".to_owned(),
                 enabled,
             };
             let mut rows = vec![

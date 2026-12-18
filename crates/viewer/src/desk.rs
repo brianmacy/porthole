@@ -63,7 +63,7 @@ const OPEN_AT_LOGIN: Id = 7;
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
-const SHORTCUTS: &str = "Send Command-Space and Command-Tab to the remote Mac";
+const SHORTCUTS: &str = "Send macOS shortcuts";
 
 pub enum Event {
     App(app::Event),
@@ -538,15 +538,15 @@ impl Desk {
 
     /// Asks the user before they connect for the first time. Then goes on with the Mac with this `id`.
     fn ask_about_shortcuts(&self, id: String) {
-        let text = "They and other shortcuts of macOS would then work on the remote Mac while you use its window, instead \
-                    of here. macOS will ask you to turn on Porthole under Accessibility.\n\nYou can change this later in \
-                    Porthole’s settings.";
+        let text = "Command-Space, Command-Tab and other shortcuts would then work on the other Mac while its window is \
+                    active. macOS will ask you to allow Porthole under Accessibility.\n\nYou can change this in Settings → \
+                    General.";
         let send = self.send.clone();
         // Nobody listens only while the program ends.
         let answer = move |yes| drop(send.send(Event::Shortcuts(id, yes)));
-        let answers = Answers::Usual("Send Them", "Keep Them Here");
-        self.window
-            .ask(&format!("{SHORTCUTS}?"), text, answers, answer);
+        let answers = Answers::Usual("Send Shortcuts", "Keep on This Mac");
+        let title = "Send macOS shortcuts to the other Mac?";
+        self.window.ask(title, text, answers, answer);
     }
 
     fn use_shortcuts(&mut self, on: bool) {
@@ -586,9 +586,9 @@ impl Desk {
             mark: None,
             title: SHORTCUTS.to_owned(),
             note: if on && allowed {
-                "These and other macOS shortcuts work on the remote Mac while you use its window."
+                "Command-Space, Command-Tab and others go to the other Mac while its window is active."
             } else {
-                "These and other macOS shortcuts stay on this Mac."
+                "Command-Space, Command-Tab and others stay on this Mac."
             }
             .to_owned(),
             is_wrong: false,
@@ -614,9 +614,9 @@ impl Desk {
         let shares = self.settings.clipboard();
         let clipboard = Row {
             mark: None,
-            title: "Share the clipboard with the remote Mac".to_owned(),
+            title: "Share the clipboard".to_owned(),
             note: if shares {
-                "What you copy on one Mac can be pasted on the other: text, pictures and files."
+                "Copy on one Mac and paste on the other: text, pictures and files."
             } else {
                 "What you copy stays on the Mac where you copied it."
             }
@@ -642,12 +642,16 @@ impl Desk {
                 enabled: true,
             },
         };
-        let group = |rows| Group {
-            title: String::new(),
+        rows.push(clipboard);
+        let group = |title: &str, rows| Group {
+            title: title.to_owned(),
             rows,
         };
         let mut page = Page {
-            groups: vec![group(vec![login]), group(rows), group(vec![clipboard])],
+            groups: vec![
+                group("", vec![login]),
+                group("In windows of other Macs", rows),
+            ],
             ..Page::default()
         };
         if self.looked {
@@ -805,7 +809,7 @@ impl Desk {
                 warn!("{name}: {e:#}");
                 let title = format!("{name} doesn’t answer");
                 let text = format!(
-                    "Check that it is switched on and connected to Tailscale, then try again.\n\n({e:#})"
+                    "Check that it is switched on and connected to Tailscale, then try again.\n\nDetails: {e:#}."
                 );
                 return self.window.ask(&title, &text, Answers::Ok, |_| {});
             }
@@ -1116,39 +1120,11 @@ impl Desk {
     }
 
     fn contents(&self) -> Contents {
-        let message = |title: &str, text: String, buttons: &[(Id, &str)]| Contents::Message {
-            title: title.to_owned(),
-            text,
-            buttons: buttons
-                .iter()
-                .map(|&(id, title)| (id, title.to_owned()))
-                .collect(),
-        };
-        // Whoever opens the app on the Mac that they want to reach looks for this.
-        let set_up = (SET_UP, "Let Others Connect to This Mac…");
         let can_set_up = self.this_mac.as_ref().is_some_and(|it| !it.is_on());
-        let set_up = if can_set_up { &[set_up][..] } else { &[] };
         let tailnet = match &self.found {
-            None => return message("Looking for your Macs", String::new(), &[]),
-            Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), set_up),
-            Some(Ok(None)) => {
-                let text =
-                    "To reach your other Macs, install the Tailscale app on this Mac and sign in.";
-                let buttons = [&[(OPEN_TAILSCALE, "Open Tailscale")], set_up].concat();
-                return message("Tailscale isn’t connected", text.to_owned(), &buttons);
-            }
-            Some(Ok(Some(tailnet))) => tailnet,
+            Some(Ok(Some(tailnet))) if !tailnet.hosts.is_empty() => tailnet,
+            found => return no_macs(found.as_ref(), can_set_up),
         };
-        if tailnet.hosts.is_empty() {
-            let mut text = "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow \
-                            connections. It then appears here by itself."
-                .to_owned();
-            if !tailnet.others.is_empty() {
-                let names = tailnet.others.join(", ");
-                text += &format!("\n\nThese Macs don’t run it yet: {names}.");
-            }
-            return message("Set up your first Mac", text, set_up);
-        }
         let items = tailnet.hosts.iter().map(|host| {
             let known = self.known.key(&host.id).is_some();
             let detail = if self.sessions.contains_key(&host.id) {
@@ -1175,6 +1151,75 @@ impl Desk {
     }
 }
 
+/// Why the list shows no Mac, from what Tailscale said: nothing yet, an error, nothing because it is not connected, or no
+/// Mac that runs Porthole.
+fn no_macs(found: Option<&Result<Option<Tailnet>>>, can_set_up: bool) -> Contents {
+    // Whoever opens the app on the Mac that they want to reach looks for this.
+    let set_up = (SET_UP, "Let Others Connect to This Mac…");
+    let set_up = if can_set_up { &[set_up][..] } else { &[] };
+    match found {
+        None => message(None, "Looking for your Macs…", "", "", &[], false),
+        Some(Err(e)) => {
+            let text = "Porthole finds your other Macs through Tailscale on this Mac. Check that Tailscale is \
+                        installed and connected.";
+            let title = "Porthole can’t reach Tailscale";
+            message(Some(false), title, text, &format!("{e:#}."), set_up, false)
+        }
+        Some(Ok(None)) => {
+            let text = "Porthole finds your other Macs through Tailscale. Open Tailscale and connect it, or install \
+                        it from tailscale.com.";
+            let buttons = [&[(OPEN_TAILSCALE, "Open Tailscale")], set_up].concat();
+            message(
+                Some(false),
+                "Tailscale isn’t connected",
+                text,
+                "",
+                &buttons,
+                true,
+            )
+        }
+        Some(Ok(Some(tailnet))) => {
+            let mut text = "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow \
+                            connections. It then appears here by itself."
+                .to_owned();
+            if !tailnet.others.is_empty() {
+                let names = tailnet.others.join(", ");
+                text += &format!("\n\nYour Macs without Porthole: {names}.");
+            }
+            message(
+                Some(true),
+                "Set up your first Mac",
+                &text,
+                "",
+                set_up,
+                false,
+            )
+        }
+    }
+}
+
+/// What the list shows instead of Macs. See [`Contents::Message`].
+fn message(
+    porthole: Option<bool>,
+    title: &str,
+    text: &str,
+    details: &str,
+    buttons: &[(Id, &str)],
+    usual: bool,
+) -> Contents {
+    Contents::Message {
+        porthole,
+        title: title.to_owned(),
+        text: text.to_owned(),
+        details: details.to_owned(),
+        buttons: buttons
+            .iter()
+            .map(|&(id, title)| (id, title.to_owned()))
+            .collect(),
+        usual,
+    }
+}
+
 /// Puts the checked app of `version` in the place of `app`. Returns whether the user went through with it.
 async fn install(
     way: Way,
@@ -1192,5 +1237,78 @@ async fn install(
             let prompt = format!("Porthole wants to update itself to version {version}.");
             crate::admin::as_root(&command, &prompt).await
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(contents: Contents) -> (Option<bool>, String, String, String, Vec<isize>, bool) {
+        let Contents::Message {
+            porthole,
+            title,
+            text,
+            details,
+            buttons,
+            usual,
+        } = contents
+        else {
+            panic!("a message, not Macs: {contents:?}");
+        };
+        (
+            porthole,
+            title,
+            text,
+            details,
+            buttons.into_iter().map(|(id, _)| id).collect(),
+            usual,
+        )
+    }
+
+    #[test]
+    fn an_error_from_tailscale_goes_below_the_explanation() {
+        let e = anyhow::anyhow!("Tailscale: /usr/local/bin/tailscale: No such file or directory");
+        let (porthole, title, text, details, buttons, usual) = parts(no_macs(Some(&Err(e)), true));
+        assert_eq!(porthole, Some(false));
+        assert_eq!(title, "Porthole can’t reach Tailscale");
+        assert!(!text.contains("/usr/local"), "{text}");
+        assert_eq!(
+            details,
+            "Tailscale: /usr/local/bin/tailscale: No such file or directory."
+        );
+        assert_eq!(buttons, [SET_UP]);
+        assert!(!usual);
+    }
+
+    #[test]
+    fn opening_tailscale_is_the_usual_answer_when_it_is_not_connected() {
+        let (_, title, _, details, buttons, usual) = parts(no_macs(Some(&Ok(None)), false));
+        assert_eq!(title, "Tailscale isn’t connected");
+        assert!(details.is_empty());
+        assert_eq!(buttons, [OPEN_TAILSCALE]);
+        assert!(usual);
+    }
+
+    #[test]
+    fn the_first_mac_to_set_up_names_the_others() {
+        let tailnet = Tailnet {
+            others: vec!["mini".to_owned(), "studio".to_owned()],
+            ..Tailnet::default()
+        };
+        let (porthole, title, text, ..) = parts(no_macs(Some(&Ok(Some(tailnet))), false));
+        assert_eq!(porthole, Some(true));
+        assert_eq!(title, "Set up your first Mac");
+        assert!(
+            text.ends_with("Your Macs without Porthole: mini, studio."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn nothing_to_press_while_looking() {
+        let (porthole, title, .., buttons, _) = parts(no_macs(None, true));
+        assert_eq!((porthole, title.as_str()), (None, "Looking for your Macs…"));
+        assert!(buttons.is_empty());
     }
 }

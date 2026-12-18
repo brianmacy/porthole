@@ -79,21 +79,41 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     ]));
     save("several.png")?;
     window.show(Contents::Message {
+        porthole: Some(true),
         title: "Set up your first Mac".to_owned(),
         text: "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow connections. It then appears here by itself.".to_owned(),
+        details: String::new(),
         buttons: vec![(1, "Let Others Connect to This Mac…".to_owned())],
+        usual: false,
     });
     save("none.png")?;
     window.show(Contents::Message {
+        porthole: Some(false),
         title: "Tailscale isn’t connected".to_owned(),
-        text: "To reach your other Macs, install the Tailscale app on this Mac and sign in."
+        text: "Porthole finds your other Macs through Tailscale. Open Tailscale and connect it, or install it from \
+               tailscale.com."
             .to_owned(),
+        details: String::new(),
         buttons: vec![
             (1, "Open Tailscale".to_owned()),
             (2, "Let Others Connect to This Mac…".to_owned()),
         ],
+        usual: true,
     });
     save("tailscale.png")?;
+    window.show(Contents::Message {
+        porthole: Some(false),
+        title: "Porthole can’t reach Tailscale".to_owned(),
+        text: "Porthole finds your other Macs through Tailscale on this Mac. Check that Tailscale is installed and \
+               connected."
+            .to_owned(),
+        details: "Tailscale: /usr/local/bin/tailscale: line 2: /Applications/Tailscale.app/Contents/MacOS/tailscale: \
+                  No such file or directory."
+            .to_owned(),
+        buttons: Vec::new(),
+        usual: false,
+    });
+    save("tailscale-problem.png")?;
 
     let settings = Settings::new(|_| {});
     settings.bring_forward();
@@ -174,6 +194,7 @@ fn draw(folder: &std::path::Path) -> Result<()> {
                 Control::Field {
                     id: 0,
                     value: "alice@example.com, bob@github".to_owned(),
+                    example: "alice@example.com, bob@example.com".to_owned(),
                     enabled: true,
                 },
             ),

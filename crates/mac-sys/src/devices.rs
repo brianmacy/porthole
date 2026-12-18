@@ -13,8 +13,8 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions,
     NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSLineBreakMode, NSMenu,
-    NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode,
+    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
     NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -29,6 +29,8 @@ use crate::{
 };
 
 const PICTURE: f64 = 120.0;
+/// Above a message: smaller than a Mac's, so that it is not taken for one.
+const MESSAGE_PICTURE: f64 = 72.0;
 const TILE: CGSize = CGSize::new(168.0, 188.0);
 const MARGIN: f64 = 20.0;
 /// Width of a field for text.
@@ -59,12 +61,18 @@ pub enum Contents {
     Items(Vec<Item>),
     /// Why there are none.
     Message {
+        /// A porthole above the title: open if all is well, closed if something is in the way.
+        porthole: Option<bool>,
         /// In a few words.
         title: String,
         /// What to do about it.
         text: String,
+        /// Smaller, below: what went wrong in technical words, which the user can copy. May be empty.
+        details: String,
         /// Buttons that do it, one below the other, with what comes back in [`Choice::Act`].
         buttons: Vec<(isize, String)>,
+        /// Whether the first button is the usual answer: it is blue, and Return presses it.
+        usual: bool,
     },
 }
 
@@ -354,10 +362,13 @@ impl Parts {
         let view = match &contents {
             Contents::Items(items) => self.items(main, items),
             Contents::Message {
+                porthole,
                 title,
                 text,
+                details,
                 buttons,
-            } => self.message(main, title, text, buttons),
+                usual,
+            } => self.message(main, *porthole, (title, text, details), buttons, *usual),
         };
         self.body.addSubview(&view);
         self.shown.replace(Some(contents));
@@ -498,28 +509,54 @@ impl Parts {
     fn message(
         &self,
         main: MainThreadMarker,
-        title: &str,
-        text: &str,
+        porthole: Option<bool>,
+        (title, text, details): (&str, &str, &str),
         buttons: &[(isize, String)],
+        usual: bool,
     ) -> Retained<NSView> {
-        // SAFETY: an immutable constant.
-        let heading = NSFont::systemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
-        let title = label(main, title, &heading, &NSColor::labelColor());
-        let body = NSFont::systemFontOfSize(13.0);
-        let text = label(main, text, &body, &NSColor::secondaryLabelColor());
         let bounds = self.body.bounds();
         let width = (bounds.size.width - 2.0 * MARGIN).min(380.0);
         let mut parts: Vec<(Retained<NSView>, f64)> = Vec::new();
-        for (label, gap) in [(title, 6.0), (text, 18.0)] {
+        if let Some(open) = porthole {
+            let image = porthole::image(open, "message", MESSAGE_PICTURE);
+            let view = NSImageView::imageViewWithImage(&image, main);
+            view.setFrameSize(CGSize::new(MESSAGE_PICTURE, MESSAGE_PICTURE));
+            // The title says it all.
+            view.setAccessibilityElement(false);
+            parts.push((Retained::into_super(Retained::into_super(view)), 16.0));
+        }
+        // SAFETY: an immutable constant.
+        let heading = NSFont::systemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
+        let secondary = NSColor::secondaryLabelColor();
+        let mut labels = vec![
+            (label(main, title, &heading, &NSColor::labelColor()), 6.0),
+            (
+                label(main, text, &NSFont::systemFontOfSize(13.0), &secondary),
+                10.0,
+            ),
+        ];
+        if !details.is_empty() {
+            let small = label(main, details, &NSFont::systemFontOfSize(11.0), &secondary);
+            small.setSelectable(true);
+            labels.push((small, 10.0));
+        }
+        if let Some(last) = labels.last_mut() {
+            last.1 = 20.0;
+        }
+        for (label, gap) in labels {
             label.setAlignment(NSTextAlignment::Center);
             label.setPreferredMaxLayoutWidth(width);
             let height = label.sizeThatFits(CGSize::new(width, 1000.0)).height;
             label.setFrameSize(CGSize::new(width, height));
             parts.push((Retained::into_super(Retained::into_super(label)), gap));
         }
-        for (id, title) in buttons {
+        for (i, (id, title)) in buttons.iter().enumerate() {
             let button = self.button(main, title, sel!(act:));
             button.setTag(*id);
+            if usual && i == 0 {
+                button.setKeyEquivalent(ns_string!("\r"));
+                button.sizeToFit();
+            }
             parts.push((Retained::into_super(Retained::into_super(button)), 8.0));
         }
         let height: f64 = parts
