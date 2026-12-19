@@ -7,6 +7,7 @@ tailnet:                            # the Tailscale apps to ask for the tailnet
   taillight:                        # Taillight, a Tailscale app on tailscale-rs; only builds with the `taillight` feature ask it
     team: YRJ3RU94RD                # the Developer ID team that signs it: it answers only apps of its team
     timeout_ms: 1000
+    cli: /Applications/Taillight.app/Contents/MacOS/Taillight  # asked while its extension is not there
   tailscale:                        # Tailscale's own app or command: the first one that exists is used
     - /Applications/Tailscale.app/Contents/MacOS/Tailscale
     - /opt/homebrew/bin/tailscale

@@ -102,7 +102,7 @@ impl Peer {
             }),
             id: self.id,
             os: self.os,
-            user: self.user,
+            user: Some(self.user),
             online: self.online,
             app: None,
         }
@@ -166,7 +166,7 @@ impl Source for Tailscale {
                 return Ok(None);
             };
             let status: Status = ask(program, &["status", "--json"]).await?;
-            Ok(status.way(address))
+            Ok((status.backend_state == "Running").then(|| status.way(address)))
         })
     }
 }

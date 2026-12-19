@@ -8,16 +8,17 @@ use tracing::debug;
 
 use super::{Asking, AskingWay, Device, Source, TaillightConfig, Tailnet, Way, tailnet};
 
+/// What Taillight's tunnel answers when it runs but could not make its status.
+const FAILED: &str = "the tunnel failed while answering";
+
 pub struct Taillight {
     client: Arc<Client>,
 }
 
 impl Taillight {
     pub fn new(config: &TaillightConfig) -> Taillight {
-        Taillight::with(Client::new(
-            &config.team,
-            Duration::from_millis(config.timeout_ms),
-        ))
+        let timeout = Duration::from_millis(config.timeout_ms.get());
+        Taillight::with(Client::new(&config.team, timeout).with_cli(&config.cli))
     }
 
     fn with(client: Client) -> Taillight {
@@ -37,12 +38,7 @@ impl Source for Taillight {
     }
 
     fn way(&self, address: IpAddr) -> AskingWay<'_> {
-        Box::pin(async move {
-            Ok(self
-                .status()
-                .await?
-                .and_then(|status| way(&status, address)))
-        })
+        Box::pin(async move { Ok(self.status().await?.map(|status| way(&status, address))) })
     }
 }
 
@@ -58,8 +54,8 @@ impl Taillight {
                 Ok(None)
             }
             Err(Error::Unavailable) => Ok(None),
-            // A stopped tunnel says why.
-            Err(Error::Refused(why)) => {
+            // A stopped tunnel says why. One that failed says this.
+            Err(Error::Refused(why)) if !why.contains(FAILED) => {
                 debug!(why, "Taillight is not connected");
                 Ok(None)
             }
@@ -86,10 +82,13 @@ fn way(status: &Status, address: IpAddr) -> Option<Way> {
 /// The tailnet as Taillight's status says.
 fn listed(status: &Status) -> Tailnet {
     // Control's user ids are positive.
-    let id = |id: i64| u64::try_from(id).unwrap_or(u64::MAX);
-    let user = status.this_device.as_ref().map(|this| id(this.user_id));
+    let id = |id: i64| u64::try_from(id).ok();
+    let user = status
+        .this_device
+        .as_ref()
+        .and_then(|this| id(this.user_id));
     let login = |user: u64| {
-        let user = status.users.iter().find(|it| id(it.id) == user)?;
+        let user = status.users.iter().find(|it| id(it.id) == Some(user))?;
         Some(user.login_name.clone())
     };
     let devices = status.peers.iter().map(|peer| Device {
@@ -211,7 +210,7 @@ pub(crate) mod tests {
         assert_eq!(way(&status(), "100.64.0.250".parse().unwrap()), None);
 
         let (_running, source) = serve(move || Ok(with("192.0.2.2:41641", "")));
-        assert_eq!(source.way(v4).await.unwrap(), Some(Way::Direct));
+        assert_eq!(source.way(v4).await.unwrap(), Some(Some(Way::Direct)));
     }
 
     #[tokio::test]
@@ -227,11 +226,15 @@ pub(crate) mod tests {
         });
         assert_eq!(source.find().await.unwrap(), None);
         // No Taillight of this team is installed.
-        let missing = Taillight::new(&TaillightConfig {
-            team: "0000000000".into(),
-            timeout_ms: 1000,
-        });
+        let missing = Taillight::new(&super::super::tests::no_taillight());
         assert_eq!(missing.find().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_failing_taillight_is_a_problem() {
+        let (_running, source) =
+            serve(|| Err("the tunnel failed while answering; see the system log".into()));
+        assert!(source.find().await.is_err());
     }
 
     #[tokio::test]

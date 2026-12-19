@@ -21,11 +21,11 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
-# Private until Taillight is published; see the feature below.
+# See the feature below.
 taillight-client = { workspace = true, optional = true }
 
 [features]
-# Asks Taillight, a Tailscale app on tailscale-rs, through its library. Off until Taillight is published.
+# Asks Taillight, a Tailscale app on tailscale-rs, through its library. Off unless asked for: see package/build.sh.
 taillight = ["dep:taillight-client"]
 
 [dev-dependencies]

@@ -1131,7 +1131,9 @@ impl Desk {
         let set_up = if can_set_up { &[set_up][..] } else { &[] };
         let tailnet = match &self.found {
             None => return message("Looking for your Macs", String::new(), &[]),
-            Some(Err(e)) => return message("Tailscale has a problem", format!("{e:#}."), set_up),
+            Some(Err(e)) => {
+                return message("Porthole can’t find your Macs", format!("{e:#}."), set_up);
+            }
             Some(Ok(None)) => {
                 let text = if cfg!(feature = "taillight") {
                     "To reach your other Macs, install the Tailscale app or Taillight on this Mac, sign in and \
@@ -1139,7 +1141,11 @@ impl Desk {
                 } else {
                     "To reach your other Macs, install the Tailscale app on this Mac and sign in."
                 };
-                let buttons = [&[(OPEN_TAILSCALE, "Open Tailscale")], set_up].concat();
+                // Not for whoever only has Taillight: it would not open.
+                let has_tailscale = self.config.tailnet.tailscale.iter().any(|it| it.exists());
+                let open = (OPEN_TAILSCALE, "Open Tailscale");
+                let open = if has_tailscale { &[open][..] } else { &[] };
+                let buttons = [open, set_up].concat();
                 return message("Tailscale isn’t connected", text.to_owned(), &buttons);
             }
             Some(Ok(Some(tailnet))) => tailnet,

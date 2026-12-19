@@ -8,13 +8,14 @@ mod tailscale;
 use std::{
     future::Future,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    num::NonZeroU64,
     path::PathBuf,
     pin::Pin,
 };
 
 use anyhow::Result;
 use serde::Deserialize;
-use tracing::debug;
+use tracing::{debug, warn};
 
 /// A Mac that can be connected to.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +72,9 @@ pub struct TaillightConfig {
     /// The Developer ID team that signs Taillight. Its extension answers only apps of the same team.
     pub team: String,
     /// How long to wait for Taillight's answer.
-    pub timeout_ms: u64,
+    pub timeout_ms: NonZeroU64,
+    /// Taillight's command line, which is asked while its extension is not there.
+    pub cli: PathBuf,
 }
 
 /// A device as a Tailscale app describes it, before it is known whether it runs Porthole.
@@ -82,7 +85,8 @@ struct Device {
     ipv4: Option<Ipv4Addr>,
     /// Such as `macOS`; empty if the app doesn't say, as for Tailscale's own node.
     os: String,
-    user: u64,
+    /// Whom it belongs to; `None` if the app names nobody sensible.
+    user: Option<u64>,
     online: bool,
     /// What it announces about itself, such as `tailscale-rs (porthole/0.1.0 port/4500)`; `None` if unknown.
     app: Option<String>,
@@ -113,6 +117,7 @@ fn tailnet(
         ..Tailnet::default()
     };
     for device in devices.into_iter().filter(Device::may_be_a_host) {
+        let is_mine = device.user.is_some() && device.user == user;
         let found = device.app.as_deref().and_then(port).zip(device.ipv4);
         match found {
             Some((port, address)) => tailnet.hosts.push(Host {
@@ -120,11 +125,13 @@ fn tailnet(
                 address: (address, port).into(),
                 online: device.online,
                 // A device can say anything about itself, but not whom it belongs to.
-                owner: (Some(device.user) != user)
-                    .then(|| login(device.user).unwrap_or_else(|| "somebody unknown".to_owned())),
+                owner: (!is_mine).then(|| {
+                    let owner = device.user.and_then(&login);
+                    owner.unwrap_or_else(|| "somebody unknown".to_owned())
+                }),
                 id: device.id,
             }),
-            None if device.os == "macOS" && Some(device.user) == user => {
+            None if device.os == "macOS" && is_mine => {
                 tailnet.others.push(device.name);
             }
             None => {}
@@ -138,7 +145,7 @@ fn tailnet(
 }
 
 type Asking<'a> = Pin<Box<dyn Future<Output = Result<Option<Tailnet>>> + Send + 'a>>;
-type AskingWay<'a> = Pin<Box<dyn Future<Output = Result<Option<Way>>> + Send + 'a>>;
+type AskingWay<'a> = Pin<Box<dyn Future<Output = Result<Option<Option<Way>>>> + Send + 'a>>;
 
 /// A Tailscale app that can be asked for the tailnet.
 pub trait Source: Send + Sync {
@@ -146,8 +153,8 @@ pub trait Source: Send + Sync {
     fn name(&self) -> &'static str;
     /// The tailnet; `None` if the app is missing or not connected, an error if it has a problem.
     fn find(&self) -> Asking<'_>;
-    /// How packets get to the device with this address; `None` if the app does not know, for example
-    /// without traffic, or if it is missing or not connected.
+    /// How packets get to the device with this address; `None` if the app is missing or not connected,
+    /// `Some(None)` if it does not know, for example without traffic.
     fn way(&self, address: IpAddr) -> AskingWay<'_>;
 }
 
@@ -160,11 +167,18 @@ pub fn sources(config: &Config) -> Vec<Box<dyn Source>> {
             App::Taillight => sources.push(Box::new(taillight::Taillight::new(&config.taillight))),
             #[cfg(not(feature = "taillight"))]
             App::Taillight => {
-                let TaillightConfig { team, timeout_ms } = &config.taillight;
-                debug!(team, timeout_ms, "this build can't ask Taillight");
+                let TaillightConfig {
+                    team,
+                    timeout_ms,
+                    cli,
+                } = &config.taillight;
+                debug!(team, timeout_ms, ?cli, "this build can't ask Taillight");
             }
             App::Tailscale => sources.push(Box::new(tailscale::Tailscale::new(&config.tailscale))),
         }
+    }
+    if sources.is_empty() {
+        warn!("the config names no Tailscale app that this build can ask");
     }
     sources
 }
@@ -181,6 +195,12 @@ pub async fn find(sources: &[Box<dyn Source>]) -> Result<Option<Tailnet>> {
                     hosts = tailnet.hosts.len(),
                     "found the tailnet"
                 );
+                if let Some(problem) = problem {
+                    warn!(
+                        used = source.name(),
+                        "another app has a problem: {problem:#}"
+                    );
+                }
                 return Ok(Some(tailnet));
             }
             Ok(None) => debug!(source = source.name(), "not connected"),
@@ -193,12 +213,13 @@ pub async fn find(sources: &[Box<dyn Source>]) -> Result<Option<Tailnet>> {
     problem.map_or(Ok(None), Err)
 }
 
-/// How packets get to the device with this address, as the first source that knows says.
+/// How packets get to the device with this address, as the first source that is connected says: the one
+/// that [`find`] uses.
 pub async fn way(sources: &[Box<dyn Source>], address: IpAddr) -> Result<Option<Way>> {
     let mut problem = None;
     for source in sources {
         match source.way(address).await {
-            Ok(Some(way)) => return Ok(Some(way)),
+            Ok(Some(way)) => return Ok(way),
             Ok(None) => {}
             Err(e) => {
                 problem.get_or_insert(e);
@@ -224,6 +245,52 @@ pub(crate) mod tests {
         ] {
             assert_eq!(port(other), None, "{other}");
         }
+    }
+
+    /// No Taillight of this team is installed.
+    pub(crate) fn no_taillight() -> TaillightConfig {
+        TaillightConfig {
+            team: "0000000000".into(),
+            timeout_ms: NonZeroU64::new(1000).unwrap(),
+            cli: "/nonexistent/Taillight".into(),
+        }
+    }
+
+    /// With the real backend: an app that fails does not hide one that works, and is heard of if none does.
+    #[tokio::test]
+    async fn an_app_with_a_problem_is_skipped() {
+        use super::tailscale::{
+            Tailscale,
+            tests::{command, folder},
+        };
+        let dir = folder("problem");
+        let works = command(&dir, true);
+        let source = |program| Box::new(Tailscale::new(&[program])) as Box<dyn Source>;
+        let broken = || source(PathBuf::from("/usr/bin/false"));
+        let found = find(&[broken(), source(works.clone())]).await.unwrap();
+        assert_eq!(found, Some(expected()));
+        assert!(find(&[broken()]).await.is_err());
+
+        let mini = "100.64.0.2".parse().unwrap();
+        assert!(way(&[broken(), source(works)], mini).await.is_ok());
+        assert!(way(&[broken()], mini).await.is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Somebody without a sensible id is nobody, also next to another one.
+    #[test]
+    fn devices_of_nobody_are_not_ours() {
+        let device = Device {
+            id: "n1".into(),
+            name: "mini".into(),
+            ipv4: Some(Ipv4Addr::new(100, 64, 0, 2)),
+            os: "macOS".into(),
+            user: None,
+            online: true,
+            app: Some("tailscale-rs (porthole/0.1.0 port/4500)".into()),
+        };
+        let found = tailnet(None, |_| None, [device]);
+        assert_eq!(found.hosts[0].owner.as_deref(), Some("somebody unknown"));
     }
 
     /// What every source must find in the made-up tailnet of the tests: the user `7` (me@example.com) has a
@@ -272,12 +339,8 @@ pub(crate) mod tests {
             let (running, source) = serve(answer);
             (running, Box::new(source) as Box<dyn Source>)
         };
-        let no_taillight = || {
-            Box::new(super::taillight::Taillight::new(&TaillightConfig {
-                team: "0000000000".into(),
-                timeout_ms: 1000,
-            })) as Box<dyn Source>
-        };
+        let no_taillight =
+            || Box::new(super::taillight::Taillight::new(&no_taillight())) as Box<dyn Source>;
         let connected: fn() -> Result<taillight_client::Status, String> = || {
             let mut status = status();
             status
@@ -351,10 +414,7 @@ pub(crate) mod tests {
         let dir = folder("official-alone");
         let config = Config {
             ask: vec![App::Taillight, App::Tailscale],
-            taillight: TaillightConfig {
-                team: "0000000000".into(),
-                timeout_ms: 1000,
-            },
+            taillight: no_taillight(),
             tailscale: vec![dir.join("missing"), command(&dir, true)],
         };
         assert_eq!(find(&sources(&config)).await.unwrap(), Some(expected()));
