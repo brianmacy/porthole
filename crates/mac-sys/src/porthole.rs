@@ -50,17 +50,18 @@ struct Sea {
     near: u32,
 }
 
+// The water is blue throughout: yellow belongs to the brass and the sun, or the two run together.
 const DAY: Sea = Sea {
     brass: YELLOW,
-    sky: BLUE_ON_DARK,
-    far: BLUE,
-    near: YELLOW,
+    sky: 0xbf_dc_f7,
+    far: BLUE_ON_DARK,
+    near: 0x00_3f_87,
 };
 const NIGHT: Sea = Sea {
     brass: YELLOW_ON_DARK,
     sky: 0x0a_2a_5e,
-    far: BLUE_ON_DARK,
-    near: YELLOW_ON_DARK,
+    far: 0x2a_69_b5,
+    near: BLUE_ON_DARK,
 };
 
 fn fill(shade: u32, path: &NSBezierPath) {
@@ -406,6 +407,24 @@ mod tests {
             .iter()
             .zip(wanted)
             .all(|(found, wanted)| (found - wanted).abs() < 0.03)
+    }
+
+    #[test]
+    fn the_icon_has_blue_water_in_a_yellow_rim() -> Result<()> {
+        let png = icon(1024)?;
+        let icon = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png))
+            .context("not a picture")?;
+        // From the porthole's units to pixels.
+        let at = |x: f64, y: f64| {
+            let pixel = |units: f64| 512.0 + (units - CENTER) * 659.0 / SIDE;
+            (pixel(x), pixel(y))
+        };
+        assert!(has(&icon, 1.0, at(CENTER, 6.0), YELLOW), "the rim");
+        assert!(has(&icon, 1.0, at(75.0, 43.0), YELLOW), "the sun");
+        assert!(has(&icon, 1.0, at(40.0, 40.0), DAY.sky), "the sky");
+        assert!(has(&icon, 1.0, at(CENTER, 95.0), DAY.near), "the water");
+        assert!(has(&icon, 1.0, (120.0, 512.0), BLUE), "the tile");
+        Ok(())
     }
 
     #[test]
