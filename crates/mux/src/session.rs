@@ -41,6 +41,9 @@ pub const REPLACED: u8 = 1;
 /// The host closes the connection with this code when somebody has logged in at the login page. The next connection shows
 /// their desktop.
 pub const LOGGED_IN: u8 = 3;
+/// The host closes the connection with this code, after a goodbye, when the viewer needs a [`Code`](crate::Code) that it has
+/// not shown or that does not work.
+pub const NEEDS_CODE: u8 = 4;
 const PROTOCOL: &[u8] = b"rdd/1";
 
 /// QUIC settings that depend on the network.
@@ -401,6 +404,38 @@ mod tests {
         let (mut send, _receive) = connection.open_bi().await?;
         crate::write(&mut send, &proto::FromViewer::Shown { sequence: 0 }).await?;
         accepted.await?
+    }
+
+    /// Both ends of a connection between these two.
+    async fn connect(host: Keys, viewer: &Keys) -> (quinn::Connection, quinn::Connection) {
+        let any = ([127, 0, 0, 1], 0).into();
+        let host = Endpoint::server(host_config(host, &TRANSPORT).unwrap(), any).unwrap();
+        let mut endpoint = Endpoint::client(any).unwrap();
+        endpoint.set_default_client_config(viewer_config(viewer, None, &TRANSPORT).unwrap());
+        let connecting = endpoint
+            .connect(host.local_addr().unwrap(), HOST_NAME)
+            .unwrap();
+        let accept = async { host.accept().await.unwrap().await.unwrap() };
+        let (viewer, host) = tokio::join!(connecting, accept);
+        (viewer.unwrap(), host)
+    }
+
+    #[tokio::test]
+    async fn a_proof_is_good_for_one_code_between_two_keys_in_one_connection() {
+        let folder = Folder::new("proof");
+        let viewer_keys = folder.keys(Side::Viewer);
+        let (host, viewer) = (folder.keys(Side::Host).identity(), viewer_keys.identity());
+        let (near, far) = connect(folder.keys(Side::Host), &viewer_keys).await;
+        let code = crate::Code::random().unwrap();
+        let proof = code.proof(&near, host, viewer).unwrap();
+        assert!(code.is_proven(&proof, &far, host, viewer).unwrap());
+
+        let other = crate::Code::random().unwrap();
+        assert!(!other.is_proven(&proof, &far, host, viewer).unwrap());
+        assert!(!code.is_proven(&proof, &far, viewer, viewer).unwrap());
+        assert!(!code.is_proven(&proof, &far, host, host).unwrap());
+        let (_near, later) = connect(folder.keys(Side::Host), &viewer_keys).await;
+        assert!(!code.is_proven(&proof, &later, host, viewer).unwrap());
     }
 
     #[tokio::test]

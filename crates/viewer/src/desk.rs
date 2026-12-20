@@ -92,8 +92,8 @@ pub enum Event {
     Looked(Result<Option<ThisMac>>),
     /// The user knows what this change means.
     Confirmed(Change),
-    /// What the user has typed as the code of a new device.
-    Code(String),
+    /// A code for a new device, unless the user did not want to give the password.
+    NewCode(Result<Option<Code>>),
     /// The user wants to allow it for the service.
     ScreenRecording,
     /// Whether the user went through with the change.
@@ -319,7 +319,7 @@ impl Desk {
                 self.tell_in_settings("Porthole can’t tell how this Mac is set up", TRY_AGAIN, &e)
             }
             Event::Confirmed(change) => self.make(change),
-            Event::Code(typed) => self.let_in(&typed),
+            Event::NewCode(result) => self.show_code(result),
             Event::Changed(result) => self.changed(result),
             Event::Choice(Choice::Closed) => self.window_open = false,
             // Also for an alert about a Mac chosen in the menu bar.
@@ -450,7 +450,7 @@ impl Desk {
                 }
             }
             (Pressed(this_mac::APPLY), Some(_)) => self.apply(),
-            (Pressed(this_mac::LET_IN), Some(_)) => self.ask_for_code(),
+            (Pressed(this_mac::NEW_CODE), Some(_)) => self.make_code(),
             (Pressed(this_mac::REVERT), Some(this_mac)) => this_mac.revert(),
             (Pressed(this_mac::UPDATE), Some(this_mac)) => {
                 if let Some(update) = this_mac.update() {
@@ -511,32 +511,38 @@ impl Desk {
         });
     }
 
-    fn ask_for_code(&self) {
-        let text = "It is in Porthole’s window on the new device, after that has tried to connect. It lets in only that \
-                    device, and works once.";
-        let answers = Answers::Usual("Let In…", "Cancel");
-        let question = Question::new("Enter the new device’s code", text, answers);
-        let send = self.send.clone();
-        // Nobody listens only while the program ends.
-        let answer = move |code| drop(send.send(Event::Code(code)));
-        self.settings_window.ask_text(question, answer);
-    }
-
-    fn let_in(&mut self, typed: &str) {
-        let Some(code) = Code::parse(typed) else {
-            let text = "A code has eight letters and digits, such as ABCD 2345. There is no 0, 1, I or O in it.";
-            let question = Question::new("That is not a code", text, Answers::Ok);
-            return self.settings_window.ask(question, |_| {});
-        };
+    fn make_code(&mut self) {
         if let Some(this_mac) = &mut self.this_mac {
-            this_mac.set_busy(Some(this_mac::LET_IN));
+            this_mac.set_busy(Some(this_mac::NEW_CODE));
         }
         self.show_settings();
         let (config, send) = (self.config.this_mac.clone(), self.send.clone());
         tokio::spawn(async move {
             // Nobody listens only while the program ends.
-            let _ = send.send(Event::Changed(this_mac::let_in(&config, &code).await));
+            let _ = send.send(Event::NewCode(this_mac::new_code(&config).await));
         });
+    }
+
+    fn show_code(&mut self, result: Result<Option<Code>>) {
+        if let Some(this_mac) = &mut self.this_mac {
+            this_mac.set_busy(None);
+        }
+        match result {
+            Ok(None) => {}
+            Ok(Some(code)) => {
+                let code = code.to_string();
+                let text =
+                    "Connect to this Mac from the new device, which then asks for this code:";
+                let after = "It lets in one device, and stops working soon if none uses it.";
+                let question = Question {
+                    code: Some((&code, after)),
+                    ..Question::new("A code for a new device", text, Answers::Ok)
+                };
+                self.settings_window.ask(question, |_| {});
+            }
+            Err(e) => self.tell_in_settings("There is no code", TRY_AGAIN, &e),
+        }
+        self.show_settings();
     }
 
     fn changed(&mut self, result: Result<bool>) {
@@ -544,7 +550,6 @@ impl Desk {
             return;
         };
         let (first_time, updating) = (this_mac.is_first_time(), this_mac.is_updating());
-        let letting_in = this_mac.is_letting_in();
         this_mac.set_busy(None);
         match result {
             // They did not want to give the password, and may want to change something before they try again.
@@ -569,16 +574,7 @@ impl Desk {
                 let question = Question::new("The service is updated", text, Answers::Ok);
                 self.settings_window.ask(question, |_| {});
             }
-            Ok(true) if letting_in => {
-                let text = "Click Try Again on the new device and log in. After that it can always connect. If it shows \
-                            another code by then, enter that one.";
-                let question = Question::new("The code is entered", text, Answers::Ok);
-                self.settings_window.ask(question, |_| {});
-            }
             Ok(true) => {}
-            Err(e) if letting_in => {
-                self.tell_in_settings("The code could not be entered", TRY_AGAIN, &e)
-            }
             Err(e) if updating => {
                 self.tell_in_settings("The service could not be updated", LOOK_AGAIN, &e)
             }
@@ -1382,7 +1378,8 @@ async fn install(
         Way::AsRoot => {
             let command = updates::root_command(trust, staged, app, version)?;
             let prompt = format!("Porthole wants to update itself to version {version}.");
-            crate::admin::as_root(&command, &prompt).await
+            let done = crate::admin::as_root(&command, &prompt).await?;
+            Ok(done.is_some())
         }
     }
 }

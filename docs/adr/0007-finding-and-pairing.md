@@ -11,10 +11,10 @@
 2. **The host's key.** On the first connection the viewer shows an 80-bit code made from the host's key, to compare with the one
    that the host's settings show. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
    not a question.
-3. **The viewer's key.** The host lets in a device of an allowed Tailscale user that proves an ML-DSA-65 key and whose
-   [code was entered on the host](#a-code-for-each-device), and shows it the login page or the lock screen. It remembers the device
-   once its user has reached a user's desktop, which takes the macOS password. It remembers the user's Tailscale login with it, so the key alone is worth nothing to another user. Devices
-   remembered by 0.1.5 or older get theirs at the next login.
+3. **The viewer's key.** The host lets in a device of an allowed Tailscale user that proves an ML-DSA-65 key and shows a
+   [code from the host](#a-code-for-each-device), and shows it the login page or the lock screen. It remembers the device once its
+   user has reached a user's desktop, which takes the macOS password. It remembers the user's Tailscale login with it, so the key
+   alone is worth nothing to another user.
 4. Both sides make their own keys when they first start. Nothing has to be copied any more.
 
 ## Why
@@ -29,7 +29,7 @@
 | Somebody who has | gets |
 |---|---|
 | no allowed Tailscale user | nothing; their packets are dropped before any cryptography |
-| an allowed user's device or Tailscale login | with a remembered device: the login page or the lock screen, and can end a running session by connecting. With another device: a code, and the same only after that was entered on the host. Until it is remembered, it can end sessions 3 times in 10 minutes (`new_take_overs`) |
+| an allowed user's device or Tailscale login | with a remembered device: the login page or the lock screen, and can end a running session by connecting. With another device: nothing without a code from the host, and the same with it. Until it is remembered, it can end sessions 3 times in 10 minutes (`new_take_overs`) |
 | that and the macOS password | the desktop |
 | control over another device on the tailnet | can announce itself as a host. The viewer treats it as new and shows its code, so compare it before typing a password |
 
@@ -41,22 +41,25 @@ unless its user pressed Return or clicked in the 30 s before ([ADR 0002](0002-lo
 Since 2026-12-20, at the owner's wish, for the first device too: otherwise whoever connects first would be it. Before, every new device of an allowed user saw the login page, could type there and could
 end somebody's session.
 
-- A new device is turned away with a code of eight letters and digits, such as `ABCD 2345`. The host makes it at random for this device and
-  its Tailscale user.
-- An administrator enters it on the host under **Settings → This Mac**. Then only that device gets to the login page or the lock
-  screen, and is remembered after the login as before.
-- The code works once. It ends when its device is remembered, after 15 minutes (`devices.let_in_minutes`), or when the service
-  starts again. A device that the host has forgotten needs another one. It is worth nothing to any other device, so nobody has to
-  keep it secret.
-- `let-in` (`devices.let_in`) has the code that was entered last. Only root can write it, and the service only reads it. Without the
-  app, `/Library/RemoteDesktop/let-in.sh ABCD 2345` does the same, over SSH too. So nobody has to go to a Mac without a screen, and a
-  new Mac can replace one that broke.
-- The code goes from the device to the host, not the other way. One that the host gave out would let in whoever types it first.
-- The viewer shows the host's words, so versions from before this work too. They hide the code after some seconds until the user
-  tries again.
+- An administrator makes a code on the host, such as `ABCD 2345`, with **Create Code…** under **Settings → This Mac** or with
+  `/Library/RemoteDesktop/new-code.sh`, over SSH too. So nobody has to go to a Mac without a screen.
+- The new device asks for the code. Then it gets to the login page or the lock screen, and is remembered after the login as before.
+- The code works once, for 15 minutes (`devices.new_code_minutes`). Its file, `devices.new_code`, which only the service and root can
+  read, is deleted before the device gets in. The device then has as long again to log in. A new code replaces the one before, and
+  a device that the host has forgotten needs another one.
+- The device does not send the code, but HMAC-SHA256 of both sides' identities and a secret of the TLS connection, with the code as the
+  key. Both sides have just proved their ML-DSA-65 keys in that connection. So the host knows that this device has the code, and what
+  it receives is of no use to another device, for another host or in another connection. A signature of its own would add nothing,
+  because the handshake has one.
+- Until it is used, the code lets in whichever device of an allowed Tailscale user shows it first. It has 40 bits, which nobody
+  guesses over the network in 15 minutes. A host that impersonates the right one could try all codes against what it received, so
+  compare the [host's code](#decision) first.
+- A host asks for a code by closing the connection with a code of its own (`NEEDS_CODE`), so the protocol's version stays the same, and
+  newer viewers still connect to older hosts. Viewers up to 0.1.5 cannot enter a code and show that they have to be updated.
+- Devices that 0.1.5 or older remembered, which means without a user, need a code once.
 
-The [host's own code](#decision) stays the same for all devices. It belongs to the host's key, which paired devices check: with another
-key for each pairing, they would all warn of an impersonator.
+The host's own code stays the same for all devices. It belongs to the host's key, which paired devices check: with another key for each
+pairing, they would all warn of an impersonator.
 
 ## Results
 

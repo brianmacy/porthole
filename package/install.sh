@@ -54,10 +54,10 @@ unlock_log
 rm -rf "$ROOT/run"
 mkdir -p "$ROOT"/{keys,state,log}
 # New files, because an old one would keep its permissions. The second app is its name from before.
-rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build,common.sh,restart.sh,let-in.sh,agent.yaml,daemon.yaml}
+rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build,common.sh,restart.sh,new-code.sh,agent.yaml,daemon.yaml}
 ditto --noqtn "$APP_NAME.app" "$ROOT/$APP_NAME.app"
 ditto --noqtn rdd "$ROOT/rdd"
-cp daemon.yaml common.sh restart.sh let-in.sh "$ROOT/"
+cp daemon.yaml common.sh restart.sh new-code.sh "$ROOT/"
 sed "s/uid: 501 /uid: $SERVICE_UID /" agent.yaml > "$ROOT/agent.yaml"
 choose
 chown -R "$OWNER":wheel "$ROOT"
@@ -99,7 +99,7 @@ install -o "$OWNER" -g wheel -m 644 build "$ROOT/build"
 echo "Installed. Allow $APP_NAME under Screen & System Audio Recording and Accessibility, if you have not yet."
 echo "If this Mac is not on your tailnet yet, $ROOT/state/status.yaml shows a link for signing in."
 echo "When you first connect, $VIEWER_NAME on your other Mac must show this code: $CODE"
-echo "It then shows a code of its own. Enter that here in Porthole's settings, or over SSH with $ROOT/let-in.sh."
+echo "It then asks for a code that works once. Porthole's settings here make one, and so does $ROOT/new-code.sh, over SSH too."
 if restarts_are_blocked; then
     echo "Restart this Mac only over SSH, with $ROOT/restart.sh. Otherwise it waits for the disk password."
 fi

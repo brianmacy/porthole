@@ -30,7 +30,7 @@ use tailnet::Visitor;
 
 use crate::{
     agent::Agents,
-    devices::Devices,
+    devices::{Devices, NeedsCode},
     guest::{Guest, Who},
 };
 
@@ -62,14 +62,16 @@ pub struct Visits {
 
 /// Serves viewers until the endpoint closes. A new viewer replaces the one before. The screen locks `lock_after` seconds
 /// after a viewer is lost.
+/// `key` is what viewers know this Mac by.
 pub async fn serve(
-    endpoint: Endpoint,
+    (endpoint, key): (Endpoint, Identity),
     agents: Arc<Agents>,
     devices: Devices,
     lock_after: u16,
     visits: Visits,
 ) -> Result<Infallible> {
     let host = Arc::new(Host {
+        key,
         agents,
         devices,
         lock_after,
@@ -98,6 +100,7 @@ pub async fn serve(
 }
 
 struct Host {
+    key: Identity,
     agents: Arc<Agents>,
     devices: Devices,
     /// The viewer that is shown something.
@@ -163,11 +166,14 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     let hello = greet(&mut from_viewer).await;
     // Not before the hello, because a new device connects once only to learn who we are.
     let admitted = async {
-        let hello = hello?;
+        let (proof, hello) = hello?;
         let visitor = identify(connection, host).await?;
         let user = visitor.login.clone();
         let who = Who { device, user };
-        host.devices.check(device, &who.user)?;
+        host.devices.check(device, &who.user, |code| match &proof {
+            Some(proof) => code.is_proven(proof, connection, host.key, device),
+            None => Ok(false),
+        })?;
         host.take_over(connection, &who)?;
         anyhow::Ok((hello, who, visitor.name))
     };
@@ -193,6 +199,9 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
         mux::write(&mut to_viewer, &ToViewer::Goodbye { reason }).await?;
         to_viewer.finish()?;
         timeout(PATIENCE, to_viewer.stopped()).await??;
+        if e.is::<NeedsCode>() {
+            connection.close(mux::NEEDS_CODE.into(), b"a code is needed");
+        }
     }
     result
 }
@@ -232,15 +241,24 @@ impl Large {
     }
 }
 
-/// Returns the viewer's version and the screen it would like.
-async fn greet(from_viewer: &mut RecvStream) -> Result<(u16, Size)> {
-    match timeout(PATIENCE, mux::read(from_viewer)).await?? {
+/// What shows that the viewer knows the code for new devices, if it has sent that.
+type Proof = Option<[u8; 32]>;
+
+/// Returns also the viewer's version and the screen it would like.
+async fn greet(from_viewer: &mut RecvStream) -> Result<(Proof, (u16, Size))> {
+    let mut first = timeout(PATIENCE, mux::read(from_viewer)).await??;
+    let mut shown = None;
+    if let FromViewer::Code { proof } = first {
+        shown = Some(proof);
+        first = timeout(PATIENCE, mux::read(from_viewer)).await??;
+    }
+    match first {
         FromViewer::Hello { version, size } => {
             ensure!(
                 (OLDEST..=VERSION).contains(&version),
                 "the host speaks version {VERSION}, the viewer {version}"
             );
-            Ok((version, size))
+            Ok((shown, (version, size)))
         }
         other => bail!("expected a hello, not {other:?}"),
     }
@@ -359,7 +377,9 @@ async fn pictures(
                     log_text("to the host", &clipboard);
                     tell_agent.send(ToAgent::Clipboard(clipboard)).await?;
                 }
-                FromViewer::Hello { .. } => bail!("the viewer said hello twice"),
+                FromViewer::Hello { .. } | FromViewer::Code { .. } => {
+                    bail!("the viewer said hello twice")
+                }
             }
         }
     };
@@ -438,7 +458,7 @@ mod tests {
     use std::{fs, net::SocketAddr, path::PathBuf};
 
     use engine::{Frame, Picture, Receiver, Sender};
-    use mux::{HOST_NAME, Keys, Side, Transport};
+    use mux::{Code, HOST_NAME, Keys, Side, Transport};
     use proto::{Contents, Cursor, Update};
     use tokio::net::UnixStream;
 
@@ -489,6 +509,7 @@ mod tests {
                 identifier: "com.example.agent".into(),
             })
             .unwrap();
+            let key = keys.identity();
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
             let address = endpoint.local_addr().unwrap();
@@ -500,7 +521,7 @@ mod tests {
                     move |visitor| seen.lock().unwrap().push(visitor.map(str::to_owned))
                 }),
             };
-            tokio::spawn(serve(endpoint, agents, devices, 30, visits));
+            tokio::spawn(serve((endpoint, key), agents, devices, 30, visits));
             Self {
                 folder,
                 address,
@@ -518,17 +539,22 @@ mod tests {
             UnixStream::connect(socket).await.unwrap()
         }
 
-        /// Enters the code that the viewer shows when it is turned away.
+        /// Makes a code, and uses it to let the viewer in.
         async fn let_in(&self) {
-            let (_connection, _send, mut receive) = self.viewer(VERSION).await;
-            let ToViewer::Goodbye { reason } = mux::read(&mut receive).await.unwrap() else {
-                panic!("let in without a code");
-            };
-            let code = reason.split("enter ").nth(1).unwrap();
-            fs::write(self.folder.join("let-in"), &code[..9]).unwrap();
+            let (code, _) = devices::tests::config(&self.folder).new_code().unwrap();
+            let (connection, _send, _receive) = self.viewer_with(VERSION, Some(&code)).await;
+            assert!(!wants_code(&connection).await);
         }
 
         async fn viewer(&self, version: u16) -> (Connection, SendStream, RecvStream) {
+            self.viewer_with(version, None).await
+        }
+
+        async fn viewer_with(
+            &self,
+            version: u16,
+            code: Option<&Code>,
+        ) -> (Connection, SendStream, RecvStream) {
             let mut endpoint = Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
             let keys = Keys::open(&self.folder, Side::Viewer).unwrap();
             let host = Keys::open(&self.folder, Side::Host).unwrap().identity();
@@ -537,6 +563,12 @@ mod tests {
             let connection = endpoint.connect(self.address, HOST_NAME).unwrap();
             let connection = connection.await.unwrap();
             let (mut send, receive) = connection.open_bi().await.unwrap();
+            if let Some(code) = code {
+                let proof = code.proof(&connection, host, keys.identity()).unwrap();
+                mux::write(&mut send, &FromViewer::Code { proof })
+                    .await
+                    .unwrap();
+            }
             let size = size();
             mux::write(&mut send, &FromViewer::Hello { version, size })
                 .await
@@ -708,6 +740,37 @@ mod tests {
         *login.lock().unwrap() = "bob@example.com";
         daemon.let_in().await;
         assert!(guarded().await);
+    }
+
+    /// How the connection ends, when there is no agent.
+    async fn wants_code(connection: &Connection) -> bool {
+        matches!(connection.closed().await, ConnectionError::ApplicationClosed(reason)
+            if reason.error_code == mux::NEEDS_CODE.into())
+    }
+
+    #[tokio::test]
+    async fn a_new_device_needs_a_code() {
+        let who: WhoIs = Box::new(|_| {
+            let (login, name) = ("bob@example.com".to_owned(), String::new());
+            Box::pin(async { Ok(Some(Visitor { login, name })) })
+        });
+        let daemon = Daemon::with_who("new", None, who);
+        let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        let goodbye = mux::read(&mut receive).await.unwrap();
+        // For viewers that know nothing of codes.
+        assert!(matches!(goodbye, ToViewer::Goodbye { reason } if reason.contains("Update")));
+        assert!(wants_code(&connection).await);
+
+        let (code, _) = devices::tests::config(&daemon.folder).new_code().unwrap();
+        let wrong = Code::random().unwrap();
+        let (connection, _send, _receive) = daemon.viewer_with(VERSION, Some(&wrong)).await;
+        assert!(wants_code(&connection).await);
+        // Logging in may take more than one connection.
+        for _ in 0..2 {
+            let (connection, _send, _receive) = daemon.viewer_with(VERSION, Some(&code)).await;
+            assert!(!wants_code(&connection).await);
+        }
+        assert!(!daemon.folder.join("new-code.yaml").exists());
     }
 
     #[tokio::test]

@@ -24,7 +24,7 @@ this_mac:                           # where the service is, if others may connec
   build: /Library/RemoteDesktop/build   # differs from the one in this app if there is an update
   choices: /Library/RemoteDesktop/choices.yaml
   status: /Library/RemoteDesktop/state/status.yaml
-  let_in: /Library/RemoteDesktop/let-in  # the code of a new device, for the service
+  new_code: /Library/RemoteDesktop/new-code.sh  # makes a code for a new device
 updates:                            # how the app updates itself, see docs/adr/0016-app-updates.md
   latest: https://api.github.com/repos/brianmacy/porthole/releases/latest
   downloads: https://github.com/brianmacy/porthole/releases/download/  # the release's files must be there

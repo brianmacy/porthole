@@ -18,13 +18,13 @@ use mac_sys::{
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
-    window::{Event, Message, Painter, Window},
+    window::{Answers, Event, Message, Painter, Question, Window},
 };
-use mux::{HOST_NAME, Identity, Keys, Transport};
+use mux::{Code, HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
 use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use tokio::{
-    sync::{Mutex, mpsc, watch},
+    sync::{Mutex, mpsc, oneshot, watch},
     task::spawn_blocking,
     time::{sleep, sleep_until, timeout},
 };
@@ -156,7 +156,7 @@ impl Session {
             session,
             run(
                 target,
-                endpoint,
+                (endpoint, keys.identity()),
                 (window, painter),
                 Sharing {
                     clipboard,
@@ -218,7 +218,7 @@ pub async fn meet(address: SocketAddr, keys: &Keys, transport: &Transport) -> Re
 
 async fn run(
     target: Target,
-    endpoint: Endpoint,
+    (endpoint, key): (Endpoint, Identity),
     (window, painter): (Arc<Window>, Painter),
     sharing: Sharing,
     mut events: watch::Receiver<Change>,
@@ -235,6 +235,7 @@ async fn run(
         }));
     };
     connecting(&target.name.get());
+    let mut code = None;
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -245,9 +246,11 @@ async fn run(
             let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
             let connection = connected.get_or_init(|| connection);
             since.get_or_init(Instant::now);
+            let proof = |code: &Code| code.proof(connection, target.key, key);
+            let proof = code.as_ref().map(proof).transpose()?;
             let result = show(
                 connection,
-                size,
+                (proof, size),
                 (&window, &target),
                 &painter,
                 &sharing,
@@ -282,6 +285,15 @@ async fn run(
                     continue;
                 }
                 window.set_title(&format!("{name}: not connected"));
+                if closed_with(connected.get(), mux::NEEDS_CODE) {
+                    let was_wrong = code.is_some();
+                    code = ask_for_code(&window, &name, was_wrong, &mut events, &mut input).await;
+                    if code.is_none() {
+                        break;
+                    }
+                    connecting(&name);
+                    continue;
+                }
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
                 let (title, text, button) = ended(next, &e, &name, lasted.is_some());
@@ -417,6 +429,49 @@ impl Failures {
     }
 }
 
+/// Asks for a code that the user gets on the host. Returns `None` if they close the window.
+async fn ask_for_code(
+    window: &Window,
+    name: &str,
+    was_wrong: bool,
+    events: &mut watch::Receiver<Change>,
+    input: &mut mpsc::UnboundedReceiver<Event>,
+) -> Option<Code> {
+    let title = format!("{name} needs a code from you");
+    let how = format!(
+        "On {name}, open Porthole and click Create Code… under Settings → This Mac. The code works once."
+    );
+    let text = match was_wrong {
+        true => format!("That code is wrong, already used or too old. {how}"),
+        false => format!("This Mac is new to it. {how}"),
+    };
+    window.set_message(Some(Message {
+        is_cut_off: true,
+        title: &title,
+        text: &text,
+        button: Some("Enter Code…"),
+    }));
+    let mut ask = format!("Enter the code from {name}");
+    loop {
+        let (send, typed) = oneshot::channel();
+        let question = Question::new(&ask, &text, Answers::Usual("Connect", "Cancel"));
+        // Nobody listens only after the window was closed.
+        window.ask_text(question, move |text| drop(send.send(text)));
+        let typed = tokio::select! {
+            typed = typed => typed,
+            _ = events.wait_for(|it| *it == Change::Closed) => return None,
+        };
+        match typed.as_deref().map(Code::parse) {
+            Ok(Some(code)) => return Some(code),
+            Ok(None) => {
+                "A code has eight letters and digits, such as ABCD 2345".clone_into(&mut ask)
+            }
+            Err(_) if !pressed(events, input).await => return None,
+            Err(_) => {}
+        }
+    }
+}
+
 /// Waits until the user presses the button in the window. Returns false if they close it.
 async fn pressed(
     events: &mut watch::Receiver<Change>,
@@ -497,13 +552,16 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
 
 async fn show(
     connection: &Connection,
-    size: Size,
+    (proof, size): (Option<[u8; 32]>, Size),
     (window, target): (&Window, &Target),
     painter: &Arc<Mutex<Painter>>,
     sharing: &Sharing,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let (mut to_host, mut from_host) = connection.open_bi().await?;
+    if let Some(proof) = proof {
+        mux::write(&mut to_host, &FromViewer::Code { proof }).await?;
+    }
     let hello = FromViewer::Hello {
         version: VERSION,
         size,
@@ -511,7 +569,11 @@ async fn show(
     mux::write(&mut to_host, &hello).await?;
     let size = match mux::read(&mut from_host).await? {
         ToViewer::Welcome { size } => size,
-        ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
+        ToViewer::Goodbye { reason } => {
+            // The host closes the connection next, and may say with that what it needs.
+            let _ = timeout(FAREWELL, connection.closed()).await;
+            bail!(Goodbye(reason))
+        }
         _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");

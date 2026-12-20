@@ -38,7 +38,7 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
-  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it are the code of this Mac and a button to enter the code of a new device. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it are the code of this Mac and a button that creates a code for a new device. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
 </picture>
 
 1. Open Porthole and click **Let Others Connect to This Mac…**.
@@ -62,9 +62,9 @@ goes on working. Once you have connected, you can take the monitor away, and lea
 
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
-3. Your Mac now shows a code of its own. On the other Mac, click **Enter Code…** under **Settings → This Mac** and enter it. It works
-   once, for this device only. With SSH you need not go there: `ssh -t YOU@HOST /Library/RemoteDesktop/let-in.sh ABCD 2345`.
-4. Click **Try Again**, and log in with your password for the other Mac.
+3. Your Mac then asks for a code that works once. On the other Mac, click **Create Code…** under **Settings → This Mac**. With SSH you
+   need not go there: `ssh -t YOU@HOST /Library/RemoteDesktop/new-code.sh`.
+4. Enter the code on your Mac, and log in with your password for the other Mac.
 
 Each device that you add later needs a code too. [More about adding a device](docs/user-guide.md#adding-a-device).
 

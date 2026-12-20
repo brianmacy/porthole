@@ -361,6 +361,11 @@ impl Window {
         });
     }
 
+    /// Asks for one line of text. `answer` gets it only if the user chose the first button.
+    pub fn ask_text(&self, question: Question<'_>, answer: impl FnOnce(String) + Send + 'static) {
+        run_on_main(|main| ask_text(main, &self.0.get(main).window, &question, "", answer));
+    }
+
     /// Whether files can be dropped into the window.
     pub fn take_files(&self, takes: bool) {
         run_on_main(|main| self.0.get(main).contents.ivars().takes_files.set(takes));

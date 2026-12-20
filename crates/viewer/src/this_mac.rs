@@ -25,7 +25,7 @@ pub const APPLY: Id = 15;
 pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
 pub const PORT_MAPPING: Id = 18;
-pub const LET_IN: Id = 19;
+pub const NEW_CODE: Id = 19;
 
 /// Below the settings while there is nothing to apply.
 const UNCHANGED: &str = "Changes here need an administrator’s password.";
@@ -42,8 +42,8 @@ pub struct Config {
     build: PathBuf,
     choices: PathBuf,
     status: PathBuf,
-    /// For the code of a new device.
-    let_in: PathBuf,
+    /// The script that makes a code for a new device.
+    new_code: PathBuf,
 }
 
 /// What this Mac does at the moment.
@@ -69,17 +69,16 @@ struct Draft {
     port_mapping: bool,
 }
 
-/// Writes the code of a new device where only root can, for the service.
-pub async fn let_in(config: &Config, code: &Code) -> Result<bool> {
+/// Makes a code for a new device. `None` if the user did not want to give the password.
+pub async fn new_code(config: &Config) -> Result<Option<Code>> {
+    let script = config.new_code.to_str();
+    let script = quoted(script.context("the script has a strange name")?);
     let prompt = "Porthole wants to let a new device connect to this Mac.";
-    as_root(&let_in_command(&config.let_in, code)?, prompt).await
-}
-
-fn let_in_command(file: &Path, code: &Code) -> Result<String> {
-    let file = file.to_str().context("the file has a strange name")?;
-    let (code, file) = (quoted(&code.to_string()), quoted(file));
-    // The service, which is another user, has to read it.
-    Ok(format!("umask 022\nprintf '%s\\n' {code} > {file}"))
+    let Some(text) = as_root(&script, prompt).await? else {
+        return Ok(None);
+    };
+    let code = Code::parse(&text);
+    code.context("the service made no code").map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -259,10 +258,6 @@ impl ThisMac {
 
     pub fn is_updating(&self) -> bool {
         self.busy == Some(UPDATE)
-    }
-
-    pub fn is_letting_in(&self) -> bool {
-        self.busy == Some(LET_IN)
     }
 
     pub fn status(&self) -> Option<Status> {
@@ -507,17 +502,15 @@ impl ThisMac {
                         text: status.code.clone(),
                     },
                 }),
-                // One from before would not look at the code, and lets everybody in.
+                // One from before cannot make a code, and lets everybody in.
                 (!self.now.outdated).then(|| Row {
                     mark: None,
                     title: "New Devices".to_owned(),
-                    note:
-                        "A new device shows a code of its own when it connects. Enter it here to \
-                           let that device in."
-                            .to_owned(),
+                    note: "A new device needs a code from here to connect. It works once."
+                        .to_owned(),
                     control: Control::Button(Button {
-                        id: LET_IN,
-                        title: "Enter Code…".to_owned(),
+                        id: NEW_CODE,
+                        title: "Create Code…".to_owned(),
                         enabled: self.busy.is_none(),
                     }),
                 }),
@@ -636,7 +629,7 @@ impl Change {
         let app = app()?;
         let requirement = requirement(&format!("+{}", process::id())).await?;
         let command = self.command(&app, &requirement, PRIVATE)?;
-        as_root(&command, self.prompt()).await
+        Ok(as_root(&command, self.prompt()).await?.is_some())
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check.
@@ -815,7 +808,7 @@ mod tests {
         let offers = |mac: &ThisMac| {
             let rows = mac.groups(Some(&status)).into_iter().flat_map(|it| it.rows);
             let mut buttons = rows.filter_map(|row| match row.control {
-                Control::Button(button) if button.id == LET_IN => Some(button.enabled),
+                Control::Button(button) if button.id == NEW_CODE => Some(button.enabled),
                 _ => None,
             });
             buttons.next()
@@ -825,22 +818,6 @@ mod tests {
         mac.set_busy(Some(APPLY));
         assert_eq!(offers(&mac), Some(false));
         assert_eq!(offers(&this_mac(true, true, choices())), None);
-    }
-
-    /// As this user, because only the password differs.
-    #[tokio::test]
-    async fn the_code_arrives_where_the_service_reads_it() {
-        let file = env::temp_dir().join(format!("viewer-{}-it's \"in\"", process::id()));
-        for _ in 0..2 {
-            let code = Code::random().unwrap();
-            let command = let_in_command(&file, &code).unwrap();
-            output("/bin/sh", &["-c", &command]).await.unwrap();
-            let text = fs::read_to_string(&file).unwrap();
-            assert_eq!(Code::parse(&text), Some(code));
-        }
-        let mode = fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o644);
-        fs::remove_file(file).unwrap();
     }
 
     #[test]

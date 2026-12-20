@@ -6,8 +6,6 @@ AGENT_ID=io.github.brianmacy.remote-desktop-agent
 DAEMON_ID=io.github.brianmacy.rdd
 SSH_ID=io.github.brianmacy.rd-ssh
 ROOT=/Library/RemoteDesktop
-# The code of a new device, as in daemon.yaml and viewer.yaml.
-LET_IN=$ROOT/let-in
 # Only the service runs as this user, which nobody can log in as.
 SERVICE_USER=_porthole
 AGENT_LOG=$ROOT/log/agent.log

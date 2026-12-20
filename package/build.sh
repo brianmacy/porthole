@@ -39,7 +39,7 @@ iconutil --convert icns --output "$VIEWER/Contents/Resources/Porthole.icns" "$IC
 # The blue of buttons and switches, unless the user has chosen a color in System Settings.
 package/compile-assets.sh "$VIEWER/Contents/Resources"
 cp "$VIEWER/Contents/Resources/Porthole.icns" "$APP/Contents/Resources/"
-cp target/release/{rdd,rd-ssh} package/{common,install,let-in,restart,stop,uninstall}.sh package/{agent,daemon,ssh}.plist "$HOST/"
+cp target/release/{rdd,rd-ssh} package/{common,install,new-code,restart,stop,uninstall}.sh package/{agent,daemon,ssh}.plist "$HOST/"
 cp config/{agent,daemon}.yaml "$HOST/"
 plutil -lint -s "$HOST"/{agent,daemon,ssh}.plist {"$APP","$VIEWER"}/Contents/Info.plist
 TIMESTAMP=(--timestamp=none)

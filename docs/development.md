@@ -55,8 +55,8 @@ run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo .
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
 root at the login page, so whoever can write files as you can then also run programs as root.
 
-`restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md). `let-in.sh` beside
-it lets in a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device).
+`restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md). `new-code.sh`
+beside it makes a code for a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device).
 
 ## Settings that the user guide only describes
 
@@ -65,7 +65,7 @@ it lets in a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-f
 | Which apps' pictures are not sent, such as the wallpaper, which costs more than everything else together | `hidden_apps` in [config/agent.yaml](../config/agent.yaml) |
 | How long a lost connection waits before the Mac locks (30 s) | `lock_after_seconds` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0002](adr/0002-lock-on-connect.md) |
 | Windows opening without animations while somebody is connected. These are the user's account settings `NSAutomaticWindowAnimationsEnabled` for all apps, and `DisableAllAnimations` for the Finder, which zooms windows out of icons on its own. They go back when the session ends. A value that the user has set is left alone | `mac-sys/src/animations.rs` |
-| How long the code of a new device works (15 min) | `devices.let_in_minutes` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device) |
+| How long a code for a new device works (15 min) | `devices.new_code_minutes` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device) |
 | A Tailscale auth key instead of signing in, and the port | `tailnet` in [config/daemon.yaml](../config/daemon.yaml) |
 
 The host does not check Tailnet Lock. If your tailnet uses it, the host also accepts devices that nobody has signed.

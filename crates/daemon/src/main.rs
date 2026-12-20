@@ -36,7 +36,7 @@ use crate::{devices::Devices, viewer::Visits};
 /// After something has failed that SSH does not need.
 const RETRY: Duration = Duration::from_secs(10);
 
-const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml | rdd check CHOICES.yaml";
+const USAGE: &str = "usage: rdd run CONFIG.yaml | rdd code CONFIG.yaml | rdd new-code CONFIG.yaml | rdd check CHOICES.yaml";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +72,14 @@ async fn main() -> Result<()> {
             let config: Config = mux::load(&path)?;
             let keys = Keys::open(&config.keys, Side::Host)?;
             println!("{}", keys.identity().code());
+            Ok(())
+        }
+        // For one new device. Run it as the service's user, who has to read the code.
+        "new-code" => {
+            let config: Config = mux::load(&path)?;
+            let (code, minutes) = config.devices.new_code()?;
+            println!("{code}");
+            eprintln!("Enter this code on the new device. It works once, for {minutes} minutes.");
             Ok(())
         }
         _ => bail!(USAGE),
@@ -189,6 +197,7 @@ fn attempt<T>(what: &str, result: Result<T>) -> Option<T> {
 async fn serve_screen(config: &Config, tailnet: &Tailnet, visits: Visits) -> Result<Infallible> {
     let keys = Keys::open(&config.keys, Side::Host)?;
     let devices = Devices::load(config.devices.clone())?;
+    let key = keys.identity();
     let server = mux::host_config(keys, &config.transport)?;
     let agents = agent::listen(&config.agent)?;
     let endpoint = Endpoint::new_with_abstract_socket(
@@ -197,7 +206,14 @@ async fn serve_screen(config: &Config, tailnet: &Tailnet, visits: Visits) -> Res
         Arc::new(tailnet.datagrams().await?),
         Arc::new(TokioRuntime),
     )?;
-    viewer::serve(endpoint, agents, devices, config.lock_after_seconds, visits).await
+    viewer::serve(
+        (endpoint, key),
+        agents,
+        devices,
+        config.lock_after_seconds,
+        visits,
+    )
+    .await
 }
 
 #[cfg(test)]

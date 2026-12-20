@@ -8,10 +8,10 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Error, Result, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use aws_lc_rs::{
     digest::{SHA256, digest},
-    rand,
+    hmac, rand,
 };
 use quinn::Connection;
 use rcgen::{CertificateParams, KeyPair};
@@ -57,8 +57,9 @@ fn letters(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// A random code for letting in one device once. Somebody reads it there and types it on the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A random code for letting in one device once. Somebody reads it on the host and types it on the device.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Code(String);
 
 impl Code {
@@ -79,6 +80,67 @@ impl Code {
         let is_code =
             typed.len() == Self::LENGTH && typed.bytes().all(|byte| LETTERS.contains(&byte));
         is_code.then(|| Self(format!("{} {}", &typed[..4], &typed[4..])))
+    }
+
+    /// Shows the host that `viewer` knows the code, without saying it. Good only for this connection between these two: the
+    /// host sees during the handshake that the viewer has its key, and the viewer sees the same of the host.
+    pub fn proof(
+        &self,
+        connection: &Connection,
+        host: Identity,
+        viewer: Identity,
+    ) -> Result<[u8; 32]> {
+        let tag = hmac::sign(&self.key(), &meeting(connection, host, viewer)?);
+        Ok(tag.as_ref().try_into()?)
+    }
+
+    /// Whether `proof` is what [`Self::proof`] makes on the other side.
+    pub fn is_proven(
+        &self,
+        proof: &[u8; 32],
+        connection: &Connection,
+        host: Identity,
+        viewer: Identity,
+    ) -> Result<bool> {
+        let meeting = meeting(connection, host, viewer)?;
+        Ok(hmac::verify(&self.key(), &meeting, proof).is_ok())
+    }
+
+    fn key(&self) -> hmac::Key {
+        hmac::Key::new(hmac::HMAC_SHA256, self.0.as_bytes())
+    }
+}
+
+/// Who meets whom, and in which connection.
+fn meeting(connection: &Connection, host: Identity, viewer: Identity) -> Result<[u8; 96]> {
+    let mut all = [0; 96];
+    let (secret, rest) = all.split_at_mut(32);
+    connection
+        .export_keying_material(secret, b"porthole pairing", b"")
+        .map_err(|_| anyhow!("the connection has no secret"))?;
+    rest[..32].copy_from_slice(&host.0);
+    rest[32..].copy_from_slice(&viewer.0);
+    Ok(all)
+}
+
+impl TryFrom<String> for Code {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text).ok_or("not a code")
+    }
+}
+
+impl From<Code> for String {
+    fn from(code: Code) -> Self {
+        code.0
+    }
+}
+
+/// Not the code itself, which could end up in a log.
+impl fmt::Debug for Code {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("Code(…)")
     }
 }
 

@@ -13,19 +13,19 @@ end run";
 const CANCELLED: &str = "(-128)";
 
 /// Runs `command` with the shell as root, after macOS has shown `prompt` and asked for an administrator's password. Returns
-/// whether the user wanted to go on.
-pub async fn as_root(command: &str, prompt: &str) -> Result<bool> {
+/// what it writes, or `None` if the user did not want to go on.
+pub async fn as_root(command: &str, prompt: &str) -> Result<Option<String>> {
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", AS_ROOT, command, prompt])
         .stdin(Stdio::null())
         .output()
         .await?;
     if output.status.success() {
-        return Ok(true);
+        return Ok(Some(String::from_utf8(output.stdout)?));
     }
     let error = String::from_utf8_lossy(&output.stderr);
     if error.trim_end().ends_with(CANCELLED) {
-        return Ok(false);
+        return Ok(None);
     }
     bail!("{}", error.trim());
 }
