@@ -39,10 +39,13 @@ Each device has to be let in once, the first one too:
    administrator's password. You can do that through another device that is already connected.
 3. Click **Try Again** on the new device within 15 minutes, and log in.
 
-The code lets in only that device, and only once. If you can’t get to that window, enter the code over SSH:
+The code lets in only that device, and only once.
+
+You need not go to the other Mac for that. If **Allow Tailscale SSH** is on there, enter the code from any device on your tailnet, as
+an administrator of that Mac:
 
 ```bash
-echo "ABCD 2345" | sudo tee /Library/RemoteDesktop/let-in
+ssh -t YOU@HOST /Library/RemoteDesktop/let-in.sh ABCD 2345
 ```
 
 ## The menu bar icon

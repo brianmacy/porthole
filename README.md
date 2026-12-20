@@ -63,7 +63,7 @@ goes on working. Once you have connected, you can take the monitor away, and lea
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
 3. Your Mac now shows a code of its own. On the other Mac, click **Enter Code…** under **Settings → This Mac** and enter it. It works
-   once, for this device only.
+   once, for this device only. With SSH you need not go there: `ssh -t YOU@HOST /Library/RemoteDesktop/let-in.sh ABCD 2345`.
 4. Click **Try Again**, and log in with your password for the other Mac.
 
 Each device that you add later needs a code too. [More about adding a device](docs/user-guide.md#adding-a-device).

@@ -12,8 +12,8 @@
    that the host's settings show. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
    not a question.
 3. **The viewer's key.** The host lets in a device of an allowed Tailscale user that proves an ML-DSA-65 key and whose
-   [code was entered on the host](#a-code-for-each-device), and shows it the login page or the lock screen. It remembers the device once its user has reached a user's desktop, which takes the macOS
-   password. It remembers the user's Tailscale login with it, so the key alone is worth nothing to another user. Devices
+   [code was entered on the host](#a-code-for-each-device), and shows it the login page or the lock screen. It remembers the device
+   once its user has reached a user's desktop, which takes the macOS password. It remembers the user's Tailscale login with it, so the key alone is worth nothing to another user. Devices
    remembered by 0.1.5 or older get theirs at the next login.
 4. Both sides make their own keys when they first start. Nothing has to be copied any more.
 
@@ -49,7 +49,9 @@ end somebody's session.
   starts again. A device that the host has forgotten needs another one. It is worth nothing to any other device, so nobody has to
   keep it secret.
 - `let-in` (`devices.let_in`) has the code that was entered last. Only root can write it, and the service only reads it. Without the
-  app, `echo "ABCD 2345" | sudo tee /Library/RemoteDesktop/let-in` does the same, over SSH too. So a new Mac can replace one that broke.
+  app, `/Library/RemoteDesktop/let-in.sh ABCD 2345` does the same, over SSH too. So nobody has to go to a Mac without a screen, and a
+  new Mac can replace one that broke.
+- The code goes from the device to the host, not the other way. One that the host gave out would let in whoever types it first.
 - The viewer shows the host's words, so versions from before this work too. They hide the code after some seconds until the user
   tries again.
 

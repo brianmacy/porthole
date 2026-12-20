@@ -55,7 +55,8 @@ run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo .
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
 root at the login page, so whoever can write files as you can then also run programs as root.
 
-`restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md).
+`restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md). `let-in.sh` beside
+it lets in a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device).
 
 ## Settings that the user guide only describes
 
