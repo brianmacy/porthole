@@ -45,6 +45,8 @@ The build fetches a fixed version of [our fork of tailscale-rs](adr/0003-tailsca
 `package/build.sh` writes it into the two apps (`CFBundleShortVersionString` and `CFBundleVersion`), which is what
 *About Porthole* shows, and the release uses it for the file name. The `Info.plist` files in `package/` have no version of their own.
 To release a new version, change it in `Cargo.toml` (and `Cargo.lock`), and nowhere else.
+Every build without `SECURE_TIMESTAMP=1` is a test build. It adds the number of commits, such as `0.1.5.216` in *About Porthole* and
+*test build 216* under **Settings → Updates**, so that it can be told apart from the release.
 
 ## The service without the app's window
 

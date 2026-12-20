@@ -359,7 +359,10 @@ pub fn groups(
         })
     };
     let check_now = button(CHECK_NOW, "Check Now", !state.is_busy());
-    let yours = format!("You have Porthole {running}.");
+    let yours = match option_env!("PORTHOLE_TEST_BUILD") {
+        Some(build) => format!("You have Porthole {running}, test build {build}."),
+        None => format!("You have Porthole {running}."),
+    };
     let at = |time| format!("{yours} Last checked {}.", dates::date_and_time(time));
     let status = match state {
         State::Idle => row(None, "Not checked yet", &yours, check_now),

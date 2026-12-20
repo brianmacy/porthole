@@ -14,6 +14,16 @@ HOST=$VIEWER/Contents/Resources/host
 APP=$HOST/$APP_NAME.app
 export MACOSX_DEPLOYMENT_TARGET=26.0
 
+# The version of Cargo.toml is the only one. The About window of the app shows it.
+VERSION=$(package/version.sh)
+# Only a release is signed with a timestamp. Other builds have the same version, so they also say which commit they are from.
+BUNDLE_VERSION=$VERSION
+if [[ -z ${SECURE_TIMESTAMP:-} ]]; then
+    PORTHOLE_TEST_BUILD=$(git rev-list --count HEAD)
+    export PORTHOLE_TEST_BUILD
+    BUNDLE_VERSION=$VERSION.$PORTHOLE_TEST_BUILD
+fi
+
 cargo build --release --workspace --locked ${FEATURES:+--features "$FEATURES"}
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
@@ -21,14 +31,12 @@ cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
 package/check-post-quantum.sh target/release/rdd
-# The version of Cargo.toml is the only one. The About window of the app shows it.
-VERSION=$(package/version.sh)
 cp package/agent-Info.plist "$APP/Contents/Info.plist"
 cp target/release/rd-viewer "$VIEWER/Contents/MacOS/"
 cp package/viewer-Info.plist "$VIEWER/Contents/Info.plist"
 for info in "$APP" "$VIEWER"; do
     plutil -replace CFBundleShortVersionString -string "$VERSION" "$info/Contents/Info.plist"
-    plutil -replace CFBundleVersion -string "$VERSION" "$info/Contents/Info.plist"
+    plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$info/Contents/Info.plist"
 done
 cp config/viewer.yaml "$VIEWER/Contents/Resources/"
 ICONS=target/Porthole.iconset
@@ -54,4 +62,4 @@ BUILD=$(cd "$HOST" && find . -type f -print0 | sort -z | xargs -0 shasum -a 256 
 echo "${BUILD%% *}" > "$HOST/build"
 sign "$VIEWER"
 codesign --verify --strict "$APP" "$HOST"/{rdd,rd-ssh} "$VIEWER"
-echo "Built $OUT, version $VERSION"
+echo "Built $OUT, version $VERSION${PORTHOLE_TEST_BUILD:+, test build $PORTHOLE_TEST_BUILD}"
