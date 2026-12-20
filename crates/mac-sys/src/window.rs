@@ -18,10 +18,10 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication,
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSCursor,
-    NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventMask, NSEventType,
-    NSFont, NSFontWeightSemibold, NSImage, NSImageView, NSPasteboardTypeFileURL, NSTextAlignment,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSCursor, NSDragOperation,
+    NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventMask, NSEventType, NSFont,
+    NSFontWeightSemibold, NSImage, NSImageView, NSPasteboardTypeFileURL, NSTextAlignment,
     NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -89,7 +89,7 @@ pub enum Event {
     FilesDropped,
     /// What was dragged on the host is now dragged on this Mac, see [`Window::offer_files`].
     DraggedOut,
-    /// The button of a [`Message`].
+    /// The button of a [`Message`], or a click anywhere while there is one.
     Pressed,
     /// Two fingers or a wheel moved by this many points.
     Scroll {
@@ -169,7 +169,7 @@ define_class!(
 struct State {
     pointer: RefCell<Option<Retained<NSCursor>>>,
     handler: Handler,
-    /// Whether a message has a button, so that clicks and keys are for this Mac.
+    /// Whether a message has a button, so that clicks are for this Mac.
     has_button: Cell<bool>,
     /// Whether files can be dropped.
     takes_files: Cell<bool>,
@@ -505,6 +505,7 @@ fn message_box(
                 main,
             )
         };
+        // Only for its color: no key gets this far, see `watch_input`.
         button.setKeyEquivalent(ns_string!("\r"));
         button.sizeToFit();
         if let Some(last) = parts.last_mut() {
@@ -674,7 +675,11 @@ pub(crate) fn alert(main: MainThreadMarker, question: &Question<'_>) -> Retained
     alert.setMessageText(&NSString::from_str(question.title));
     alert.setInformativeText(&NSString::from_str(question.text));
     if question.wrong {
-        alert.setAlertStyle(NSAlertStyle::Critical);
+        // Not macOS's own critical style, whose yellow sign would look like a light that is on.
+        if let Some(icon) = NSApplication::sharedApplication(main).applicationIconImage() {
+            // SAFETY: an image may be set at any time.
+            unsafe { alert.setIcon(Some(&porthole::with_warning(icon))) };
+        }
     }
     if let Some((code, after)) = question.code {
         alert.setAccessoryView(Some(&code_box(main, code, after)));
@@ -802,11 +807,6 @@ fn watch_input(
         if !window.isKeyWindow() {
             return pass_on;
         }
-        if view.ivars().has_button.get() {
-            // It is not the host's, and may have come while a button was down.
-            pressed.set(0);
-            return pass_on;
-        }
         if let Some(key) = key_event(event) {
             handler(key);
             // Nothing on this Mac reacts to it.
@@ -820,6 +820,12 @@ fn watch_input(
         let spot = view.spot(at);
         let inside = [spot.0, spot.1].iter().all(|v| (0.0..1.0).contains(v));
         let kind = event.r#type();
+        if view.ivars().has_button.get() && inside && kind == NSEventType::LeftMouseDown {
+            // Anywhere, not only on the button. Keys never count: they may have been meant for the host.
+            pressed.set(0);
+            handler(Event::Pressed);
+            return std::ptr::null_mut();
+        }
         // Only clicks have a button.
         let button = || u8::try_from(event.buttonNumber()).unwrap_or(0).min(31);
         let click = |down| Event::Button {

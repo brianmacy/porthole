@@ -297,8 +297,7 @@ async fn run(
                     ),
                     Next::GiveUp => (
                         format!("The connection to {name} keeps breaking"),
-                        "Porthole stopped trying, so that it does not disturb that Mac. Check the network of both Macs."
-                            .to_owned(),
+                        "Porthole stopped trying. Check the network of both Macs.".to_owned(),
                         Some("Try Again"),
                     ),
                 };

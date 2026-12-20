@@ -279,8 +279,8 @@ How it behaves, as built:
 
 **Settings → This Mac → Access**, after **Allow Tailscale SSH**. It is there on every Mac, also one without FileVault:
 
-> **Ask the router for a direct connection**
-> Faster from some networks, if your router allows it. Opens a port on the router for Porthole's encrypted connection. Off: it may go
+> **Ask the Router for a Direct Connection**
+> Faster from some networks. Opens a port on your router for Porthole's encrypted connection. If this is off, the connection may go
 > through Tailscale's relay instead.
 
 - It is stored as `port_mapping: true` in `choices.yaml`, where the user's other choices are

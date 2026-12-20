@@ -21,8 +21,11 @@ something does not.
 Porthole asks the Tailscale app on your Mac which of your Macs run Porthole. A Mac is **Ready** if you have connected before, **New** if
 not, and **Offline** if Tailscale cannot see it. If somebody else owns it, Porthole says so before your first connection.
 
-The pencil next to a Mac's name gives it a name that only you see. Right-click a Mac and choose **Forget Its Code** if you have set it
-up again and want to compare its new code.
+The ⋯ menu next to a Mac's name has the rest, and so has a right-click. **Rename…** gives it a name that only you see. Choose **Forget
+Its Code…** if you have set it up again and want to compare its new code.
+
+In the window, the sun shines in the porthole of a Mac that is ready. A new one has no sun yet, and one that is offline is closed.
+A blue badge means that its window is open.
 
 On the other Mac, the service starts with the Mac, before anybody logs in and without the app. It shows the login page, and follows
 the screen when another user logs in.
@@ -31,9 +34,9 @@ the screen when another user logs in.
 
 Porthole has an icon in the menu bar, a porthole with rivets around its rim and a blue wave and the sun inside, on both Macs.
 
-**On your Mac,** its menu lists your Macs with **Ready**, **New** or **Offline**. Click one to connect. Below are **Open Porthole**,
-**Settings…**, **Check for Updates…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
-menu bar. It opens at login, without a window, unless you turn off **Open at login** in **Porthole → Settings… → General** or in
+**On your Mac,** its menu says first how things stand, then lists your Macs. Click one to connect. **Restart** has those that you can
+restart. Below are **Open Porthole**, **Settings…**, **Check for Updates…** and **Quit Porthole**. Porthole is in the Dock only while one of its windows is open. Close them all and it waits in the
+menu bar. It opens at login, without a window, unless you turn off **Open at Login** in **Porthole → Settings… → General** or in
 macOS's **General → Login Items**.
 
 **On the Mac you connect to,** the icon is there for whoever is logged in:
@@ -41,7 +44,7 @@ macOS's **General → Login Items**.
 | The icon | Means |
 |---|---|
 | the porthole with a wave | the service runs, and nobody is connected |
-| the glass filled, blue over yellow | somebody is connected. The menu says who, and from which Mac |
+| the glass full of blue water, with a wave | somebody is connected. The menu says who, and from which Mac |
 | a closed cover, faint | the service does not answer |
 
 **Porthole Settings…** in its menu opens the page **This Mac**. While the Porthole app runs on that Mac, its own icon shows the same
@@ -75,9 +78,9 @@ when you minimize a window or bring it back.
 
 Porthole does not show the other Mac's wallpaper. A moving one would cost more than everything else together.
 
-Only one window shows a Mac at a time. Whoever connects last gets it. The other window says **Another Porthole has connected, maybe
-on another Mac. Click here to take over.** After five connections in a row that broke within seconds, Porthole stops and says that
-the connection keeps breaking, so that it does not disturb the other Mac. Click the window to try again.
+Only one window shows a Mac at a time. Whoever connects last gets it. The other window says that the Mac is
+in use in another window, and **Use It Here** takes it back. After five connections in a row that broke within seconds, Porthole stops and says that
+the connection keeps breaking, so that it does not disturb the other Mac. Click **Try Again** there.
 
 ## Locking
 
@@ -104,7 +107,7 @@ folders** that you copy in Finder.
 - Nothing goes to the other Mac before somebody pastes it there, only what kind of thing you have copied, and only while you are
   connected. What comes from the other Mac is not passed on to your other Apple devices. The limits are 4 MiB of text, 256 MiB for a
   picture, and 1000 files or folders at a time.
-- **To switch it off,** turn off **Share the clipboard** in **Porthole → Settings… → General**.
+- **To switch it off,** turn off **Share the Clipboard** in **Porthole → Settings… → General**.
 - The first time, macOS may ask whether Porthole, or **Porthole Host** on the other Mac, may paste from other apps, or read your
   Desktop, Documents or Downloads folder. Choose **Allow**. Until somebody answers, the paste gives nothing.
 
@@ -129,7 +132,7 @@ SSH works from every device on your tailnet whose user is on the list, if **Allo
 
 ## Restarting
 
-Right-click the Mac in Porthole's list, choose **Restart…**, and type your user name on that Mac. Terminal opens, and macOS asks there for
+Choose **Restart…** in the Mac's ⋯ menu, or the Mac under **Restart** in the menu bar, and type your user name on that Mac. Terminal opens, and macOS asks there for
 your password. Porthole never sees it. This needs **Allow Tailscale SSH** on the other Mac, and you must be an administrator there.
 
 The same from any device on your tailnet:
@@ -141,7 +144,7 @@ ssh -t YOU@HOST /Library/RemoteDesktop/restart.sh
 With FileVault on, an ordinary restart waits for the disk password at the Mac's own keyboard, and nobody can reach it then. Both
 ways above skip that once. The login page is there again after about a minute.
 
-To keep you from locking yourself out, **Block ordinary restarts** turns off Restart, Shut Down and Sleep at the login page, and
+To keep you from locking yourself out, **Block Ordinary Restarts** turns off Restart, Shut Down and Sleep at the login page, and
 Restart and Shut Down in the Apple menu. It exists only while FileVault is on, and anybody at the Mac can still use the power
 button. After a power failure, somebody has to unlock the disk at the Mac.
 
@@ -154,7 +157,7 @@ Porthole asks GitHub for a new release when it starts and once a day, and downlo
 release that Porthole's developer has signed and Apple has notarized, and never an older version than the one you have.
 
 When an update is ready, the Porthole icon in the menu bar has a dot, and its menu and the Porthole menu say **Update to VERSION…**. The
-icon in the Dock, while it is there, has a badge, and **Settings → Updates** shows it. Click **Update and Relaunch…**: windows to other Macs close, and Porthole opens again as the new version. If
+icon in the Dock, while it is there, has a badge, and **Settings → Updates** shows it. Click **Update and Relaunch**: windows to other Macs close, and Porthole opens again as the new version. If
 your user may not change the Applications folder, macOS asks for an administrator's password first. Porthole never sees it.
 
 On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
@@ -162,16 +165,16 @@ This Mac** when it suits you. It never happens by itself, because it cuts off wh
 without a screen, click it while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is signed the same way.
 
 To check yourself, choose **Check for Updates…** in the Porthole menu, or click **Check Now** under **Settings → Updates**. When
-nothing is new, the page says **Porthole is up to date** with a green check and the time of the check, such as *Last checked today
+nothing is new, the page says **Porthole is up to date** with the time of the check, such as *Last checked today
 at 3:12 PM*, in your Mac's language and time zone. It still says so after Porthole opens again, until a new version of Porthole
-checks for the first time. When automatic checking is off, the page says that too.
+checks for the first time.
 
 **Settings → Updates** has two switches:
 
 | Switch | At first | What it does |
 |---|---|---|
-| **Check for updates automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
-| **Install updates automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
+| **Check for Updates Automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
+| **Install Updates Automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
 
 GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
 
@@ -187,8 +190,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
 - **Only your tailnet can reach it.** Porthole's node on the other Mac answers only Tailscale users on your list. For everybody
   else the packets are dropped before any cryptography. The firewall can stay shut, and no program of Porthole listens on a port.
 - **Porthole may ask your router to open one port.** It leads only to Porthole's encrypted connection, which does not answer
-  strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the router for a direct
-  connection** in **Settings → This Mac**.
+  strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the Router for a Direct
+  Connection** in **Settings → This Mac**.
 - **Two locks.** The Tailscale user on the list, and then the macOS password. A device of an allowed user sees only the login page
   or the lock screen. The other Mac remembers it only after somebody has logged in from it.
 - **The code protects you from impersonators.** The first time, you compare the code of the other Mac. After that Porthole accepts
@@ -215,21 +218,21 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | What you see | What to do |
 |---|---|
 | **Tailscale isn’t connected** | Open your Tailscale app and connect it, or install one from tailscale.com. **Open Tailscale** starts Tailscale's own app, if it is installed. |
-| **Porthole can’t find your Macs** | The small text under it says which app has a problem, and what. Often the app is not running. |
+| **Porthole can’t find your Macs** | Often the Tailscale app or Taillight is not running. **Copy Details** has the reason. |
 | **Set up your first Mac** | The list is empty. On the other Mac, allow connections in **Porthole → Settings… → This Mac**, and wait a few seconds. Both Macs must be on the same tailnet. |
 | A Mac is **Offline** | It is off, asleep, or has no internet. |
-| **NAME doesn't answer** | Check that it is switched on and on Tailscale. Your Tailscale user must be on its list, and your Tailscale app must be 1.106 or newer. |
-| **This may not be NAME** | Its code is different from last time. If you set it up again, right-click it, choose **Forget Its Code**, and compare the new code. If not, do not connect, and find out who answers there. |
+| **NAME does not answer** | Check that it is switched on and on Tailscale. Your Tailscale user must be on its list, and your Tailscale app must be 1.106 or newer. |
+| **This may not be NAME** | Its code is different from last time. If you set it up again, choose **Forget Its Code…** in its ⋯ menu, and compare the new code. If not, do not connect, and find out who answers there. |
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
-| **Another Porthole has connected** | Somebody, maybe you on another Mac, took the screen. Click the window to take it back. |
-| **The connection to NAME keeps breaking** | Check the network of both Macs, then click the window to try again. |
+| **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
+| **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
 | **On that Mac, Porthole Host is not allowed under …** | The window closes after a few seconds and tries again. On the other Mac, allow **Porthole Host** under the named pages of **System Settings → Privacy & Security**. A newly signed version needs this once more, such as the first release after a test build: if **Porthole Host** is listed and on already, remove it with **–** and add it again. Without **Accessibility** nothing you type reaches that Mac, not even its password, so this needs its own keyboard and screen, or a KVM. Switch on **Porthole Host**, not **Porthole**, which is the app. |
 | **macOS did not lock the screen** | Older versions of the service say this instead when **Porthole Host** is not allowed under **Accessibility**. Do the same as above. |
-| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn on **Send macOS shortcuts**, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
+| Command-Space still opens Spotlight on your Mac | In **Porthole → Settings… → General**, turn on **Send macOS Shortcuts**, and allow Porthole under **Accessibility** on your Mac. The settings say **macOS does not allow this yet** until you do. |
 | The settings say **Status unknown** | Only administrators of that Mac can see it, or the service has another version than the app. Use **Update Service…** if it is there. |
 | Pasting a password does nothing | You are at the login page or the lock screen. Type it. Otherwise macOS may be waiting for your answer to its question about pasting. |
-| **Couldn’t update Porthole** | The note says why. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again the next day, or when you click **Check Now**. |
+| **Porthole could not check for updates**, or **could not be updated** | Check that this Mac is online. **No published releases yet** means that GitHub shows none, which it also says while the repository is private. Porthole tries again the next day, or when you click **Check Now**. |
 | Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
 
@@ -238,7 +241,7 @@ and directions and the names of copied files, never what you type or what is in 
 
 ## Removing Porthole
 
-1. **Turn it off:** on the other Mac, **Porthole → Settings… → This Mac**, turn off **Allow connections to this Mac**, and click
+1. **Turn it off:** on the other Mac, **Porthole → Settings… → This Mac**, turn off **Allow Connections to This Mac**, and click
    **Apply Settings…**. Nothing of the service runs then, and the Mac is not on your tailnet any more. Its keys and settings stay
    for the next time.
 2. **Remove everything:** in Terminal on that Mac,

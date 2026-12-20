@@ -20,7 +20,7 @@ use objc2_app_kit::{
     NSImage, NSLineCapStyle, NSLineJoinStyle, NSStringDrawing,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSAttributedStringKey, NSDictionary, NSString};
+use objc2_foundation::{NSArray, NSAttributedStringKey, NSDictionary, NSString, ns_string};
 
 /// Width and height of the drawing. Everything below is in these units.
 const SIDE: f64 = 120.0;
@@ -277,6 +277,39 @@ pub(crate) fn image(view: View, open: bool, seed: &str, side: f64) -> Retained<N
         Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(side, side), true, &handler)
+}
+
+/// An app's `icon` with the red sign that something is wrong, at the lower right.
+pub(crate) fn with_warning(icon: Retained<NSImage>) -> Retained<NSImage> {
+    const ICON: f64 = 64.0;
+    let handler = RcBlock::new(move |area: CGRect| {
+        icon.drawInRect(area);
+        let dark = is_dark();
+        let corners = |by: f64| {
+            let sign = NSBezierPath::bezierPath();
+            sign.moveToPoint(CGPoint::new(47.0, 34.0 - by));
+            sign.lineToPoint(CGPoint::new(61.0 + by, 59.0 + by / 2.0));
+            sign.lineToPoint(CGPoint::new(33.0 - by, 59.0 + by / 2.0));
+            sign.closePath();
+            sign.setLineWidth(5.0);
+            sign.setLineJoinStyle(NSLineJoinStyle::Round);
+            sign.fill();
+            sign.stroke();
+        };
+        NSColor::windowBackgroundColor().set();
+        corners(2.0);
+        Tint::Alert.color(dark).set();
+        corners(-1.0);
+        color(if dark { INK } else { 0xff_ff_ff }).set();
+        let mark = CGRect::new(CGPoint::new(45.4, 41.0), CGSize::new(3.2, 9.5));
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(mark, 1.6, 1.6).fill();
+        circle(47.0, 54.6, 1.9).fill();
+        Bool::YES
+    });
+    let size = CGSize::new(ICON, ICON);
+    let image = NSImage::imageWithSize_flipped_drawingHandler(size, true, &handler);
+    image.setAccessibilityDescription(Some(ns_string!("Problem")));
+    image
 }
 
 fn scale(factor: f64) {

@@ -269,7 +269,8 @@ fn settings(folder: &Path) -> Result<()> {
         groups,
         ..Page::default()
     };
-    let shortcuts = "Command-Space, Command-Tab and others stay on this Mac.";
+    let shortcuts =
+        "Command-Space, Command-Tab and others go to the other Mac while its window is active.";
     let general = page(
         1,
         vec![
