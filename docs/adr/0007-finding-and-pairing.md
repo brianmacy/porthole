@@ -13,7 +13,8 @@
    not a question.
 3. **The viewer's key.** The host lets in any device of an allowed Tailscale user that proves an ML-DSA-65 key, and shows it the
    login page or the lock screen. It remembers the device once its user has reached a user's desktop, which takes the macOS
-   password. `devices.allow_new: false` closes this, and only remembered devices get that far.
+   password. It remembers the user's Tailscale login with it, so the key alone is worth nothing to another user. Devices
+   remembered by 0.1.5 or older get theirs at the next login. `devices.allow_new: false` closes this, and only remembered devices get that far.
 4. Both sides make their own keys when they first start. Nothing has to be copied any more.
 
 ## Why

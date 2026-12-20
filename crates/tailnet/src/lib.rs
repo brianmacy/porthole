@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tailscale::{AuthState, Device};
 use tracing::{info, warn};
 
-use crate::gate::{Gate, LoginOf};
+use crate::gate::{Gate, LoginOf, is_allowed};
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
 
 /// How long the node may take to end. The router may need a moment to close the port.
@@ -171,14 +171,28 @@ impl Tailnet {
         Gate::new(login_of, self.allowed_users.clone())
     }
 
-    /// Who is at `ip`, for people: their login and the name of their machine, as far as Tailscale knows them.
-    pub async fn visitor(&self, ip: IpAddr) -> String {
-        let user = self.device.user_by_tailnet_ip(ip).await;
+    /// Who is at `ip` now. `None` unless it is somebody who may connect.
+    pub async fn visitor(&self, ip: IpAddr) -> Result<Option<Visitor>> {
+        let user = self.device.user_by_tailnet_ip(ip).await?;
+        let Some(user) = user.filter(|it| is_allowed(&self.allowed_users, &it.login_name)) else {
+            return Ok(None);
+        };
         let node = self.device.peer_by_tailnet_ip(ip).await;
-        let login = user.ok().flatten().map(|user| user.login_name);
         let machine = node.ok().flatten().map(|node| node.hostname);
-        describe(login.as_deref(), machine.as_deref())
+        Ok(Some(Visitor {
+            name: describe(Some(&user.login_name), machine.as_deref()),
+            login: user.login_name.to_lowercase(),
+        }))
     }
+}
+
+/// Somebody who may connect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visitor {
+    /// Their login name on the tailnet, in lower case.
+    pub login: String,
+    /// For people: the login and the name of the machine, as far as Tailscale knows it.
+    pub name: String,
 }
 
 /// Such as "alice@example.com on alices-macbook".

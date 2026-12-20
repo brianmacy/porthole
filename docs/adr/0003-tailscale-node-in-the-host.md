@@ -11,7 +11,8 @@
    it belongs to whoever signs it in, unless the choices name tags. It does not use the Tailscale app on the Mac.
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
-   users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
+   users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s, and made anew for each
+   connection, because an address can change hands.
 4. We use [our own fork](#our-fork) of tailscale-rs, which follows upstream's `main`.
 
 ## Our fork

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use mux::Identity;
 use proto::{
     Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, UNLOCKS_WITHIN,
@@ -26,7 +26,13 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::{agent::Agents, devices::Devices, guest::Guest};
+use tailnet::Visitor;
+
+use crate::{
+    agent::Agents,
+    devices::Devices,
+    guest::{Guest, Who},
+};
 
 /// For the viewer's first message, and for the last one to arrive there.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -34,21 +40,23 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 /// Tailscale knows who is at an address at once, so a lookup that takes longer is not waited for.
-const NAME_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+const WHO_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 
 /// How many bytes may wait for the viewer's network: far more than it may ask for at a time, even in many small pieces.
 const MAX_BULK: usize = 64 << 20;
 /// Messages that wait for the agent.
 const WAITING: usize = 64;
 
-/// Who is at an address, for people.
-pub type Name = Box<dyn Fn(IpAddr) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
+/// Who is at an address now, or that nobody is who may connect.
+pub type WhoIs = Box<
+    dyn Fn(IpAddr) -> Pin<Box<dyn Future<Output = Result<Option<Visitor>>> + Send>> + Send + Sync,
+>;
 /// Who is connected now, or that nobody is any more.
 pub type Seen = Box<dyn Fn(Option<&str>) + Send + Sync>;
 
 /// Who connects, for the menu bar on the host. See ADR 0015.
 pub struct Visits {
-    pub name: Name,
+    pub who: WhoIs,
     pub seen: Seen,
 }
 
@@ -93,7 +101,7 @@ struct Host {
     agents: Arc<Agents>,
     devices: Devices,
     /// The viewer that is shown something.
-    current: Mutex<Option<(Connection, Identity)>>,
+    current: Mutex<Option<(Connection, Who)>>,
     lock_after: u16,
     guest: Mutex<Guest>,
     visits: Visits,
@@ -119,19 +127,28 @@ impl Host {
     }
 
     /// Makes room for `viewer`.
-    fn take_over(&self, viewer: &Connection, device: Identity) -> Result<()> {
+    fn take_over(&self, viewer: &Connection, who: &Who) -> Result<()> {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((before, whose)) = &*current
-            && *whose != device
+            && whose != who
             && before.close_reason().is_none()
         {
-            self.devices.may_take_over(device)?;
+            self.devices.may_take_over(who.device, &who.user)?;
         }
-        if let Some((before, _)) = current.replace((viewer.clone(), device)) {
+        if let Some((before, _)) = current.replace((viewer.clone(), who.clone())) {
             before.close(mux::REPLACED.into(), b"another viewer connected");
         }
         Ok(())
     }
+}
+
+/// Asks who the viewer is, for each connection: the address may have changed hands since its packets were let in.
+async fn identify(connection: &Connection, host: &Host) -> Result<Visitor> {
+    let lookup = (host.visits.who)(connection.remote_address().ip());
+    let Ok(found) = timeout(WHO_PATIENCE, lookup).await else {
+        bail!("Tailscale did not tell the host in time who you are; try again");
+    };
+    found?.context("you are not on the host's list of people who can connect")
 }
 
 /// Whether the viewer's user has closed the window.
@@ -145,16 +162,20 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
     let hello = greet(&mut from_viewer).await;
     // Not before the hello, because a new device connects once only to learn who we are.
-    let admitted = hello.and_then(|hello| {
-        host.devices.check(device)?;
-        host.take_over(connection, device)?;
-        Ok(hello)
-    });
-    let result = match admitted {
-        Ok(hello) => {
-            let number = host.guest().arrive(device);
+    let admitted = async {
+        let hello = hello?;
+        let visitor = identify(connection, host).await?;
+        let user = visitor.login.clone();
+        let who = Who { device, user };
+        host.devices.check(device, &who.user)?;
+        host.take_over(connection, &who)?;
+        anyhow::Ok((hello, who, visitor.name))
+    };
+    let result = match admitted.await {
+        Ok((hello, who, name)) => {
+            let number = host.guest().arrive(who.clone());
             let streams = (&mut to_viewer, &mut from_viewer);
-            let result = pictures(connection, host, (device, number), hello, streams).await;
+            let result = pictures(connection, host, (who, name, number), hello, streams).await;
             host.visited(number, None);
             host.guest().leave(number, has_left(connection));
             result
@@ -228,16 +249,10 @@ async fn greet(from_viewer: &mut RecvStream) -> Result<(u16, Size)> {
 async fn pictures(
     connection: &Connection,
     host: &Host,
-    (device, number): (Identity, u64),
+    (who, visitor, number): (Who, String, u64),
     (version, size): (u16, Size),
     (to_viewer, from_viewer): (&mut SendStream, &mut RecvStream),
 ) -> Result<()> {
-    // Before the agent is taken, which then waits for nothing.
-    let lookup = (host.visits.name)(connection.remote_address().ip());
-    let visitor = timeout(NAME_PATIENCE, lookup).await.unwrap_or_else(|_| {
-        warn!("Tailscale did not say in time who connects");
-        "somebody".to_owned()
-    });
     let Ok(agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
@@ -294,8 +309,8 @@ async fn pictures(
                 FromAgent::Open if at_login_page => {}
                 FromAgent::Open => {
                     host.guest().log_in(number);
-                    host.devices
-                        .pair(device, connection.remote_address().ip())?;
+                    let address = connection.remote_address().ip();
+                    host.devices.pair(who.device, &who.user, address)?;
                 }
                 // An older viewer would not know what that is.
                 FromAgent::Cursor(_) if version < WITH_CURSOR => {}
@@ -432,6 +447,13 @@ mod tests {
 
     const VISITOR: &str = "alice@example.com on alices-macbook";
 
+    fn alice() -> Visitor {
+        Visitor {
+            login: "alice@example.com".to_owned(),
+            name: VISITOR.to_owned(),
+        }
+    }
+
     /// A daemon on this Mac's own network, with keys for both sides.
     struct Daemon {
         folder: PathBuf,
@@ -448,11 +470,11 @@ mod tests {
         }
 
         fn with_devices(test: &str, console: Option<&str>, allow_new: bool) -> Self {
-            let name: Name = Box::new(|_| Box::pin(async { VISITOR.to_owned() }));
-            Self::with_name(test, console, allow_new, name)
+            let who: WhoIs = Box::new(|_| Box::pin(async { Ok(Some(alice())) }));
+            Self::with_who(test, console, allow_new, who)
         }
 
-        fn with_name(test: &str, console: Option<&str>, allow_new: bool, name: Name) -> Self {
+        fn with_who(test: &str, console: Option<&str>, allow_new: bool, who: WhoIs) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
             let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
             let transport = mux::load::<crate::Config>(example.as_ref())
@@ -474,7 +496,7 @@ mod tests {
             let address = endpoint.local_addr().unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let visits = Visits {
-                name,
+                who,
                 seen: Box::new({
                     let seen = seen.clone();
                     move |visitor| seen.lock().unwrap().push(visitor.map(str::to_owned))
@@ -617,16 +639,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lookup_that_hangs_names_somebody() {
-        let name: Name = Box::new(|_| Box::pin(std::future::pending()));
-        let daemon = Daemon::with_name("hangs", None, true, name);
-        let mut agent = daemon.agent().await;
-        let _viewer = daemon.viewer(VERSION).await;
-        let start = timeout(PATIENCE, mux::read(&mut agent)).await.unwrap();
-        let Ok(ToAgent::Start { visitor, .. }) = start else {
-            panic!("no start");
+    async fn whoever_is_not_known_to_be_allowed_is_turned_away() {
+        let hangs: WhoIs = Box::new(|_| Box::pin(std::future::pending()));
+        let nobody: WhoIs = Box::new(|_| Box::pin(async { Ok(None) }));
+        let fails: WhoIs = Box::new(|_| Box::pin(async { bail!("no netmap") }));
+        for (test, who, expected) in [
+            ("hangs", hangs, "in time"),
+            ("nobody", nobody, "not on the host's list"),
+            ("fails", fails, "no netmap"),
+        ] {
+            let daemon = Daemon::with_who(test, None, true, who);
+            let _agent = daemon.agent().await;
+            let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
+            let goodbye = timeout(PATIENCE, mux::read(&mut receive)).await.unwrap();
+            let Ok(ToViewer::Goodbye { reason }) = goodbye else {
+                panic!("let in: {goodbye:?}");
+            };
+            assert!(reason.contains(expected), "{reason}");
+            assert!(daemon.seen().is_empty());
+        }
+    }
+
+    /// The device's key alone does not let another user go on with the desktop that is open.
+    #[tokio::test]
+    async fn another_user_with_the_same_key_has_to_log_in() {
+        let login = Arc::new(Mutex::new("alice@example.com"));
+        let who: WhoIs = Box::new({
+            let login = login.clone();
+            move |_| {
+                let login = login.lock().unwrap().to_owned();
+                let name = login.clone();
+                Box::pin(async move { Ok(Some(Visitor { login, name })) })
+            }
+        });
+        let daemon = Daemon::with_who("users", None, true, who);
+        let guarded = async || {
+            let mut agent = daemon.agent().await;
+            let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+            let ToAgent::Start { size, guarded, .. } = mux::read(&mut agent).await.unwrap() else {
+                panic!("no start");
+            };
+            // The last one arrives after the daemon has handled what came before.
+            for message in [
+                FromAgent::Started { size },
+                FromAgent::Open,
+                FromAgent::ClipboardReady,
+            ] {
+                mux::write(&mut agent, &message).await.unwrap();
+            }
+            for _ in 0..2 {
+                mux::read::<ToViewer>(&mut receive).await.unwrap();
+            }
+            connection.close(0_u8.into(), b"");
+            assert!(mux::read::<ToAgent>(&mut agent).await.is_err());
+            guarded
         };
-        assert_eq!(visitor, "somebody");
+        assert!(guarded().await);
+        assert!(!guarded().await);
+        *login.lock().unwrap() = "bob@example.com";
+        assert!(guarded().await);
     }
 
     #[tokio::test]

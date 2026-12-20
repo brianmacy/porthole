@@ -23,7 +23,7 @@ impl TailnetListener {
         loop {
             let stream = self.listener.accept().await?;
             let from = stream.remote_addr();
-            if self.gate.admits(from.ip()).await {
+            if self.gate.look_up(from.ip()).await {
                 return Ok((stream, from));
             }
         }

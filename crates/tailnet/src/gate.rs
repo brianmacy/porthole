@@ -76,15 +76,8 @@ impl Gate {
         }
     }
 
-    /// Whether to listen to `ip`. Anything unknown is refused.
-    pub async fn admits(&self, ip: IpAddr) -> bool {
-        match self.known(ip) {
-            Known::Yes(admitted) => admitted,
-            Known::Outdated(_) | Known::No => self.look_up(ip).await,
-        }
-    }
-
-    /// Asks again, and remembers the answer.
+    /// Asks whether to listen to `ip`, and remembers the answer. Anything unknown is refused. What was remembered does
+    /// for the packets of a connection, but each new connection asks: the address may have changed hands since.
     pub async fn look_up(&self, ip: IpAddr) -> bool {
         let verdict = self.verdict(ip).await;
         let admitted = matches!(verdict, Verdict::Allowed(_));
@@ -115,13 +108,32 @@ impl Gate {
 }
 
 /// Login names are email addresses, so case does not matter.
-fn is_allowed(allowed: &[String], login_name: &str) -> bool {
+pub fn is_allowed(allowed: &[String], login_name: &str) -> bool {
     !login_name.is_empty() && allowed.iter().any(|a| a.eq_ignore_ascii_case(login_name))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_new_connection_does_not_count_on_what_is_remembered() {
+        let here = std::sync::Arc::new(Mutex::new("alice@example.com"));
+        let login_of: LoginOf = Box::new({
+            let here = here.clone();
+            move |_| {
+                let login = here.lock().unwrap().to_owned();
+                Box::pin(async move { Ok(Some(login)) })
+            }
+        });
+        let gate = Gate::new(login_of, vec!["alice@example.com".to_owned()]);
+        let ip = [100, 64, 0, 1].into();
+        assert!(gate.look_up(ip).await);
+        *here.lock().unwrap() = "mallory@example.com";
+        assert_eq!(gate.known(ip), Known::Yes(true));
+        assert!(!gate.look_up(ip).await);
+        assert_eq!(gate.known(ip), Known::Yes(false));
+    }
 
     #[test]
     fn only_listed_users_are_allowed() {

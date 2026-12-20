@@ -5,9 +5,16 @@ use std::time::{Duration, Instant};
 
 use mux::Identity;
 
+/// Who connects: a device, and its user's login name on the tailnet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub device: Identity,
+    pub user: String,
+}
+
 pub struct Guest {
     grace: Duration,
-    device: Option<Identity>,
+    who: Option<Who>,
     /// Counts connections.
     latest: u64,
     logged_in: bool,
@@ -18,7 +25,7 @@ impl Guest {
     pub fn new(grace: Duration) -> Self {
         Self {
             grace,
-            device: None,
+            who: None,
             latest: 0,
             logged_in: false,
             left: None,
@@ -26,13 +33,14 @@ impl Guest {
     }
 
     /// A new connection, which replaces the one before. Returns its number.
-    pub fn arrive(&mut self, device: Identity) -> u64 {
+    pub fn arrive(&mut self, who: Who) -> u64 {
         let in_time = self
             .left
             .take()
             .is_none_or(|left| left.elapsed() < self.grace);
-        // Another device has to log in itself.
-        let same = self.device.replace(device) == Some(device);
+        // Another device has to log in itself, and so does another user.
+        let same = self.who.as_ref() == Some(&who);
+        self.who = Some(who);
         self.logged_in &= in_time && same;
         self.latest += 1;
         self.latest
@@ -60,8 +68,11 @@ impl Guest {
 mod tests {
     use super::*;
 
-    fn device(digit: &str) -> Identity {
-        Identity::try_from(digit.repeat(64)).unwrap()
+    fn device(digit: &str) -> Who {
+        Who {
+            device: Identity::try_from(digit.repeat(64)).unwrap(),
+            user: "alice@example.com".to_owned(),
+        }
     }
 
     #[test]
@@ -72,7 +83,15 @@ mod tests {
         guest.leave(first, false);
         guest.arrive(device("2"));
         assert!(guest.is_guarded());
-        guest.arrive(device("1"));
+        let again = guest.arrive(device("1"));
+        assert!(guest.is_guarded());
+        guest.log_in(again);
+        guest.leave(again, false);
+        let user = "bob@example.com".to_owned();
+        guest.arrive(Who {
+            user,
+            ..device("1")
+        });
         assert!(guest.is_guarded());
     }
 

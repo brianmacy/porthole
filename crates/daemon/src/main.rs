@@ -172,7 +172,7 @@ fn visits(config: &Config, code: &str, address: Ipv4Addr, tailnet: &Arc<Tailnet>
     let tailnet = tailnet.clone();
     let (file, code) = (config.status.clone(), code.to_owned());
     Visits {
-        name: Box::new(move |ip| {
+        who: Box::new(move |ip| {
             let tailnet = tailnet.clone();
             Box::pin(async move { tailnet.visitor(ip).await })
         }),
