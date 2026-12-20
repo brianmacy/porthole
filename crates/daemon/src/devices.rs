@@ -1,8 +1,7 @@
 //! The devices whose user has logged in to this Mac once, each with that user's login on the tailnet: somebody else who
 //! got hold of a device's key is not known with it.
 //!
-//! The first device needs nothing but that. Each one after it has to be let in: it shows a code of its own, which an
-//! administrator enters on this Mac.
+//! Each device has to be let in first: it shows a code of its own, which an administrator enters on this Mac.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -94,11 +93,7 @@ impl Devices {
 
     /// Whether `device` may see the login page or the lock screen. If not, the error says with which code it can be let in.
     pub fn check(&self, device: Identity, user: &str) -> Result<()> {
-        let is_first = {
-            let paired = self.paired.lock().unwrap_or_else(PoisonError::into_inner);
-            paired.is_empty()
-        };
-        if is_first || self.knows(device, user) {
+        if self.knows(device, user) {
             return Ok(());
         }
         let minutes = self.config.let_in_minutes;
@@ -244,9 +239,8 @@ pub mod tests {
         let folder = Folder::new("devices");
         let devices = folder.load().unwrap();
         let (first, other) = (device("7"), device("8"));
-        // Anyone may be the first.
-        devices.check(first, ALICE).unwrap();
-        devices.check(other, ALICE).unwrap();
+        // Not even the first one gets in by itself.
+        assert!(devices.check(first, ALICE).is_err());
         devices.pair(first, ALICE, ADDRESS).unwrap();
         devices.pair(first, ALICE, ADDRESS).unwrap();
         for devices in [devices, folder.load().unwrap()] {

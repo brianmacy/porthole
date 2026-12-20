@@ -478,6 +478,9 @@ mod tests {
                 .transport;
             let keys = Keys::open(&folder, Side::Host).unwrap();
             let devices = Devices::load(devices::tests::config(&folder)).unwrap();
+            let viewer = Keys::open(&folder, Side::Viewer).unwrap().identity();
+            let address = [127, 0, 0, 1].into();
+            devices.pair(viewer, &alice().login, address).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
             let socket = folder.join("agent.sock");
             let agents = agent::listen(&agent::Config {
@@ -513,6 +516,16 @@ mod tests {
         async fn agent(&self) -> UnixStream {
             let socket = self.folder.join("agent.sock");
             UnixStream::connect(socket).await.unwrap()
+        }
+
+        /// Enters the code that the viewer shows when it is turned away.
+        async fn let_in(&self) {
+            let (_connection, _send, mut receive) = self.viewer(VERSION).await;
+            let ToViewer::Goodbye { reason } = mux::read(&mut receive).await.unwrap() else {
+                panic!("let in without a code");
+            };
+            let code = reason.split("enter ").nth(1).unwrap();
+            fs::write(self.folder.join("let-in"), &code[..9]).unwrap();
         }
 
         async fn viewer(&self, version: u16) -> (Connection, SendStream, RecvStream) {
@@ -691,14 +704,9 @@ mod tests {
         };
         assert!(guarded().await);
         assert!(!guarded().await);
-        // Not the first any more, so somebody has to let them in.
+        // Somebody has to let them in.
         *login.lock().unwrap() = "bob@example.com";
-        let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
-        let ToViewer::Goodbye { reason } = mux::read(&mut receive).await.unwrap() else {
-            panic!("let in");
-        };
-        let code = reason.split("enter ").nth(1).unwrap();
-        fs::write(daemon.folder.join("let-in"), &code[..9]).unwrap();
+        daemon.let_in().await;
         assert!(guarded().await);
     }
 
@@ -945,8 +953,14 @@ mod tests {
 
     #[tokio::test]
     async fn remembers_a_device_only_after_its_user_has_logged_in() {
-        let daemon = Daemon::start("pair", None);
-        let devices = daemon.folder.join("devices.yaml");
+        const NEW: &str = "bob@example.com";
+        let who: WhoIs = Box::new(|_| {
+            let (login, name) = (NEW.to_owned(), NEW.to_owned());
+            Box::pin(async { Ok(Some(Visitor { login, name })) })
+        });
+        let daemon = Daemon::with_who("pair", None, who);
+        let devices = || fs::read_to_string(daemon.folder.join("devices.yaml")).unwrap();
+        daemon.let_in().await;
         let mut agent = daemon.agent().await;
         let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
         let ToAgent::Start { size, .. } = mux::read(&mut agent).await.unwrap() else {
@@ -955,14 +969,15 @@ mod tests {
         let started = FromAgent::Started { size };
         mux::write(&mut agent, &started).await.unwrap();
         mux::read::<ToViewer>(&mut receive).await.unwrap();
-        assert!(!devices.exists());
+        assert!(!devices().contains(NEW));
         mux::write(&mut agent, &FromAgent::Open).await.unwrap();
         // Arrives after the daemon has handled what came before.
         let body = Vec::new();
         let update = FromAgent::Update(Update { sequence: 0, body });
         mux::write(&mut agent, &update).await.unwrap();
         mux::read::<ToViewer>(&mut receive).await.unwrap();
-        let paired = fs::read_to_string(devices).unwrap();
+        let paired = devices();
+        assert!(paired.contains(NEW), "{paired}");
         let viewer = Keys::open(&daemon.folder, Side::Viewer).unwrap().identity();
         assert!(paired.contains(&viewer.to_string()), "{paired}");
     }

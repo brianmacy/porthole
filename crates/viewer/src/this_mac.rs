@@ -511,9 +511,10 @@ impl ThisMac {
                 (!self.now.outdated).then(|| Row {
                     mark: None,
                     title: "New Devices".to_owned(),
-                    note: "After the first device, each new one shows a code of its own when it connects. Enter it here to \
+                    note:
+                        "A new device shows a code of its own when it connects. Enter it here to \
                            let that device in."
-                        .to_owned(),
+                            .to_owned(),
                     control: Control::Button(Button {
                         id: LET_IN,
                         title: "Enter Code…".to_owned(),

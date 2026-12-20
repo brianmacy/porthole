@@ -34,7 +34,7 @@ programs only if this app brings another build. Otherwise it writes the choices 
 | File | Readable by | Why |
 |---|---|---|
 | `choices.yaml` | everyone on the Mac | the settings show it, and the agent of every user needs it |
-| `let-in` | everyone on the Mac, and only root can write it | the [code of a new device](0007-finding-and-pairing.md#every-further-device), worth nothing to others |
+| `let-in` | everyone on the Mac, and only root can write it | the [code of a new device](0007-finding-and-pairing.md#a-code-for-each-device), worth nothing to others |
 | `state/status.yaml` | the service and administrators | the settings show it. A sign-in link lets whoever opens it take the node into their tailnet |
 | `keys`, `state/node.json` | the service's user | private keys |
 | `state/agent.sock` | everyone may connect, but the service answers only the agent of whoever is on the screen. It checks the agent's signature: the same developer as its own, and the agent's name. A build without a Developer ID cannot tell, and warns in its log. An agent that still waits is not replaced by another | the agents of all users |

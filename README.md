@@ -48,10 +48,10 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 5. Click **Open System Settings…** and turn on **Porthole Host** in two places under **Privacy & Security**: **Screen & System Audio
    Recording** and **Accessibility**. Without them you see nothing and cannot type.
 6. Back in Porthole, click **Sign In…** and approve this Mac in your browser.
-7. Wait for **Ready**. Keep the **Code of This Mac** below it in view, or write it down.
+7. Wait for **Ready**. Keep this window open for connecting the first time.
 
 Now close the door behind you: in **System Settings → Network → Firewall → Options**, turn on **Block all incoming connections**. Porthole
-goes on working. You can take the monitor away, and leave FileVault and automatic updates on.
+goes on working. Once you have connected, you can take the monitor away, and leave FileVault and automatic updates on.
 
 ### On your Mac
 
@@ -62,10 +62,11 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
-3. Log in with your password for that Mac.
+3. Your Mac now shows a code of its own. On the other Mac, click **Enter Code…** under **Settings → This Mac** and enter it. It works
+   once, for this device only.
+4. Click **Try Again**, and log in with your password for the other Mac.
 
-Another Mac later shows a code of its own when it connects. Enter that on the other Mac under **Settings → This Mac → Enter Code…**.
-[More about adding a device](docs/user-guide.md#adding-another-device).
+Each device that you add later needs a code too. [More about adding a device](docs/user-guide.md#adding-a-device).
 
 ## Use
 

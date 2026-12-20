@@ -11,11 +11,10 @@
 2. **The host's key.** On the first connection the viewer shows an 80-bit code made from the host's key, to compare with the one
    that the host's settings show. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
    not a question.
-3. **The viewer's key.** The host lets in the first device of an allowed Tailscale user that proves an ML-DSA-65 key, and shows it the
-   login page or the lock screen. It remembers the device once its user has reached a user's desktop, which takes the macOS
+3. **The viewer's key.** The host lets in a device of an allowed Tailscale user that proves an ML-DSA-65 key and whose
+   [code was entered on the host](#a-code-for-each-device), and shows it the login page or the lock screen. It remembers the device once its user has reached a user's desktop, which takes the macOS
    password. It remembers the user's Tailscale login with it, so the key alone is worth nothing to another user. Devices
    remembered by 0.1.5 or older get theirs at the next login.
-   [Each one after the first](#every-further-device) has to be let in on the host.
 4. Both sides make their own keys when they first start. Nothing has to be copied any more.
 
 ## Why
@@ -30,16 +29,16 @@
 | Somebody who has | gets |
 |---|---|
 | no allowed Tailscale user | nothing; their packets are dropped before any cryptography |
-| an allowed user's device or Tailscale login | with a remembered device, or while there is none: the login page or the lock screen, and can end a running session by connecting. With another device: a code, and the same only after that was entered on the host. Until it is remembered, it can end sessions 3 times in 10 minutes (`new_take_overs`) |
+| an allowed user's device or Tailscale login | with a remembered device: the login page or the lock screen, and can end a running session by connecting. With another device: a code, and the same only after that was entered on the host. Until it is remembered, it can end sessions 3 times in 10 minutes (`new_take_overs`) |
 | that and the macOS password | the desktop |
 | control over another device on the tailnet | can announce itself as a host. The viewer treats it as new and shows its code, so compare it before typing a password |
 
 If somebody logs in or unlocks at the Mac itself while a device watches, that device does not see the desktop and is not remembered,
 unless its user pressed Return or clicked in the 30 s before ([ADR 0002](0002-lock-on-connect.md#in-the-product)).
 
-## Every further device
+## A code for each device
 
-Since 2026-12-20, at the owner's wish. Before, every new device of an allowed user saw the login page, could type there and could
+Since 2026-12-20, at the owner's wish, for the first device too: otherwise whoever connects first would be it. Before, every new device of an allowed user saw the login page, could type there and could
 end somebody's session.
 
 - A new device is turned away with a code of eight letters and digits, such as `ABCD 2345`. The host makes it at random for this device and

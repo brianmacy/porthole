@@ -339,8 +339,8 @@ fn settings(folder: &Path) -> Result<()> {
                         ),
                         row(
                             "New Devices",
-                            "After the first device, each new one shows a code of its own when it connects. Enter it here \
-                             to let that device in.",
+                            "A new device shows a code of its own when it connects. Enter it here to let that \
+                             device in.",
                             Control::Button(button("Enter Code…", true)),
                         ),
                     ],

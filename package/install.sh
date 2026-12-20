@@ -99,6 +99,7 @@ install -o "$OWNER" -g wheel -m 644 build "$ROOT/build"
 echo "Installed. Allow $APP_NAME under Screen & System Audio Recording and Accessibility, if you have not yet."
 echo "If this Mac is not on your tailnet yet, $ROOT/state/status.yaml shows a link for signing in."
 echo "When you first connect, $VIEWER_NAME on your other Mac must show this code: $CODE"
+echo "It then shows a code of its own. Enter that here in Porthole's settings, or write it into $ROOT/let-in with sudo."
 if restarts_are_blocked; then
     echo "Restart this Mac only over SSH, with $ROOT/restart.sh. Otherwise it waits for the disk password."
 fi

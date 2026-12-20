@@ -30,16 +30,16 @@ A blue badge means that its window is open.
 On the other Mac, the service starts with the Mac, before anybody logs in and without the app. It shows the login page, and follows
 the screen when another user logs in.
 
-### Adding another device
+### Adding a device
 
-The first device that logs in to a Mac needs only the password. Each new one after it has to be let in once:
+Each device has to be let in once, the first one too:
 
 1. Connect from the new device. Its window shows a code, such as `ABCD 2345`.
 2. On the other Mac, open **Porthole → Settings… → This Mac**, click **Enter Code…** beside **New Devices**, and enter the code and an
-   administrator's password. You can do that through a device that is already connected.
+   administrator's password. You can do that through another device that is already connected.
 3. Click **Try Again** on the new device within 15 minutes, and log in.
 
-The code lets in only that device, and only once. If your only device is gone, enter the code over SSH:
+The code lets in only that device, and only once. If you can’t get to that window, enter the code over SSH:
 
 ```bash
 echo "ABCD 2345" | sudo tee /Library/RemoteDesktop/let-in
@@ -208,8 +208,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the Router for a Direct
   Connection** in **Settings → This Mac**.
 - **Two locks.** The Tailscale user on the list, and then the macOS password. A device of an allowed user sees only the login page
-  or the lock screen. The other Mac remembers it only after somebody has logged in from it. After the first device, a new one does not
-  even get that far until you [let it in](#adding-another-device).
+  or the lock screen. The other Mac remembers it only after somebody has logged in from it. A new one does not even get that far until
+  you [let it in](#adding-a-device).
 - **The code protects you from impersonators.** The first time, you compare the code of the other Mac. After that Porthole accepts
   only that Mac's key, and a different key stops with a warning. Anybody who controls another device on your tailnet can announce
   itself as a Mac that runs Porthole, so compare the code before you type a password.
@@ -247,7 +247,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
 | **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
 | **Somebody unlocked that Mac without the password from here** | Somebody unlocked it at its own screen, or with Touch ID or a watch, while you were looking at the lock screen. Connect again and log in. |
-| **This device is new to that Mac** | Enter the code on the other Mac, see [adding another device](#adding-another-device). |
+| **This device is new to that Mac** | Enter the code on the other Mac, see [adding a device](#adding-a-device). |
 | **Somebody else uses that Mac, and new devices have interrupted them too often** | Your device is new there and has ended the session of another one three times. Wait ten minutes, or close the other session. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
