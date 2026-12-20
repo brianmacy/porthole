@@ -259,16 +259,17 @@ pub(super) mod tests {
     /// A disk image with `app` in it, signed on the spot.
     async fn image(app: &Path, file: &Path) {
         output(
-            "/usr/bin/hdiutil",
+            // Not `hdiutil create`, which sometimes leaves the image attached.
+            "/usr/sbin/diskutil",
             &[
+                "image",
                 "create",
-                "-quiet",
-                "-volname",
-                "Porthole",
-                "-srcfolder",
-                text(app.parent().unwrap()).unwrap(),
-                "-format",
+                "from",
+                "--format",
                 "UDZO",
+                "--volumeName",
+                "Porthole",
+                text(app.parent().unwrap()).unwrap(),
                 text(file).unwrap(),
             ],
         )
