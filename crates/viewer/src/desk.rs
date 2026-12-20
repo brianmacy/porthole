@@ -17,7 +17,7 @@ use mac_sys::{
         self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
     },
     status_item::{self, StatusItem},
-    window::Answers,
+    window::{Answers, Question},
 };
 use mux::{Identity, Keys, Side};
 use tokio::{
@@ -39,7 +39,7 @@ use crate::{
     settings::Settings,
     tailnet::{self, Host, Tailnet},
     this_mac::{self, Change, ThisMac},
-    updates::{self, State, Switch, Trust, Version, Way},
+    updates::{self, Failure, State, Switch, Trust, Version, Way},
 };
 
 /// For the sessions to say goodbye when the user quits.
@@ -63,7 +63,11 @@ const OPEN_AT_LOGIN: Id = 7;
 /// Buttons of the main window.
 const OPEN_TAILSCALE: Id = 1;
 const SET_UP: Id = 2;
-const SHORTCUTS: &str = "Send macOS shortcuts";
+const SHORTCUTS: &str = "Send macOS Shortcuts";
+/// After a change to this Mac that did not work.
+const LOOK_AGAIN: &str = "Look at This Mac in Settings, then try again.";
+/// For what hardly ever fails. Copy Details has the reason.
+const TRY_AGAIN: &str = "Try again. Copy Details has the reason.";
 
 pub enum Event {
     App(app::Event),
@@ -76,6 +80,8 @@ pub enum Event {
     Found(Result<Option<Tailnet>>),
     /// The user's name for the host with this id.
     Named(String, String),
+    /// The user wants to compare the code of the host with this id again.
+    Forget(String),
     /// The user wants to restart the host with this id, as this user of it.
     Restart(String, String),
     /// Which key a host has.
@@ -126,7 +132,7 @@ struct Desk {
     /// Whether the app is in the Dock, `None` at first.
     in_dock: Option<bool>,
     /// Why macOS refused Open at login, until it works.
-    login_refused: Option<String>,
+    login_refused: bool,
     /// Whether this Mac was looked at once. Until then the settings window has no panes, which never change afterwards.
     looked: bool,
     update: State,
@@ -153,7 +159,7 @@ pub async fn run(
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Menu(choice)))
     });
-    let settings_window = SettingsWindow::new({
+    let settings_window = SettingsWindow::new("Porthole Settings", {
         let send = send.clone();
         // Nobody listens only while the program ends.
         move |choice| drop(send.send(Event::Setting(choice)))
@@ -192,7 +198,7 @@ pub async fn run(
         running: JoinSet::new(),
         menu_bar,
         in_dock: None,
-        login_refused: None,
+        login_refused: false,
     };
     desk.offer_login();
     // For the menu bar, also while no window is open.
@@ -308,7 +314,7 @@ impl Desk {
             }
             Event::Looked(Err(e)) => {
                 self.looked = true;
-                self.tell_in_settings("Porthole can’t tell how this Mac is set up", &e)
+                self.tell_in_settings("Porthole can’t tell how this Mac is set up", TRY_AGAIN, &e)
             }
             Event::Confirmed(change) => self.make(change),
             Event::Changed(result) => self.changed(result),
@@ -316,9 +322,10 @@ impl Desk {
             // Also for an alert about a Mac chosen in the menu bar.
             Event::Choice(Choice::Shown) => self.window_open = true,
             Event::Choice(Choice::Connect(id)) => self.connect(&id),
-            Event::Choice(Choice::Forget(id)) => {
+            Event::Choice(Choice::Forget(id)) => self.ask_to_forget(id),
+            Event::Forget(id) => {
                 if let Err(e) = self.known.forget(&id) {
-                    self.tell("The code could not be forgotten", &e);
+                    self.tell("The code could not be forgotten", TRY_AGAIN, &e);
                 }
             }
             Event::Choice(Choice::Rename(id)) => self.ask_name(id),
@@ -326,7 +333,7 @@ impl Desk {
             Event::Choice(Choice::Restart(id)) => self.ask_restart(id),
             Event::Restart(id, user) => {
                 if let Err(e) = self.restart(id, user.trim()) {
-                    self.tell("The Mac was not restarted", &e);
+                    self.tell("The Mac was not restarted", &format!("{e:#}."), &e);
                 }
             }
             Event::Choice(Choice::Act(SET_UP)) => {
@@ -337,8 +344,8 @@ impl Desk {
                 if let Err(e) = app::open("tailscale://") {
                     warn!("{e:#}");
                     let text = "Install it from the App Store or from tailscale.com, and sign in.";
-                    self.window
-                        .ask("Tailscale did not open", text, Answers::Ok, |_| {});
+                    let question = Question::new("Tailscale did not open", text, Answers::Ok);
+                    self.window.ask(question, |_| {});
                 }
             }
             Event::Found(mut found) => {
@@ -362,7 +369,7 @@ impl Desk {
                     let (id, name) = (host.id.clone(), host.name.clone());
                     match self.known.add(id, name, key) {
                         Ok(()) => self.start(host, key),
-                        Err(e) => self.tell("This Mac could not be remembered", &e),
+                        Err(e) => self.tell("The code could not be saved", TRY_AGAIN, &e),
                     }
                 }
             }
@@ -382,20 +389,24 @@ impl Desk {
 
     fn open(&self, url: &str) {
         if let Err(e) = app::open(url) {
-            self.tell("That did not open", &e);
+            self.tell("That did not open", TRY_AGAIN, &e);
         }
     }
 
-    fn tell(&self, title: &str, error: &Error) {
+    fn tell(&self, title: &str, text: &str, error: &Error) {
         warn!("{title}: {error:#}");
-        self.window
-            .ask(title, &format!("{error:#}."), Answers::Ok, |_| {});
+        self.window.ask(
+            Question::problem(title, text, &format!("{error:#}")),
+            |_| {},
+        );
     }
 
-    fn tell_in_settings(&self, title: &str, error: &Error) {
+    fn tell_in_settings(&self, title: &str, text: &str, error: &Error) {
         warn!("{title}: {error:#}");
-        self.settings_window
-            .ask(title, &format!("{error:#}."), Answers::Ok, |_| {});
+        self.settings_window.ask(
+            Question::problem(title, text, &format!("{error:#}")),
+            |_| {},
+        );
     }
 
     /// Does what the user wants in the settings window.
@@ -412,13 +423,13 @@ impl Desk {
             (Pressed(ASK_MACOS), _) => return self.ask_macos(),
             (Switched(updates::AUTO_CHECK, on), _) => {
                 if let Err(e) = self.settings.set_check_updates(on) {
-                    self.tell_in_settings("The setting could not be saved", &e);
+                    self.tell_in_settings("The setting could not be saved", TRY_AGAIN, &e);
                 }
                 self.check_for_updates(false);
             }
             (Switched(updates::AUTO_INSTALL, on), _) => {
                 if let Err(e) = self.settings.set_install_updates(on) {
-                    self.tell_in_settings("The setting could not be saved", &e);
+                    self.tell_in_settings("The setting could not be saved", TRY_AGAIN, &e);
                 }
                 self.install_by_itself();
             }
@@ -468,6 +479,7 @@ impl Desk {
             return self.make(change);
         };
         let (title, yes) = ThisMac::question(&change);
+        let change_is_off = change == Change::Off;
         let send = self.send.clone();
         let answer = move |yes| {
             if yes {
@@ -475,8 +487,12 @@ impl Desk {
                 drop(send.send(Event::Confirmed(change)));
             }
         };
-        let answers = Answers::Careful(yes, "Cancel");
-        self.settings_window.ask(title, &warning, answers, answer);
+        let answers = match change_is_off {
+            true => Answers::Delete(yes, "Cancel"),
+            false => Answers::Careful(yes, "Cancel"),
+        };
+        self.settings_window
+            .ask(Question::new(title, &warning, answers), answer);
     }
 
     fn make(&mut self, change: Change) {
@@ -501,9 +517,9 @@ impl Desk {
             // They did not want to give the password, and may want to change something before they try again.
             Ok(false) => return self.show_settings(),
             Ok(true) if first_time => {
-                let text = "macOS asks whether “Porthole Host” may record the screen and control this Mac. Allow both in \
-                            System Settings, under Privacy & Security → Screen & System Audio Recording, and \
-                            Accessibility. Until then, others see no picture and can’t type or click.";
+                let text = "macOS asks whether Porthole Host may record the screen and control this Mac. Allow both under \
+                            Privacy & Security: Screen & System Audio Recording, and Accessibility.\n\nUntil then, \
+                            others see no picture and can’t type or click.";
                 let answers = Answers::Usual("Open System Settings…", "Later");
                 let send = self.send.clone();
                 let answer = move |yes| {
@@ -513,16 +529,18 @@ impl Desk {
                     }
                 };
                 self.settings_window
-                    .ask("One more step", text, answers, answer);
+                    .ask(Question::new("One more step", text, answers), answer);
             }
             Ok(true) if updating => {
                 let text = "Your settings are the same as before.";
-                self.settings_window
-                    .ask("The service is updated", text, Answers::Ok, |_| {});
+                let question = Question::new("The service is updated", text, Answers::Ok);
+                self.settings_window.ask(question, |_| {});
             }
             Ok(true) => {}
-            Err(e) if updating => self.tell_in_settings("The service could not be updated", &e),
-            Err(e) => self.tell_in_settings("The settings could not be applied", &e),
+            Err(e) if updating => {
+                self.tell_in_settings("The service could not be updated", LOOK_AGAIN, &e)
+            }
+            Err(e) => self.tell_in_settings("The settings could not be applied", LOOK_AGAIN, &e),
         }
         self.look_at_this_mac();
     }
@@ -539,15 +557,14 @@ impl Desk {
 
     /// Asks the user before they connect for the first time. Then goes on with the Mac with this `id`.
     fn ask_about_shortcuts(&self, id: String) {
-        let text = "Command-Space, Command-Tab and other shortcuts would then work on the other Mac while its window is \
-                    active. macOS will ask you to allow Porthole under Accessibility.\n\nYou can change this in Settings → \
-                    General.";
+        let text = "Command-Space, Command-Tab and others then work there while its window is active. macOS asks you to \
+                    allow Porthole under Accessibility.\n\nYou can change this in Settings → General.";
         let send = self.send.clone();
         // Nobody listens only while the program ends.
         let answer = move |yes| drop(send.send(Event::Shortcuts(id, yes)));
         let answers = Answers::Usual("Send Shortcuts", "Keep on This Mac");
         let title = "Send macOS shortcuts to the other Mac?";
-        self.window.ask(title, text, answers, answer);
+        self.window.ask(Question::new(title, text, answers), answer);
     }
 
     fn use_shortcuts(&mut self, on: bool) {
@@ -558,7 +575,7 @@ impl Desk {
                     self.ask_macos();
                 }
             }
-            Err(e) => self.tell("The setting could not be saved", &e),
+            Err(e) => self.tell("The setting could not be saved", TRY_AGAIN, &e),
         }
         self.show_settings();
     }
@@ -568,7 +585,7 @@ impl Desk {
             Ok(()) => {
                 self.shares_clipboard.send_replace(on);
             }
-            Err(e) => self.tell("The setting could not be saved", &e),
+            Err(e) => self.tell("The setting could not be saved", TRY_AGAIN, &e),
         }
         self.show_settings();
     }
@@ -592,7 +609,6 @@ impl Desk {
                 "Command-Space, Command-Tab and others stay on this Mac."
             }
             .to_owned(),
-            is_wrong: false,
             control: Control::Switch {
                 id: SEND_SHORTCUTS,
                 on,
@@ -601,10 +617,9 @@ impl Desk {
         }];
         if on && !allowed {
             rows.push(Row {
-                mark: Some(Mark::Attention),
+                mark: Some(Mark::Waiting),
                 title: "macOS does not allow this yet".to_owned(),
                 note: "Turn on Porthole under Privacy & Security → Accessibility.".to_owned(),
-                is_wrong: false,
                 control: Control::Button(Button {
                     id: ASK_MACOS,
                     title: "Open System Settings…".to_owned(),
@@ -615,14 +630,13 @@ impl Desk {
         let shares = self.settings.clipboard();
         let clipboard = Row {
             mark: None,
-            title: "Share the clipboard".to_owned(),
+            title: "Share the Clipboard".to_owned(),
             note: if shares {
                 "Copy on one Mac and paste on the other: text, pictures and files."
             } else {
                 "What you copy stays on the Mac where you copied it."
             }
             .to_owned(),
-            is_wrong: false,
             control: Control::Switch {
                 id: SHARE_CLIPBOARD,
                 on: shares,
@@ -630,13 +644,14 @@ impl Desk {
             },
         };
         let login = Row {
-            mark: self.login_refused.as_ref().map(|_| Mark::Attention),
-            title: "Open at login".to_owned(),
-            note: match &self.login_refused {
-                Some(why) => format!("macOS refused: {why}"),
-                None => "Porthole waits in the menu bar, ready to connect.".to_owned(),
-            },
-            is_wrong: false,
+            mark: self.login_refused.then_some(Mark::Wrong),
+            title: "Open at Login".to_owned(),
+            note: if self.login_refused {
+                "macOS refused. Turn it on under General → Login Items in System Settings."
+            } else {
+                "Porthole waits in the menu bar, ready to connect."
+            }
+            .to_owned(),
             control: Control::Switch {
                 id: OPEN_AT_LOGIN,
                 on: login_item::is_on(),
@@ -651,7 +666,7 @@ impl Desk {
         let mut page = Page {
             groups: vec![
                 group("", vec![login]),
-                group("In windows of other Macs", rows),
+                group("In Windows of Other Macs", rows),
             ],
             ..Page::default()
         };
@@ -674,7 +689,7 @@ impl Desk {
                 (THIS_MAC, Some(this_mac)) => {
                     page.groups = this_mac.groups(this_mac.status().as_ref());
                     page.groups.splice(..0, this_mac.update_group());
-                    (page.note, page.buttons) = this_mac.footer();
+                    (page.note, page.is_wrong, page.buttons) = this_mac.footer();
                 }
                 (UPDATES, _) => {
                     let (check, install) = self.update_switches();
@@ -756,8 +771,8 @@ impl Desk {
         // Nobody listens only while the program ends.
         let answer = move |name| drop(send.send(Event::Named(id, name)));
         let title = format!("Rename {now}");
-        self.window
-            .ask_text(&title, &text, ("Rename", "Cancel"), now, answer);
+        let question = Question::new(&title, &text, Answers::Usual("Rename", "Cancel"));
+        self.window.ask_text(question, now, answer);
     }
 
     fn rename(&mut self, id: String, name: &str) {
@@ -765,7 +780,7 @@ impl Desk {
         let own = self.host(&id).is_some_and(|host| host.name == name.trim());
         let name = if own { "" } else { name };
         if let Err(e) = self.settings.set_name(id.clone(), name) {
-            return self.tell("The name could not be saved", &e);
+            return self.tell("The name could not be saved", TRY_AGAIN, &e);
         }
         if let (Some(session), Some(host)) = (self.sessions.get(&id), self.host(&id)) {
             session.rename(self.name(host));
@@ -777,15 +792,32 @@ impl Desk {
             return;
         };
         let title = format!("Restart {}?", self.name(host));
-        let text = "Programs there end at once, and what is not saved is lost. Terminal opens, and macOS asks there for \
-                    the passwords. The Mac must allow Tailscale SSH.\n\nYour user name on that Mac:";
+        let text = "Programs there end at once, and what is not saved is lost.\n\nTerminal opens and asks for your \
+                    password there. This needs Allow Tailscale SSH on that Mac, and a user who is an administrator.\n\n\
+                    Your user name on that Mac:";
         let own = env::var("USER").unwrap_or_default();
         let user = self.settings.user(&id).unwrap_or(&own);
         let send = self.send.clone();
         // Nobody listens only while the program ends.
         let answer = move |user| drop(send.send(Event::Restart(id, user)));
-        self.window
-            .ask_text(&title, text, ("Restart…", "Cancel"), user, answer);
+        let question = Question::new(&title, text, Answers::Careful("Restart…", "Cancel"));
+        self.window.ask_text(question, user, answer);
+    }
+
+    fn ask_to_forget(&self, id: String) {
+        let Some(host) = self.host(&id) else {
+            return;
+        };
+        let title = format!("Forget the code of {}?", self.name(host));
+        let text = "The next time you connect, Porthole shows you its code again to compare.";
+        let question = Question::new(&title, text, Answers::Delete("Forget Its Code", "Cancel"));
+        let send = self.send.clone();
+        self.window.ask(question, move |yes| {
+            if yes {
+                // Nobody listens only while the program ends.
+                drop(send.send(Event::Forget(id)));
+            }
+        });
     }
 
     fn restart(&mut self, id: String, user: &str) -> Result<()> {
@@ -809,11 +841,16 @@ impl Desk {
             Err(e) => {
                 self.meeting.retain(|id| *id != host.id);
                 warn!("{name}: {e:#}");
-                let title = format!("{name} doesn’t answer");
-                let text = format!(
-                    "Check that it is switched on and connected to Tailscale, then try again.\n\nDetails: {e:#}."
-                );
-                return self.window.ask(&title, &text, Answers::Ok, |_| {});
+                let title = format!("{name} does not answer");
+                let text = "Check that it is switched on and on your network, and that you are on its list of people who \
+                            can connect. Then try again.";
+                let details = format!("{e:#}");
+                let question = Question {
+                    // A Mac that is off is nothing wrong here.
+                    wrong: false,
+                    ..Question::problem(&title, text, &details)
+                };
+                return self.window.ask(question, |_| {});
             }
         };
         match self.known.key(&host.id) {
@@ -824,28 +861,33 @@ impl Desk {
             Some(_) => {
                 self.meeting.retain(|id| *id != host.id);
                 warn!(name, "the host has another key than before");
-                let text = format!(
-                    "Its code is different from last time, so Porthole did not connect. If you have set up {name} \
-                     again, right-click it, choose Forget Its Code, and compare the new one."
-                );
                 let title = format!("This may not be {name}");
-                self.window.ask(&title, &text, Answers::Ok, |_| {});
+                let text = "Its code is not the one from last time, so Porthole did not connect.\n\nIf you have set it up \
+                            again, choose Forget Its Code… in its ⋯ menu and compare the new one. If not, do not connect.";
+                let question = Question {
+                    wrong: true,
+                    ..Question::new(&title, text, Answers::Ok)
+                };
+                self.window.ask(question, |_| {});
             }
             None => {
                 let owner = match &host.owner {
-                    Some(owner) => format!("This Mac belongs to {owner}, not to you. "),
+                    Some(owner) => format!("This Mac belongs to {owner}, not to you.\n\n"),
                     None => String::new(),
                 };
                 let text = format!(
-                    "{owner}On {name}, the code is in Porthole → Settings → This Mac. It must be the same as this \
-                     one:\n\n{}\n\nThen log in with your macOS password for {name}.",
-                    key.code()
+                    "{owner}On {name}, open Porthole → Settings → This Mac. Its code must be the same as this one:"
                 );
+                let then = format!("Then log in with your macOS password for {name}.");
                 let title = format!("Is this {name}?");
+                let code = key.code().to_string();
+                let question = Question {
+                    code: Some((&code, &then)),
+                    ..Question::new(&title, &text, Answers::Careful("Codes Match", "Cancel"))
+                };
                 let send = self.send.clone();
                 let answer = move |yes| drop(send.send(Event::Answered(host, key, yes)));
-                let answers = Answers::Careful("Codes Match", "Cancel");
-                self.window.ask(&title, &text, answers, answer);
+                self.window.ask(question, answer);
             }
         }
     }
@@ -869,7 +911,7 @@ impl Desk {
                 self.sessions.insert(id.clone(), session);
                 self.running.spawn(async move { (id, run.await) });
             }
-            Err(e) => self.tell("The window did not open", &e),
+            Err(e) => self.tell("The window did not open", TRY_AGAIN, &e),
         }
     }
 
@@ -877,7 +919,13 @@ impl Desk {
         debug!(id, "a session window was closed");
         self.sessions.remove(&id);
         if let Err(e) = result {
-            self.tell("The session ended", &e);
+            let name = self.host(&id).map_or("a Mac", |host| self.name(host));
+            let title = format!("The window of {name} closed");
+            self.tell(
+                &title,
+                "Something on this Mac went wrong. Connect again.",
+                &e,
+            );
         }
         self.show();
         self.install_by_itself();
@@ -1005,12 +1053,9 @@ impl Desk {
                 drop(send.send(Event::Install(version)));
             }
         };
-        self.settings_window.ask(
-            &format!("Update to Porthole {version} now?"),
-            text,
-            answers,
-            answer,
-        );
+        let title = format!("Update to Porthole {version} now?");
+        self.settings_window
+            .ask(Question::new(&title, text, answers), answer);
     }
 
     fn install(&mut self, version: Version) {
@@ -1019,7 +1064,13 @@ impl Desk {
         }
         let app = match this_mac::app() {
             Ok(app) => app,
-            Err(e) => return self.tell_in_settings("Porthole could not be updated", &e),
+            Err(e) => {
+                return self.tell_in_settings(
+                    "Porthole could not be updated",
+                    "Choose Check Now in Settings → Updates to try again.",
+                    &e,
+                );
+            }
         };
         let way = match updates::way(&app) {
             Ok(way) => way,
@@ -1047,14 +1098,18 @@ impl Desk {
                     // The check that found it was the last.
                     let checked = updates::checked(&self.downloads).unwrap_or_else(SystemTime::now);
                     self.updated(State::UpToDate(checked));
-                    self.tell_in_settings("Porthole is updated. Quit it and open it again", &e);
+                    self.tell_in_settings("Porthole is updated", "Quit it, and open it again.", &e);
                 }
             },
             // They did not want to give the password.
             Ok(false) => self.updated(State::Ready(version)),
             Err(e) => {
-                self.updated(State::Failed(format!("{e:#}")));
-                self.tell_in_settings("Porthole could not be updated", &e);
+                self.updated(State::Failed(Failure::Update));
+                self.tell_in_settings(
+                    "Porthole could not be updated",
+                    "Choose Check Now in Settings → Updates to try again.",
+                    &e,
+                );
             }
         }
         true
@@ -1105,7 +1160,7 @@ impl Desk {
             return;
         }
         self.open_at_login(true);
-        if self.login_refused.is_none()
+        if !self.login_refused
             && let Err(e) = self.settings.set_login_offered()
         {
             warn!("{e:#}");
@@ -1114,10 +1169,10 @@ impl Desk {
 
     fn open_at_login(&mut self, on: bool) {
         self.login_refused = match login_item::set(on) {
-            Ok(()) => None,
+            Ok(()) => false,
             Err(e) => {
                 warn!("Open at login: {e:#}");
-                Some(format!("{e:#}"))
+                true
             }
         };
     }
@@ -1157,19 +1212,6 @@ impl Desk {
     }
 }
 
-/// The beginning of an app's message, which can be pages long: the window has room for a few lines.
-fn shortened(message: &str) -> String {
-    const LINES: usize = 3;
-    const CHARS: usize = 240;
-    let lines: Vec<_> = message.trim_end().lines().take(LINES).collect();
-    let start: String = lines.join("\n").chars().take(CHARS).collect();
-    if start.len() < message.trim_end().len() {
-        start + "…"
-    } else {
-        start
-    }
-}
-
 /// Why the list shows no Mac, from what Tailscale said: nothing yet, an error, nothing because it is not connected, or no
 /// Mac that runs Porthole. `has_tailscale` says whether Tailscale's own app is there to be opened.
 fn no_macs(
@@ -1183,26 +1225,31 @@ fn no_macs(
     match found {
         None => message(None, "Looking for your Macs…", "", "", &[], false),
         Some(Err(e)) => {
-            let text = "Porthole finds your other Macs through your Tailscale app, which has a problem. Check that the \
-                        app is running.";
-            let title = "Porthole can’t find your Macs";
+            let app = if cfg!(feature = "taillight") {
+                "The Tailscale app or Taillight"
+            } else {
+                "The Tailscale app"
+            };
             message(
                 Some(false),
-                title,
-                text,
-                &shortened(&format!("{e:#}.")),
+                "Porthole can’t find your Macs",
+                &format!(
+                    "{app} does not answer. Check that it is running. Porthole keeps looking."
+                ),
+                &format!("{e:#}"),
                 set_up,
                 false,
             )
         }
         Some(Ok(None)) => {
-            let text = if cfg!(feature = "taillight") {
-                "Porthole finds your other Macs through Tailscale. Connect the Tailscale app or Taillight on this Mac, \
-                 or install one of them."
+            let next = if has_tailscale {
+                "Connect it, and they appear here by themselves."
+            } else if cfg!(feature = "taillight") {
+                "Connect the Tailscale app or Taillight on this Mac, or install one of them."
             } else {
-                "Porthole finds your other Macs through Tailscale. Open Tailscale and connect it, or install it from \
-                 tailscale.com."
+                "Connect the Tailscale app on this Mac, or install it from tailscale.com."
             };
+            let text = &format!("Porthole finds your other Macs through it. {next}");
             let open = (OPEN_TAILSCALE, "Open Tailscale");
             let open = if has_tailscale { &[open][..] } else { &[] };
             let buttons = [open, set_up].concat();
@@ -1325,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn an_error_from_tailscale_goes_below_the_explanation() {
+    fn an_error_from_tailscale_is_only_for_copying() {
         let e = anyhow::anyhow!("Tailscale: /usr/local/bin/tailscale: No such file or directory");
         let (porthole, title, text, details, buttons, usual) =
             parts(no_macs(Some(&Err(e)), true, true));
@@ -1334,26 +1381,17 @@ mod tests {
         assert!(!text.contains("/usr/local"), "{text}");
         assert_eq!(
             details,
-            "Tailscale: /usr/local/bin/tailscale: No such file or directory."
+            "Tailscale: /usr/local/bin/tailscale: No such file or directory"
         );
         assert_eq!(buttons, [SET_UP]);
         assert!(!usual);
     }
 
     #[test]
-    fn a_long_error_leaves_room_for_the_rest() {
-        let details = |message: String| {
-            let error = Err(anyhow::anyhow!(message));
-            parts(no_macs(Some(&error), true, true)).3
-        };
-        let usage = details("usage: tailscale [flags]\n".repeat(50));
-        assert_eq!(usage.lines().count(), 3);
-        assert_eq!(details("x".repeat(5000)).chars().count(), 241);
-    }
-
-    #[test]
     fn opening_tailscale_is_the_usual_answer_when_it_is_not_connected() {
-        let (_, title, _, details, buttons, usual) = parts(no_macs(Some(&Ok(None)), false, true));
+        let (_, title, text, details, buttons, usual) =
+            parts(no_macs(Some(&Ok(None)), false, true));
+        assert!(text.contains("Connect it"), "{text}");
         assert_eq!(title, "Tailscale isn’t connected");
         assert!(details.is_empty());
         assert_eq!(buttons, [OPEN_TAILSCALE]);
@@ -1362,7 +1400,8 @@ mod tests {
 
     #[test]
     fn a_missing_tailscale_is_not_offered() {
-        let (.., buttons, usual) = parts(no_macs(Some(&Ok(None)), true, false));
+        let (_, _, text, _, buttons, usual) = parts(no_macs(Some(&Ok(None)), true, false));
+        assert!(text.contains("install"), "{text}");
         assert_eq!(buttons, [SET_UP]);
         assert!(!usual);
     }

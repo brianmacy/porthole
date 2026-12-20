@@ -1,4 +1,4 @@
-//! The window with the app's settings: boxes from top to bottom, which the caller describes, as in macOS's System Settings.
+//! The window with the app's settings: groups of rows from top to bottom, which the caller describes.
 
 use std::cell::{OnceCell, RefCell};
 
@@ -12,29 +12,33 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSBox, NSButton, NSColor, NSControl, NSControlSize, NSControlStateValueOff,
-    NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontWeightRegular,
-    NSFontWeightSemibold, NSImage, NSResponder, NSSwitch, NSTextField, NSTextFieldDelegate,
-    NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontWeightMedium,
+    NSFontWeightSemibold, NSImage, NSImageView, NSResponder, NSSwitch, NSTextField,
+    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSString, ns_string,
 };
 
-use crate::window::{Answers, alert, filled, label, new_window, picture, show_alert, to_front};
+use crate::{
+    porthole,
+    window::{Question, SIGN, ask, filled, label, new_window, picture, to_front, warning},
+};
 
 const WIDTH: f64 = 520.0;
 const MARGIN: f64 = 20.0;
-/// Between two boxes, or a box and the title above it.
-const GROUP_GAP: f64 = 20.0;
-const TITLE_GAP: f64 = 7.0;
-/// Between a box and what is in it.
-const PADDING: CGSize = CGSize::new(14.0, 11.0);
+/// Above and below the line between two groups.
+const GROUP_GAP: f64 = 16.0;
+const TITLE_GAP: f64 = 10.0;
+/// Between two rows.
+const ROW_GAP: f64 = 14.0;
+/// Above and below the buttons at the bottom.
+const FOOTER: f64 = 12.0;
 /// Between a text and what belongs to it, next to it and below it.
 const GAP: CGSize = CGSize::new(12.0, 3.0);
-const CORNER: f64 = 10.0;
-const DOT: f64 = 9.0;
+const LAMP: f64 = 9.0;
 
 /// Tells the controls apart.
 pub type Id = isize;
@@ -46,10 +50,12 @@ pub struct Page {
     pub panes: Vec<Pane>,
     /// The one that this is.
     pub pane: Id,
-    /// Boxes from top to bottom.
+    /// From top to bottom, with a line between them.
     pub groups: Vec<Group>,
     /// What the buttons below them are about.
     pub note: String,
+    /// Whether the note says that something is wrong.
+    pub is_wrong: bool,
     /// The last one is the usual answer.
     pub buttons: Vec<Button>,
 }
@@ -65,7 +71,7 @@ pub struct Pane {
     pub symbol: String,
 }
 
-/// A box with what belongs together.
+/// What belongs together.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// Stands above it. May be empty.
@@ -83,8 +89,6 @@ pub struct Row {
     pub title: String,
     /// Explains it. May be empty.
     pub note: String,
-    /// Whether the note says what is wrong, so that it must not be overlooked.
-    pub is_wrong: bool,
     /// What the user can do with it.
     pub control: Control,
 }
@@ -92,10 +96,12 @@ pub struct Row {
 /// How something is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
-    /// It works.
+    /// It works: a yellow light.
     Good,
-    /// It is not there yet, or the user has to do something.
-    Attention,
+    /// It is not there yet, or the user has to do something: a light that is off.
+    Waiting,
+    /// Something is wrong, as the note says: a red sign. With a field it stands beside the note.
+    Wrong,
 }
 
 /// Belongs to a row.
@@ -164,7 +170,7 @@ impl Page {
 
 impl Row {
     fn is_like(&self, other: &Self) -> bool {
-        self.mark.is_some() == other.mark.is_some()
+        self.mark == other.mark
             && match (&self.control, &other.control) {
                 (Control::None, Control::None) | (Control::Value { .. }, Control::Value { .. }) => {
                     true
@@ -327,21 +333,22 @@ struct Parts {
 
 struct Views {
     groups: Vec<GroupView>,
+    /// Behind the note and the buttons, up to the edges of the window.
+    footer: Option<(Retained<NSBox>, Retained<NSBox>)>,
+    sign: Retained<NSImageView>,
     note: Retained<NSTextField>,
     buttons: Vec<Retained<NSButton>>,
 }
 
 struct GroupView {
+    /// Above every group except the first.
+    line: Option<Retained<NSBox>>,
     title: Retained<NSTextField>,
-    /// Behind the rows.
-    box_: Retained<NSBox>,
     rows: Vec<RowView>,
 }
 
 struct RowView {
-    /// Above every row except the first.
-    line: Option<Retained<NSBox>>,
-    mark: Option<Retained<NSBox>>,
+    mark: Option<Retained<NSImageView>>,
     title: Retained<NSTextField>,
     note: Retained<NSTextField>,
     control: ControlView,
@@ -374,9 +381,9 @@ impl ControlView {
 
 impl Settings {
     /// Makes the window without showing it. `handler` runs on the main thread.
-    pub fn new(handler: impl Fn(Choice) + Send + 'static) -> Self {
+    pub fn new(title: &str, handler: impl Fn(Choice) + Send + 'static) -> Self {
         run_on_main(|main| {
-            let window = new_window(main, "Settings", (WIDTH, 100.0));
+            let window = new_window(main, title, (WIDTH, 100.0));
             window.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
             window.setAutorecalculatesKeyViewLoop(true);
             let controller = Controller::alloc(main).set_ivars(Ivars {
@@ -416,20 +423,9 @@ impl Settings {
         });
     }
 
-    /// Tells the user something, or asks a question. `answer` gets whether the user chose the first of two buttons.
-    pub fn ask(
-        &self,
-        title: &str,
-        text: &str,
-        answers: Answers<'_>,
-        answer: impl FnOnce(bool) + Send + 'static,
-    ) {
-        run_on_main(|main| {
-            let is_question = answers != Answers::Ok;
-            let alert = alert(main, title, text, answers);
-            let window = &self.0.get(main).window;
-            show_alert(&alert, window, move |first| answer(is_question && first));
-        });
+    /// Tells the user something, or asks a question. `answer` gets whether the user chose the first of two answers.
+    pub fn ask(&self, question: Question<'_>, answer: impl FnOnce(bool) + Send + 'static) {
+        run_on_main(|main| ask(main, &self.0.get(main).window, &question, answer));
     }
 
     /// What the window looks like, as a PNG. Needs no permission.
@@ -536,9 +532,6 @@ impl Parts {
             toolbar
         });
         toolbar.setSelectedItemIdentifier(Some(&identifier(page.pane)));
-        if let Some(pane) = page.panes.iter().find(|pane| pane.id == page.pane) {
-            self.window.setTitle(&NSString::from_str(&pane.title));
-        }
     }
 
     fn views(&self, main: MainThreadMarker, all: &NSView, page: &Page) -> Views {
@@ -554,20 +547,28 @@ impl Parts {
             all.addSubview(&text);
             text
         };
-        let groups = page.groups.iter().map(|group| {
+        let line = || {
+            let line = filled(main, &NSColor::separatorColor(), 0.0);
+            all.addSubview(&line);
+            line
+        };
+        let groups = page.groups.iter().enumerate().map(|(i, group)| {
+            let line = (i > 0).then(line);
             let title = text(&bold, &primary);
-            let box_ = filled(main, &NSColor::quaternarySystemFillColor(), CORNER);
-            all.addSubview(&box_);
-            let rows = group.rows.iter().enumerate().map(|(i, row)| RowView {
-                line: (i > 0).then(|| {
-                    let line = filled(main, &NSColor::separatorColor(), 0.0);
-                    all.addSubview(&line);
-                    line
-                }),
-                mark: row.mark.map(|_| {
-                    let mark = filled(main, &primary, DOT / 2.0);
-                    all.addSubview(&mark);
-                    mark
+            let rows = group.rows.iter().map(|row| RowView {
+                mark: row.mark.map(|mark| {
+                    let view = match mark {
+                        Mark::Wrong => warning(main),
+                        Mark::Good | Mark::Waiting => {
+                            let lamp = porthole::lamp(LAMP, mark == Mark::Good);
+                            let view = NSImageView::imageViewWithImage(&lamp, main);
+                            // The title says it too.
+                            view.setAccessibilityElement(false);
+                            view
+                        }
+                    };
+                    all.addSubview(&view);
+                    view
                 }),
                 title: text(&normal, &primary),
                 note: text(&small, &secondary),
@@ -580,9 +581,16 @@ impl Parts {
                 },
             });
             let rows = rows.collect();
-            GroupView { title, box_, rows }
+            GroupView { line, title, rows }
         });
         let groups = groups.collect();
+        let footer = (!page.buttons.is_empty()).then(|| {
+            let area = filled(main, &NSColor::quaternarySystemFillColor(), 0.0);
+            all.addSubview(&area);
+            (area, line())
+        });
+        let sign = warning(main);
+        all.addSubview(&sign);
         let note = text(&small, &primary);
         let buttons = page.buttons.iter().map(|button| {
             let view = self.button(main, button);
@@ -595,6 +603,8 @@ impl Parts {
         }
         Views {
             groups,
+            footer,
+            sign,
             note,
             buttons,
         }
@@ -605,10 +615,10 @@ impl Parts {
         match &row.control {
             Control::None => ControlView::None,
             Control::Value { name, .. } => {
-                let font = NSFont::monospacedDigitSystemFontOfSize_weight(
-                    13.0,
+                let font = NSFont::monospacedSystemFontOfSize_weight(
+                    14.0,
                     // SAFETY: an immutable constant.
-                    unsafe { NSFontWeightRegular },
+                    unsafe { NSFontWeightMedium },
                 );
                 let value = label(main, "", &font, &NSColor::labelColor());
                 value.setSelectable(true);
@@ -667,26 +677,32 @@ impl Views {
         let mut top = MARGIN;
         let width = WIDTH - 2.0 * MARGIN;
         for (view, group) in self.groups.iter().zip(&page.groups) {
+            if let Some(line) = &view.line {
+                top += GROUP_GAP;
+                line.setFrameSize(CGSize::new(width, 1.0));
+                place(line, MARGIN, top);
+                top += 1.0 + GROUP_GAP;
+            }
             let title = fill_text(&view.title, &group.title, width);
             if !group.title.is_empty() {
                 place(&view.title, MARGIN, top);
                 top += title.height + TITLE_GAP;
             }
-            let start = top;
-            for (view, row) in view.rows.iter().zip(&group.rows) {
-                if let Some(line) = &view.line {
-                    line.setFrameSize(CGSize::new(width - PADDING.width, 1.0));
-                    place(line, MARGIN + PADDING.width, top);
+            for (i, (view, row)) in view.rows.iter().zip(&group.rows).enumerate() {
+                if i > 0 {
+                    top += ROW_GAP;
                 }
                 top += view.arrange(row, top);
             }
-            view.box_.setFrameSize(CGSize::new(width, top - start));
-            place(&view.box_, MARGIN, start);
-            top += GROUP_GAP;
         }
-        if page.buttons.is_empty() {
-            return top - GROUP_GAP + MARGIN;
-        }
+        top += MARGIN;
+        self.sign.setHidden(!page.is_wrong);
+        let Some((area, line)) = &self.footer else {
+            fill_text(&self.note, "", width);
+            return top;
+        };
+        let start = top;
+        top += 1.0 + FOOTER;
         let mut right = WIDTH - MARGIN;
         let mut height = 0.0_f64;
         for (view, button) in self.buttons.iter().zip(&page.buttons).rev() {
@@ -694,67 +710,94 @@ impl Views {
             let size = view.frame().size;
             right -= size.width;
             place(view, right, top);
-            right -= GAP.width;
+            right -= 8.0;
             height = height.max(size.height);
         }
-        let note = fill_text(&self.note, &page.note, right - MARGIN);
+        let mut left = MARGIN;
+        if page.is_wrong {
+            self.sign.setFrameSize(CGSize::new(SIGN, SIGN));
+            place(&self.sign, left, top + (height - SIGN) / 2.0);
+            left += SIGN + GAP.width / 2.0;
+        }
+        let note = fill_text(&self.note, &page.note, right - left);
         let height = height.max(note.height);
-        place(&self.note, MARGIN, top + (height - note.height) / 2.0);
-        top + height + MARGIN
+        place(&self.note, left, top + (height - note.height) / 2.0);
+        top += height + FOOTER;
+        line.setFrameSize(CGSize::new(WIDTH, 1.0));
+        place(line, 0.0, start);
+        area.setFrameSize(CGSize::new(WIDTH, top - start));
+        place(area, 0.0, start);
+        top
     }
 }
 
 impl RowView {
     /// Returns the height.
     fn arrange(&self, row: &Row, top: f64) -> f64 {
-        let mut left = MARGIN + PADDING.width;
-        let right = WIDTH - MARGIN - PADDING.width;
-        if let (Some(view), Some(mark)) = (&self.mark, row.mark) {
-            let color = match mark {
-                Mark::Good => NSColor::systemGreenColor(),
-                Mark::Attention => NSColor::systemOrangeColor(),
-            };
-            view.setFillColor(&color);
-            view.setFrameSize(CGSize::new(DOT, DOT));
-            place(view, left, top + PADDING.height + 4.0);
-            left += DOT + GAP.width / 2.0;
+        let mut left = MARGIN;
+        let right = WIDTH - MARGIN;
+        let is_below = matches!(row.control, Control::Field { .. });
+        let size = match row.mark {
+            Some(Mark::Wrong) => SIGN,
+            _ => LAMP,
+        };
+        if let Some(view) = &self.mark
+            && !is_below
+        {
+            view.setFrameSize(CGSize::new(size, size));
+            // Level with the title, which is 16 points high.
+            place(view, left, top + (16.0 - size) / 2.0);
+            left += size + GAP.width / 2.0;
         }
         let control = self.fill_control(row, right - left);
-        let is_below = matches!(row.control, Control::Field { .. });
         let width = match control.width {
             _ if is_below => right - left,
             0.0 => right - left,
             width => right - left - width - GAP.width,
         };
         let title = fill_text(&self.title, &row.title, width);
-        place(&self.title, left, top + PADDING.height);
+        place(&self.title, left, top);
         let mut text = title.height;
         if is_below {
             if let Some(view) = self.control.view() {
-                place(view, left, top + PADDING.height + text + 2.0 * GAP.height);
+                place(view, left, top + text + 2.0 * GAP.height);
             }
             text += control.height + 3.0 * GAP.height;
         }
-        let note = fill_text(&self.note, &row.note, width);
-        let color = if row.is_wrong {
-            NSColor::labelColor()
-        } else {
-            NSColor::secondaryLabelColor()
+        if let Some(view) = &self.mark
+            && is_below
+        {
+            view.setFrameSize(CGSize::new(size, size));
+            place(view, left, top + text + GAP.height);
+            left += size + GAP.width / 2.0;
+        }
+        let note = fill_text(
+            &self.note,
+            &row.note,
+            width - if is_below { left - MARGIN } else { 0.0 },
+        );
+        let color = match row.mark {
+            Some(Mark::Wrong) => NSColor::labelColor(),
+            _ => NSColor::secondaryLabelColor(),
         };
         self.note.setTextColor(Some(&color));
         if let Some(view) = self.control.view() {
             view.setAccessibilityHelp(Some(&NSString::from_str(&row.note)));
         }
         if !row.note.is_empty() {
-            place(&self.note, left, top + PADDING.height + text + GAP.height);
+            place(&self.note, left, top + text + GAP.height);
             text += GAP.height + note.height;
         }
         let height = text.max(if is_below { 0.0 } else { control.height });
         if !is_below && let Some(view) = self.control.view() {
-            let down = (height - control.height) / 2.0;
-            place(view, right - control.width, top + PADDING.height + down);
+            let down = match row.control {
+                // Level with the title.
+                Control::Switch { .. } => 0.0,
+                _ => (height - control.height) / 2.0,
+            };
+            place(view, right - control.width, top + down);
         }
-        height + 2.0 * PADDING.height
+        height
     }
 
     fn fill_control(&self, row: &Row, width: f64) -> CGSize {

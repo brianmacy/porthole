@@ -108,8 +108,20 @@ fn waves(
     path
 }
 
+/// What there is to see through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    /// The sea and the sun: this Mac is known.
+    Sun,
+    /// Only the sea.
+    Sea,
+    /// A steel cover: nobody is there.
+    Cover,
+}
+
 /// Draws into the current graphics context, with y going down. `phase` from 0 to 1 moves the waves.
-fn draw(open: bool, dark: bool, phase: f64) {
+fn draw(view: View, dark: bool, phase: f64) {
+    let open = view != View::Cover;
     let sea = if dark { NIGHT } else { DAY };
     let (metal, light, shade) = if open {
         (sea.brass, BRASS_LIGHT, BRASS_DARK)
@@ -139,7 +151,9 @@ fn draw(open: bool, dark: bool, phase: f64) {
     glass.addClip();
     if open {
         fill(sea.sky, &glass);
-        fill(YELLOW, &circle(CENTER + 15.0, CENTER - 17.0, 8.0));
+        if view == View::Sun {
+            fill(YELLOW, &circle(CENTER + 15.0, CENTER - 17.0, 8.0));
+        }
         fill(sea.far, &wave(CENTER + 4.0, 1.8, phase + 0.35));
         fill(sea.near, &wave(CENTER + 15.0, 3.2, phase));
     } else {
@@ -198,15 +212,20 @@ impl Tint {
     }
 }
 
-/// The light beside "Ready", `side` points wide.
-pub(crate) fn lamp(side: f64) -> Retained<NSImage> {
+/// A light `side` points wide, such as beside "Ready". Only a ring if it is not `lit`.
+pub(crate) fn lamp(side: f64, lit: bool) -> Retained<NSImage> {
     let handler = RcBlock::new(move |_: CGRect| {
         let dark = is_dark();
-        let lamp = circle(side / 2.0, side / 2.0, side / 2.0 - 0.5);
-        Tint::Yellow.color(dark).setFill();
-        lamp.fill();
-        Tint::YellowLine.color(dark).setStroke();
-        lamp.setLineWidth(1.0);
+        let lamp = circle(side / 2.0, side / 2.0, side / 2.0 - 0.75);
+        if lit {
+            Tint::Yellow.color(dark).setFill();
+            lamp.fill();
+            Tint::YellowLine.color(dark).setStroke();
+            lamp.setLineWidth(1.0);
+        } else {
+            NSColor::secondaryLabelColor().setStroke();
+            lamp.setLineWidth(1.5);
+        }
         lamp.stroke();
         Bool::YES
     });
@@ -226,15 +245,35 @@ fn is_dark_in(appearance: &NSAppearance) -> bool {
         .is_some_and(|best| &*best == names[1])
 }
 
-/// A picture `side` points wide that adapts to light and dark. `seed` gives each its own waves.
-pub(crate) fn image(open: bool, seed: &str, side: f64) -> Retained<NSImage> {
+/// The sign that a window is open, at the lower right of the porthole.
+fn window_badge() {
+    let (x, y, radius) = (CENTER + 41.0, CENTER + 41.0, 17.0);
+    NSColor::windowBackgroundColor().setFill();
+    circle(x, y, radius + 3.0).fill();
+    Tint::Blue.color(false).setFill();
+    circle(x, y, radius).fill();
+    let frame = CGRect::new(CGPoint::new(x - 8.0, y - 6.5), CGSize::new(16.0, 13.0));
+    let window = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, 2.5, 2.5);
+    window.moveToPoint(CGPoint::new(x - 8.0, y - 2.5));
+    window.lineToPoint(CGPoint::new(x + 8.0, y - 2.5));
+    window.setLineWidth(1.8);
+    color(0xff_ff_ff).setStroke();
+    window.stroke();
+}
+
+/// A picture `side` points wide that adapts to light and dark. `seed` gives each its own waves. With a sign if its window is
+/// `open`.
+pub(crate) fn image(view: View, open: bool, seed: &str, side: f64) -> Retained<NSImage> {
     let phase = seed
         .bytes()
         .fold(0_u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
     let phase = f64::from(phase) / 256.0;
     let handler = RcBlock::new(move |area: CGRect| {
         scale(area.size.width / SIDE);
-        draw(open, is_dark(), phase);
+        draw(view, is_dark(), phase);
+        if open {
+            window_badge();
+        }
         Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(side, side), true, &handler)
@@ -284,7 +323,7 @@ pub fn icon(side: usize) -> Result<Vec<u8>> {
         transform.translateXBy_yBy(edge, pixels - edge);
         transform.scaleXBy_yBy(width / SIDE, -width / SIDE);
         objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*transform);
-        draw(true, false, 0.1);
+        draw(View::Sun, false, 0.1);
     })
 }
 

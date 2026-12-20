@@ -25,6 +25,8 @@ pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
 pub const PORT_MAPPING: Id = 18;
 
+/// Below the settings while there is nothing to apply.
+const UNCHANGED: &str = "Changes here need an administrator’s password.";
 /// Only root can look into it, so nobody can change what is copied there.
 const PRIVATE: &str = "/private/var/root";
 
@@ -301,11 +303,11 @@ impl ThisMac {
                 let gone = gone.map(String::as_str).collect::<Vec<_>>().join(", ");
                 let mut losses = Vec::new();
                 if !gone.is_empty() {
-                    losses.push(format!("These users can’t connect any more: {gone}."));
+                    losses.push(format!("These people can’t connect any more: {gone}."));
                 }
                 if old.ssh && !new.ssh {
                     losses.push(
-                        "Tailscale SSH stops working. It is the way in if the screen doesn’t appear, and the only way \
+                        "Tailscale SSH stops working. It is the way in if the screen does not appear, and the only way \
                          to restart a Mac with FileVault from afar."
                             .to_owned(),
                     );
@@ -351,17 +353,16 @@ impl ThisMac {
             "Update Service…"
         };
         Some(Group {
-            title: "Update".to_owned(),
+            title: String::new(),
             rows: vec![Row {
                 mark: None,
-                title: "The service has a different version".to_owned(),
+                title: "The service has another version than this app".to_owned(),
                 note: if self.is_edited() {
                     "Apply or revert your changes first. Applying them also updates the service."
                 } else {
                     "Updating keeps your settings. Whoever is connected is cut off for a few seconds."
                 }
                 .to_owned(),
-                is_wrong: false,
                 control: Control::Button(Button {
                     id: UPDATE,
                     title: title.to_owned(),
@@ -377,7 +378,6 @@ impl ThisMac {
             mark: None,
             title: title.to_owned(),
             note: note.to_owned(),
-            is_wrong: false,
             control,
         };
         let enabled = self.busy.is_none();
@@ -390,10 +390,10 @@ impl ThisMac {
             port_mapping,
         } = &self.draft;
         let mut rows = vec![row(
-            "Allow connections to this Mac",
+            "Allow Connections to This Mac",
             match (on, self.now.on) {
-                (true, false) => "Click Apply Settings to turn it on.",
-                (false, true) => "Click Apply Settings to turn it off.",
+                (true, false) => "Choose Apply Settings to turn it on.",
+                (false, true) => "Choose Apply Settings to turn it off.",
                 (false, false) => "Nobody can see or control this Mac through Porthole.",
                 (true, true) => "The people below can see and control it from their own Macs.",
             },
@@ -403,12 +403,12 @@ impl ThisMac {
             rows.extend(self.status_rows(status));
         }
         let mut groups = vec![Group {
-            title: "Connections".to_owned(),
+            title: String::new(),
             rows,
         }];
         if *on {
             let problem = self.change().err().filter(|_| !users.trim().is_empty());
-            let is_wrong = problem.is_some();
+            let mark = problem.is_some().then_some(Mark::Wrong);
             let note = match problem {
                 Some(e) => format!("{e:#}."),
                 None => {
@@ -424,8 +424,8 @@ impl ThisMac {
             };
             let mut rows = vec![
                 Row {
-                    is_wrong,
-                    ..row("People who can connect", &note, field)
+                    mark,
+                    ..row("People Who Can Connect", &note, field)
                 },
                 row(
                     "Allow Tailscale SSH",
@@ -433,22 +433,22 @@ impl ThisMac {
                     switch(SSH, *ssh),
                 ),
                 row(
-                    "Ask the router for a direct connection",
-                    "Faster from some networks, if your router allows it. Opens a port on the router for Porthole’s encrypted \
-                     connection. Off: it may go through Tailscale’s relay instead.",
+                    "Ask the Router for a Direct Connection",
+                    "Faster from some networks. Opens a port on your router for Porthole’s encrypted connection. If this \
+                     is off, the connection may go through Tailscale’s relay.",
                     switch(PORT_MAPPING, *port_mapping),
                 ),
             ];
             if self.now.encrypted {
                 rows.push(row(
-                    "Block ordinary restarts",
-                    "After a restart, nobody can connect until somebody types the disk password here. Updates of macOS and \
-                     Porthole’s own restart command over SSH still work.",
+                    "Block Ordinary Restarts",
+                    "After one, nobody can connect until somebody types the disk password here. Updates of macOS and \
+                     Restart… in Porthole still work.",
                     switch(BLOCK_RESTARTS, *block_restarts),
                 ));
             }
             groups.push(Group {
-                title: "Access".to_owned(),
+                title: String::new(),
                 rows,
             });
         }
@@ -461,24 +461,36 @@ impl ThisMac {
             mark: Some(mark),
             title: title.to_owned(),
             note,
-            is_wrong: false,
             control,
         };
         let name = &self.now.choices.name;
-        match status.map(|status| (&status.phase, &status.code)) {
-            Some((Phase::Ready(_), code)) => vec![row(
-                Mark::Good,
-                "Ready",
-                format!("Your other Macs show it as {name}, with this code."),
-                Control::Value {
-                    name: "Code of this Mac".to_owned(),
-                    text: code.clone(),
+        match status.map(|status| (&status.phase, status)) {
+            Some((Phase::Ready(_), status)) => vec![
+                match &status.visitor {
+                    Some(visitor) => row(Mark::Good, "Connected", visitor.clone(), Control::None),
+                    None => row(
+                        Mark::Good,
+                        "Ready",
+                        format!("Your other Macs show it as {name}."),
+                        Control::None,
+                    ),
                 },
-            )],
+                Row {
+                    mark: None,
+                    title: "Code of This Mac".to_owned(),
+                    note:
+                        "A Mac that connects for the first time shows a code. It must be this one."
+                            .to_owned(),
+                    control: Control::Value {
+                        name: "Code of This Mac".to_owned(),
+                        text: status.code.clone(),
+                    },
+                },
+            ],
             Some((Phase::SignIn(_), _)) => vec![row(
-                Mark::Attention,
-                "Not signed in to Tailscale yet",
-                "Sign in to Tailscale to add this Mac.".to_owned(),
+                Mark::Waiting,
+                "Not signed in to Tailscale",
+                "Sign in once to add this Mac to your network.".to_owned(),
                 Control::Button(Button {
                     id: SIGN_IN,
                     title: "Sign In…".to_owned(),
@@ -486,13 +498,13 @@ impl ThisMac {
                 }),
             )],
             Some((Phase::Joining, _)) => vec![row(
-                Mark::Attention,
-                "Connecting to Tailscale…",
-                String::new(),
+                Mark::Waiting,
+                "Starting…",
+                "It connects to Tailscale.".to_owned(),
                 Control::None,
             )],
             None => vec![row(
-                Mark::Attention,
+                Mark::Waiting,
                 "Status unknown",
                 if self.now.outdated {
                     "The service has another version than this app."
@@ -505,8 +517,9 @@ impl ThisMac {
         }
     }
 
-    /// What is below the settings: a text, and buttons. Nothing if there is nothing to apply.
-    pub fn footer(&self) -> (String, Vec<Button>) {
+    /// What is below the settings: a text, whether it says that something is wrong, and buttons. Nothing if there is nothing
+    /// to apply.
+    pub fn footer(&self) -> (String, bool, Vec<Button>) {
         if !self.draft.on && !self.now.on {
             return Default::default();
         }
@@ -515,10 +528,13 @@ impl ThisMac {
         // An update does that too.
         let is_pending = is_edited || self.update().is_none();
         let note = match &change {
-            _ if self.busy.is_some() => "macOS asks for the password of an administrator.",
-            Err(_) => "Enter who can connect before you apply this.",
-            Ok(Some(_)) if !is_pending => "Nothing to apply.",
-            Ok(None) => "Nothing to apply.",
+            _ if self.busy.is_some() => "macOS asks for an administrator’s password.",
+            Err(_) if self.draft.users.trim().is_empty() => {
+                "Enter who can connect before you apply."
+            }
+            Err(_) => "Correct who can connect before you apply.",
+            Ok(Some(_)) if !is_pending => UNCHANGED,
+            Ok(None) => UNCHANGED,
             Ok(Some(_)) if !self.now.on => "Not applied yet.",
             Ok(Some(_)) if is_edited => {
                 "Not applied yet. Applying cuts off whoever is connected for a few seconds."
@@ -529,6 +545,8 @@ impl ThisMac {
             Ok(Some(_)) => "Restarts are not blocked yet. Apply the settings again.",
         };
         let can_apply = is_pending && matches!(change, Ok(Some(_)));
+        // Only then is there something to apply that the user has not changed.
+        let is_wrong = can_apply && !is_edited && self.now.on && self.busy.is_none();
         let apply = if self.busy == Some(APPLY) {
             "Applying…"
         } else {
@@ -543,7 +561,7 @@ impl ThisMac {
             button(REVERT, "Revert", is_edited),
             button(APPLY, apply, can_apply),
         ];
-        (note.to_owned(), buttons)
+        (note.to_owned(), is_wrong, buttons)
     }
 }
 
@@ -662,7 +680,7 @@ mod tests {
             Control::Button(button) => Some(button),
             _ => None,
         });
-        let mut all = buttons.chain(mac.footer().1);
+        let mut all = buttons.chain(mac.footer().2);
         let button = all.find(|button| button.id == which)?;
         Some((button.title, button.enabled))
     }

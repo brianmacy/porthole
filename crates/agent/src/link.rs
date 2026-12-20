@@ -196,7 +196,7 @@ fn not_allowed(may_record: bool, may_control: bool) -> Option<String> {
     .collect();
     (!missing.is_empty()).then(|| {
         format!(
-            "on that Mac, Porthole Host is not allowed under {}: allow it there in System Settings → Privacy & Security",
+            "On that Mac, Porthole Host is not allowed under {}. Turn it on in System Settings → Privacy & Security.",
             missing.join(" and ")
         )
     })
@@ -426,10 +426,10 @@ mod tests {
     fn names_what_system_settings_must_allow() {
         assert_eq!(not_allowed(true, true), None);
         let control = not_allowed(true, false).unwrap();
-        assert!(control.contains("not allowed under Accessibility:"));
+        assert!(control.contains("not allowed under Accessibility."));
         assert!(!control.contains("Recording"));
         let record = not_allowed(false, true).unwrap();
-        assert!(record.contains("not allowed under Screen & System Audio Recording:"));
+        assert!(record.contains("not allowed under Screen & System Audio Recording."));
         assert!(!record.contains("Accessibility"));
         let both = not_allowed(false, false).unwrap();
         assert!(both.contains("Screen & System Audio Recording and Accessibility"));
