@@ -57,7 +57,7 @@ const FAINT: f64 = 0.6;
 pub enum Glyph {
     /// A wave and the sun: as usual.
     Ring,
-    /// The glass is full of water, with a clear wave in it: somebody is connected.
+    /// Water up to high in the glass, and no sun: somebody is connected.
     Connected,
     /// A closed cover, faint: the service cannot be reached.
     Closed,
@@ -211,6 +211,11 @@ fn draw(look: Look, bar: Bar) {
 }
 
 fn draw_porthole(glyph: Glyph, bar: Bar) {
+    if glyph == Glyph::Connected {
+        bar.color(Tint::Blue).setFill();
+        // A little below the rim, or a hairline shows between them.
+        without(&[sky()], || circle(CENTER, CENTER, GLASS + 0.3).fill());
+    }
     let mut ink = bar.color(Tint::Ink);
     if glyph == Glyph::Closed {
         ink = ink.colorWithAlphaComponent(FAINT);
@@ -231,8 +236,7 @@ fn draw_porthole(glyph: Glyph, bar: Bar) {
             stroke(&wave(5.4, 12.6, 10.0, 1.1), WAVE_WIDTH);
         }
         Glyph::Connected => {
-            bar.color(Tint::Blue).setFill();
-            without(&[clear_wave()], || circle(CENTER, CENTER, GLASS).fill());
+            // Drawn already, below the rim.
         }
         Glyph::Closed => {
             for y in [7.5, 10.5] {
@@ -261,27 +265,20 @@ fn wave(left: f64, right: f64, level: f64, height: f64) -> Retained<NSBezierPath
     path
 }
 
-/// The wave across the full glass, as an area.
-fn clear_wave() -> Retained<NSBezierPath> {
-    const LEVEL: f64 = 9.9;
-    const HEIGHT: f64 = 1.15;
-    const LENGTH: f64 = 8.6;
-    const THICK: f64 = 1.8;
+/// What is above the high water.
+fn sky() -> Retained<NSBezierPath> {
+    const LEVEL: f64 = 7.4;
+    const HEIGHT: f64 = 1.0;
+    const LENGTH: f64 = 8.8;
     const STEPS: i32 = 48;
-    let (left, right) = (CENTER - RING, CENTER + RING);
-    let point = |step: i32, side: f64| {
-        let x = left + (right - left) * f64::from(step) / f64::from(STEPS);
-        let wave = HEIGHT * (std::f64::consts::TAU * (x - 2.6) / LENGTH).sin();
-        CGPoint::new(x, LEVEL - wave + side * THICK / 2.0)
-    };
     let path = NSBezierPath::bezierPath();
-    path.moveToPoint(point(0, -1.0));
-    for step in 1..=STEPS {
-        path.lineToPoint(point(step, -1.0));
+    path.moveToPoint(CGPoint::ZERO);
+    for step in 0..=STEPS {
+        let x = SIDE * f64::from(step) / f64::from(STEPS);
+        let wave = HEIGHT * (std::f64::consts::TAU * (x - 2.8) / LENGTH).sin();
+        path.lineToPoint(CGPoint::new(x, LEVEL - wave));
     }
-    for step in (0..=STEPS).rev() {
-        path.lineToPoint(point(step, 1.0));
-    }
+    path.lineToPoint(CGPoint::new(SIDE, 0.0));
     path.closePath();
     path
 }
@@ -680,10 +677,10 @@ mod tests {
                 assert!(is(pixels, SUN, Tint::Ink, dark));
                 assert!(alpha(pixels, SKY.0, SKY.1) < 50);
             }
-            // Full of water only while somebody is connected, with a clear wave.
-            assert!(is(&connected, SKY, Tint::Blue, dark));
+            // High water below a clear sky, without the sun, only while somebody is connected.
+            assert!(alpha(&connected, SKY.0, SKY.1) < 50);
             assert!(is(&connected, SEA, Tint::Blue, dark));
-            assert!(alpha(&connected, CENTER, 10.9) < 50);
+            assert!(alpha(&ring, SEA.0, SEA.1) < 50);
             // The dot only with an update, outside the rim, with a gap around it.
             let dot = (BADGE.0 + 1.2, BADGE.1 - 1.2);
             assert!(is(&badged, dot, Tint::Ink, dark));

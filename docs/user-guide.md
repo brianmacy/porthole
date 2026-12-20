@@ -44,7 +44,7 @@ macOS's **General → Login Items**.
 | The icon | Means |
 |---|---|
 | the porthole with a wave | the service runs, and nobody is connected |
-| the glass full of blue water, with a wave | somebody is connected. The menu says who, and from which Mac |
+| blue water up to high in the glass, and no sun | somebody is connected. The menu says who, and from which Mac |
 | a closed cover, faint | the service does not answer |
 
 **Porthole Settings…** in its menu opens the page **This Mac**. While the Porthole app runs on that Mac, its own icon shows the same

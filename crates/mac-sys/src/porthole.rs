@@ -152,7 +152,14 @@ fn draw(view: View, dark: bool, phase: f64) {
     if open {
         fill(sea.sky, &glass);
         if view == View::Sun {
-            fill(YELLOW, &circle(CENTER + 15.0, CENTER - 17.0, 8.0));
+            let sun = circle(CENTER + 15.0, CENTER - 17.0, 8.0);
+            fill(YELLOW, &sun);
+            if !dark {
+                // Nearly as bright as the sky, which somebody who sees no colors could not tell apart.
+                color(BRASS_DARK).setStroke();
+                sun.setLineWidth(1.5);
+                sun.stroke();
+            }
         }
         fill(sea.far, &wave(CENTER + 4.0, 1.8, phase + 0.35));
         fill(sea.near, &wave(CENTER + 15.0, 3.2, phase));

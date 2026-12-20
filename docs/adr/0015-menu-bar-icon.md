@@ -21,7 +21,7 @@ VoiceOver says the state too.
 | The icon shows | When |
 |---|---|
 | the rim, the wave and the sun | as usual |
-| the glass full of blue water, with a clear wave | somebody is connected to this Mac |
+| blue water up to high in the glass, and no sun | somebody is connected to this Mac |
 | a dot at the top right | an update is ready |
 | a closed cover, faint | on a host, the agent cannot reach the service |
 
