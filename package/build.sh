@@ -1,7 +1,8 @@
 #!/bin/bash
 # Build and sign Porthole.app, which holds everything for both sides, in target/package. Usage: build.sh [signing identity]
 # Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
-# without Apple's timestamp, which needs the internet.
+# without Apple's timestamp, which needs the internet. FEATURES, if set, are Cargo features to build with, such as
+# viewer/taillight.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh
@@ -13,7 +14,7 @@ HOST=$VIEWER/Contents/Resources/host
 APP=$HOST/$APP_NAME.app
 export MACOSX_DEPLOYMENT_TARGET=26.0
 
-cargo build --release --workspace --locked
+cargo build --release --workspace --locked ${FEATURES:+--features "$FEATURES"}
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"

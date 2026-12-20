@@ -5,8 +5,9 @@
 ## Decision
 
 1. **Finding.** The host's node announces `porthole/VERSION port/PORT` in the app field of its Tailscale host information, which
-   every device that may see the node receives. The viewer asks the Tailscale app on its own Mac (`tailscale status` and
-   `tailscale whois`) and lists the devices with that announcement. No tags or names are needed.
+   every device that may see the node receives. The viewer asks the Tailscale app on its own Mac and lists the
+   devices with that announcement: Tailscale's own app through its command (`tailscale status` and `tailscale whois`), or, in
+   builds with the `taillight` feature, Taillight through its library. The first one in `tailnet.ask` that is connected is used. No tags or names are needed.
 2. **The host's key.** On the first connection the viewer shows an 80-bit code made from the host's key, to compare with the one
    that the host's settings show. After that it accepts only this key for this Tailscale device. Another key ends in a warning,
    not a question.

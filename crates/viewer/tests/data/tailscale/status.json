@@ -1,0 +1,84 @@
+{
+  "Version": "1.106.0",
+  "BackendState": "Running",
+  "Self": {
+    "ID": "n1CNTRL",
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+    "HostName": "macbook",
+    "DNSName": "macbook.example.ts.net.",
+    "OS": "",
+    "UserID": 7,
+    "TailscaleIPs": [
+      "100.64.0.1",
+      "fd7a:115c:a1e0::1"
+    ],
+    "Online": true
+  },
+  "MagicDNSSuffix": "example.ts.net",
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000002": {
+      "ID": "n2CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000002",
+      "HostName": "mini",
+      "DNSName": "mini.example.ts.net.",
+      "OS": "macOS",
+      "UserID": 7,
+      "TailscaleIPs": [
+        "100.64.0.2",
+        "fd7a:115c:a1e0::2"
+      ],
+      "Online": true
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000003": {
+      "ID": "n3CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000003",
+      "HostName": "studio",
+      "DNSName": "studio.example.ts.net.",
+      "OS": "",
+      "UserID": 8,
+      "TailscaleIPs": [
+        "100.64.0.3",
+        "fd7a:115c:a1e0::3"
+      ],
+      "Online": true
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000004": {
+      "ID": "n4CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000004",
+      "HostName": "phone",
+      "DNSName": "phone.example.ts.net.",
+      "OS": "iOS",
+      "UserID": 8,
+      "TailscaleIPs": [
+        "100.64.0.4",
+        "fd7a:115c:a1e0::4"
+      ],
+      "Online": true
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000005": {
+      "ID": "n5CNTRL",
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000005",
+      "HostName": "imac",
+      "DNSName": "imac.example.ts.net.",
+      "OS": "macOS",
+      "UserID": 7,
+      "TailscaleIPs": [
+        "100.64.0.5",
+        "fd7a:115c:a1e0::5"
+      ],
+      "Online": true
+    }
+  },
+  "User": {
+    "7": {
+      "ID": 7,
+      "LoginName": "me@example.com",
+      "DisplayName": "Me"
+    },
+    "8": {
+      "ID": 8,
+      "LoginName": "friend@example.com",
+      "DisplayName": "Friend"
+    }
+  }
+}
