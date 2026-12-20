@@ -40,6 +40,8 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 
 ## Limits
 
+- SSH is on both tailnet addresses of the Mac, IPv4 and IPv6, because a Mac that looks up its name gets both and may try IPv6
+  first. The limit of connections for one device counts each address of it on its own.
 - sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log. **Rules in `sshd_config` or
   `authorized_keys` that trust this address (`Match Address`, `from=`) then trust everybody on the list of users.**
 - One device can have 8 connections and all together 20. One whose other side is gone for 3 minutes ends.

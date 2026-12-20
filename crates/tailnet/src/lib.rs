@@ -151,12 +151,32 @@ impl Tailnet {
         Ok(TailnetSocket::new(socket, self.gate(), queue))
     }
 
-    /// TCP connections to `port`.
+    /// TCP connections to `port`, on both of the node's addresses. Without IPv6 there are only those over IPv4.
     pub async fn connections(&self, port: u16) -> Result<TailnetListener> {
         let address = SocketAddr::from((self.address().await?, port));
-        let listener = self.device.tcp_listen(address).await?;
+        let ipv4 = self.device.tcp_listen(address).await?;
         info!(%address, "accepting connections");
-        Ok(TailnetListener::new(listener, self.gate()))
+        let ipv6 = match self.device.ipv6_addr().await {
+            Ok(ip) => {
+                let address = SocketAddr::from((ip, port));
+                let listener = self.device.tcp_listen(address).await;
+                match listener {
+                    Ok(listener) => {
+                        info!(%address, "accepting connections");
+                        Some(listener)
+                    }
+                    Err(e) => {
+                        warn!(%address, "only IPv4: {e}");
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                warn!("only IPv4, the node has no IPv6 address: {e}");
+                None
+            }
+        };
+        Ok(TailnetListener::new(ipv4, ipv6, self.gate()))
     }
 
     fn gate(&self) -> Gate {
