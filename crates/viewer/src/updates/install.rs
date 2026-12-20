@@ -102,6 +102,11 @@ pub fn root_command(trust: &Trust, staged: &Path, app: &Path, version: Version) 
     ))
 }
 
+/// Runs both commands as one, the second only if the first succeeds.
+pub fn one_after_the_other(first: &str, second: &str) -> String {
+    format!("set -e\n(\n{first}\n)\n(\n{second}\n)")
+}
+
 /// Starts `app` once this program has ended.
 pub fn relaunch(app: &Path) -> Result<()> {
     std::process::Command::new("/bin/sh")
@@ -177,6 +182,26 @@ mod tests {
             fs::read_dir(folder.join("Applications")).unwrap().count(),
             1
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_second_command_runs_only_after_the_first() {
+        let run = async |first, second| {
+            output("/bin/sh", &["-c", &one_after_the_other(first, second)]).await
+        };
+        let clean_up = "set -eu\ntrap 'echo cleaned' EXIT\necho \"it's\"";
+        assert_eq!(
+            run(clean_up, "echo second").await.unwrap(),
+            "it's\ncleaned\nsecond\n"
+        );
+        let folder = folder("install-both");
+        let mark = folder.join("mark");
+        let touch = format!("touch {}", quoted(mark.to_str().unwrap()));
+        assert!(run("set -eu\nfalse\ntrue", &touch).await.is_err());
+        assert!(!mark.exists());
+        assert!(run(&touch, "set -eu\nfalse\ntrue").await.is_err());
+        assert!(mark.exists());
         fs::remove_dir_all(folder).unwrap();
     }
 

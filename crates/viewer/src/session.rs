@@ -18,19 +18,22 @@ use mac_sys::{
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
-    window::{Event, Message, Painter, Window},
+    window::{Answers, Event, Message, Painter, Question, Window},
 };
-use mux::{HOST_NAME, Identity, Keys, Transport};
+use mux::{Code, HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
 use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use tokio::{
-    sync::{Mutex, mpsc, watch},
+    sync::{Mutex, mpsc, oneshot, watch},
     task::spawn_blocking,
     time::{sleep, sleep_until, timeout},
 };
 use tracing::{debug, enabled, info, warn};
 
-use crate::tailnet::{self, Way};
+use crate::{
+    ssh::CodeGetter,
+    tailnet::{self, Way},
+};
 
 /// For the first answer of a host.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -82,8 +85,18 @@ pub struct Target {
     pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
+    pub codes: Codes,
     /// The Tailscale apps to ask how the host is reached.
     pub tailnet: tailnet::Config,
+}
+
+/// How to get a code for this Mac there.
+pub struct Codes {
+    pub getter: CodeGetter,
+    /// The user's name there, as far as it is known.
+    pub user: String,
+    /// Takes the name that worked.
+    pub remember: Box<dyn Fn(String) + Send + Sync>,
 }
 
 /// This Mac's clipboard, for a host.
@@ -156,7 +169,7 @@ impl Session {
             session,
             run(
                 target,
-                endpoint,
+                (endpoint, keys.identity()),
                 (window, painter),
                 Sharing {
                     clipboard,
@@ -217,8 +230,8 @@ pub async fn meet(address: SocketAddr, keys: &Keys, transport: &Transport) -> Re
 }
 
 async fn run(
-    target: Target,
-    endpoint: Endpoint,
+    mut target: Target,
+    (endpoint, key): (Endpoint, Identity),
     (window, painter): (Arc<Window>, Painter),
     sharing: Sharing,
     mut events: watch::Receiver<Change>,
@@ -235,6 +248,7 @@ async fn run(
         }));
     };
     connecting(&target.name.get());
+    let mut code = None;
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -245,9 +259,11 @@ async fn run(
             let connection = endpoint.connect(target.address, HOST_NAME)?.await?;
             let connection = connected.get_or_init(|| connection);
             since.get_or_init(Instant::now);
+            let proof = |code: &Code| code.proof(connection, target.key, key);
+            let proof = code.as_ref().map(proof).transpose()?;
             let result = show(
                 connection,
-                size,
+                (proof, size),
                 (&window, &target),
                 &painter,
                 &sharing,
@@ -282,25 +298,20 @@ async fn run(
                     continue;
                 }
                 window.set_title(&format!("{name}: not connected"));
+                if closed_with(connected.get(), mux::NEEDS_CODE) {
+                    let was_wrong = code.is_some();
+                    let codes = &mut target.codes;
+                    code = ask_for_code(&window, &name, codes, was_wrong, &mut events, &mut input)
+                        .await;
+                    if code.is_none() {
+                        break;
+                    }
+                    connecting(&name);
+                    continue;
+                }
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
-                let (title, text, button) = match next {
-                    Next::Retry => (
-                        format!("{name} isn’t connected"),
-                        format!("{} Porthole keeps trying.", reason(&e, lasted.is_some())),
-                        None,
-                    ),
-                    Next::Replaced => (
-                        format!("{name} is in use in another window"),
-                        "Another Porthole has connected, maybe on another Mac.".to_owned(),
-                        Some("Use It Here"),
-                    ),
-                    Next::GiveUp => (
-                        format!("The connection to {name} keeps breaking"),
-                        "Porthole stopped trying. Check the network of both Macs.".to_owned(),
-                        Some("Try Again"),
-                    ),
-                };
+                let (title, text, button) = ended(next, &e, &name, lasted.is_some());
                 window.set_message(Some(Message {
                     is_cut_off: true,
                     title: &title,
@@ -350,6 +361,36 @@ fn reason(error: &anyhow::Error, was_connected: bool) -> String {
     format!("{}{}.", first.collect::<String>(), letters.as_str())
 }
 
+/// What the window says after a connection has ended: a title, a text, and the button that goes on.
+fn ended(
+    next: Next,
+    error: &anyhow::Error,
+    name: &str,
+    was_connected: bool,
+) -> (String, String, Option<&'static str>) {
+    let not_connected = format!("{name} isn’t connected");
+    let reason = reason(error, was_connected);
+    match next {
+        Next::Retry => (
+            not_connected,
+            format!("{reason} Porthole keeps trying."),
+            None,
+        ),
+        Next::Replaced => (
+            format!("{name} is in use in another window"),
+            "Another Porthole has connected, maybe on another Mac.".to_owned(),
+            Some("Use It Here"),
+        ),
+        // The network is fine, and the host has said what to do.
+        Next::GiveUp if error.is::<Goodbye>() => (not_connected, reason, Some("Try Again")),
+        Next::GiveUp => (
+            format!("The connection to {name} keeps breaking"),
+            "Porthole stopped trying. Check the network of both Macs.".to_owned(),
+            Some("Try Again"),
+        ),
+    }
+}
+
 /// Closes the connection, unless the host has done that. Closing it again would replace the host's reason with ours.
 fn finish(connection: &Connection) {
     if connection.close_reason().is_none() {
@@ -369,7 +410,7 @@ fn closed_with(connection: Option<&Connection>, code: u8) -> bool {
 }
 
 /// What to do after a connection has ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     Retry,
     /// Only if the user wants it. Otherwise two viewers would replace each other forever.
@@ -400,6 +441,113 @@ impl Failures {
         }
         self.0 = 0;
         Next::GiveUp
+    }
+}
+
+/// Gets a code from the host over SSH, or asks for one that the user has got there. Returns `None` if they close the window.
+async fn ask_for_code(
+    window: &Window,
+    name: &str,
+    codes: &mut Codes,
+    was_wrong: bool,
+    events: &mut watch::Receiver<Change>,
+    input: &mut mpsc::UnboundedReceiver<Event>,
+) -> Option<Code> {
+    let mut problem = was_wrong.then(|| "That code is wrong, already used or too old.".to_owned());
+    loop {
+        window.set_message(Some(Message {
+            is_cut_off: true,
+            title: &format!("{name} doesn’t know this Mac yet"),
+            text: "It needs a code once.",
+            button: Some("Get a Code…"),
+        }));
+        let wrong = problem.take().map(|it| it + "\n\n").unwrap_or_default();
+        let text = format!(
+            "{wrong}{name} lets in a new Mac with a code that works once. Porthole can get it: Terminal opens and asks for \
+             your password there. This needs Allow Tailscale SSH on {name}, and a user who is an administrator.\n\n\
+             Your user name on {name}:"
+        );
+        let title = format!("Get a code from {name}?");
+        let question = Question::new(&title, &text, Answers::Usual("Get Code", "Enter a Code…"));
+        let Some(user) = typed(window, question, &codes.user, events).await? else {
+            match enter_code(window, name, events).await? {
+                Some(code) => return Some(code),
+                None if pressed(events, input).await => continue,
+                None => return None,
+            }
+        };
+        let user = user.trim();
+        if let Err(e) = codes.getter.open(user) {
+            warn!("{e:#}");
+            problem = Some(format!("{e:#}."));
+            continue;
+        }
+        window.set_message(Some(Message {
+            is_cut_off: true,
+            title: &format!("Waiting for a code from {name}…"),
+            text: "Type your password there in Terminal. Nothing shows while you type.",
+            button: Some("Try Again"),
+        }));
+        let code = tokio::select! {
+            code = codes.getter.code() => code,
+            again = pressed(events, input) => match again {
+                true => continue,
+                false => return None,
+            },
+        };
+        match code {
+            Ok(code) => {
+                codes.user = user.to_owned();
+                (codes.remember)(codes.user.clone());
+                // Terminal is in front now.
+                window.show();
+                return Some(code);
+            }
+            Err(e) => {
+                warn!("{e:#}");
+                problem = Some("Porthole could not read the code.".to_owned());
+            }
+        }
+    }
+}
+
+/// Lets the user type a code. The inner value is `None` if they cancel, and the outer one if they close the window.
+async fn enter_code(
+    window: &Window,
+    name: &str,
+    events: &mut watch::Receiver<Change>,
+) -> Option<Option<Code>> {
+    let title = format!("Enter the code from {name}");
+    let mut hint = "";
+    loop {
+        let text = format!(
+            "{hint}To get one, open Porthole on {name} and click Create Code… under Settings → This Mac. Then enter it here, on \
+             this Mac."
+        );
+        let question = Question::new(&title, &text, Answers::Usual("Connect", "Cancel"));
+        let Some(text) = typed(window, question, "", events).await? else {
+            return Some(None);
+        };
+        match Code::parse(&text) {
+            Some(code) => return Some(Some(code)),
+            None => hint = "A code has eight letters and digits, such as ABCD 2345.\n\n",
+        }
+    }
+}
+
+/// What the user typed, or `None` if they chose the second button. The outer value is `None` if they close the window.
+async fn typed(
+    window: &Window,
+    question: Question<'_>,
+    value: &str,
+    events: &mut watch::Receiver<Change>,
+) -> Option<Option<String>> {
+    let (send, typed) = oneshot::channel();
+    // Nobody listens only after the window was closed.
+    window.ask_text(question, value, move |text| drop(send.send(text)));
+    tokio::select! {
+        typed = typed => Some(typed.ok()),
+        _ = events.wait_for(|it| *it == Change::Closed) => None,
     }
 }
 
@@ -483,13 +631,16 @@ async fn changes(window: &Window, size: Size, mut events: watch::Receiver<Change
 
 async fn show(
     connection: &Connection,
-    size: Size,
+    (proof, size): (Option<[u8; 32]>, Size),
     (window, target): (&Window, &Target),
     painter: &Arc<Mutex<Painter>>,
     sharing: &Sharing,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
     let (mut to_host, mut from_host) = connection.open_bi().await?;
+    if let Some(proof) = proof {
+        mux::write(&mut to_host, &FromViewer::Code { proof }).await?;
+    }
     let hello = FromViewer::Hello {
         version: VERSION,
         size,
@@ -497,7 +648,11 @@ async fn show(
     mux::write(&mut to_host, &hello).await?;
     let size = match mux::read(&mut from_host).await? {
         ToViewer::Welcome { size } => size,
-        ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
+        ToViewer::Goodbye { reason } => {
+            // The host closes the connection next, and may say with that what it needs.
+            let _ = timeout(FAREWELL, connection.closed()).await;
+            bail!(Goodbye(reason))
+        }
         _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
@@ -977,6 +1132,20 @@ mod tests {
         let other = anyhow!("timed out");
         assert_eq!(reason(&other, true), "The connection was lost.");
         assert_eq!(reason(&other, false), "It does not answer.");
+    }
+
+    #[test]
+    fn what_the_host_says_stays_until_the_user_tries_again() {
+        let refused = anyhow::Error::from(Goodbye("Enter ABCD 2345.".to_owned()));
+        let (_, text, button) = ended(Next::Retry, &refused, "mini", true);
+        assert_eq!(text, "Enter ABCD 2345. Porthole keeps trying.");
+        assert_eq!(button, None);
+        let (title, text, button) = ended(Next::GiveUp, &refused, "mini", true);
+        assert_eq!(title, "mini isn’t connected");
+        assert_eq!(text, "Enter ABCD 2345.");
+        assert_eq!(button, Some("Try Again"));
+        let (title, _, _) = ended(Next::GiveUp, &anyhow!("timed out"), "mini", true);
+        assert_eq!(title, "The connection to mini keeps breaking");
     }
 
     #[tokio::test]

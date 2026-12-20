@@ -226,6 +226,9 @@ async fn show(
     };
     // A sleeping display cannot be captured, and the lock screen lets it sleep after 30 s.
     let _awake = Awake::new("remote desktop viewer")?;
+    let guarded = guarded || guard::is_locked(seat).await?;
+    // When the viewer's user last ended what may be a password.
+    let submitted = Cell::new(None);
     let (display, guard) = spawn_blocking({
         let (screen, handler) = (screen.clone(), handler.clone());
         move || -> Result<_> {
@@ -245,6 +248,10 @@ async fn show(
     let capture = async {
         if let Some(guard) = guard {
             guard::unlocked().await?;
+            ensure!(
+                guard::is_by_viewer(submitted.get()),
+                "Somebody unlocked that Mac without the password from here. Connect again to log in yourself."
+            );
             spawn_blocking(move || Capture::stop(guard)).await??;
         }
         // The other side is gone only when the session ends.
@@ -257,7 +264,7 @@ async fn show(
     let pictures = pictures(
         size,
         &pipeline,
-        (&mut hands, clipboard),
+        (&mut hands, clipboard, &submitted),
         open,
         from_daemon,
         to_daemon,
@@ -277,7 +284,7 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    (hands, clipboard): (&mut Hands, &Arc<Clipboard>),
+    (hands, clipboard, submitted): (&mut Hands, &Arc<Clipboard>, &Cell<Option<Instant>>),
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
@@ -335,7 +342,12 @@ async fn pictures(
         loop {
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence } => pipeline.shown(sequence),
-                ToAgent::Input(input) => act(Act::Input(input)),
+                ToAgent::Input(input) => {
+                    if input.submits() {
+                        submitted.set(Some(Instant::now()));
+                    }
+                    act(Act::Input(input));
+                }
                 ToAgent::Clipboard(proto::Clipboard::Drag { number, items }) => {
                     act(Act::Drag { number, items });
                 }

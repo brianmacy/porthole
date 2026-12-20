@@ -361,6 +361,16 @@ impl Window {
         });
     }
 
+    /// Asks for one line of text, which is `value` at first. `answer` gets it only if the user chose the first button.
+    pub fn ask_text(
+        &self,
+        question: Question<'_>,
+        value: &str,
+        answer: impl FnOnce(String) + Send + 'static,
+    ) {
+        run_on_main(|main| ask_text(main, &self.0.get(main).window, &question, value, answer));
+    }
+
     /// Whether files can be dropped into the window.
     pub fn take_files(&self, takes: bool) {
         run_on_main(|main| self.0.get(main).contents.ivars().takes_files.set(takes));
@@ -767,6 +777,29 @@ pub(crate) fn ask(
             copy_text(&details);
         }
         answer(is_question && first);
+    });
+}
+
+/// How wide the field of [`ask_text`] is.
+const FIELD: f64 = 230.0;
+
+/// Asks for one line of text, which is `value` at first. `answer` gets it only if the user chose the first button.
+pub(crate) fn ask_text(
+    main: MainThreadMarker,
+    window: &NSWindow,
+    question: &Question<'_>,
+    value: &str,
+    answer: impl FnOnce(String) + 'static,
+) {
+    let alert = alert(main, question);
+    let field = NSTextField::textFieldWithString(&NSString::from_str(value), main);
+    field.setFrameSize(CGSize::new(FIELD, field.fittingSize().height));
+    alert.setAccessoryView(Some(&field));
+    alert.window().setInitialFirstResponder(Some(&field));
+    show_alert(&alert, window, move |first| {
+        if first {
+            answer(field.stringValue().to_string());
+        }
     });
 }
 

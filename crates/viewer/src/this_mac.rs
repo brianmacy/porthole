@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use host::{Choices, Phase, Status};
 use mac_sys::settings::{Button, Control, Group, Id, Mark, Row};
+use mux::Code;
 use serde::Deserialize;
 use tokio::process::Command;
 
@@ -24,6 +25,7 @@ pub const APPLY: Id = 15;
 pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
 pub const PORT_MAPPING: Id = 18;
+pub const NEW_CODE: Id = 19;
 
 /// Below the settings while there is nothing to apply.
 const UNCHANGED: &str = "Changes here need an administrator’s password.";
@@ -40,6 +42,8 @@ pub struct Config {
     build: PathBuf,
     choices: PathBuf,
     status: PathBuf,
+    /// The script that makes a code for a new device.
+    new_code: PathBuf,
 }
 
 /// What this Mac does at the moment.
@@ -63,6 +67,18 @@ struct Draft {
     ssh: bool,
     block_restarts: bool,
     port_mapping: bool,
+}
+
+/// Makes a code for a new device. `None` if the user did not want to give the password.
+pub async fn new_code(config: &Config) -> Result<Option<Code>> {
+    let script = config.new_code.to_str();
+    let script = quoted(script.context("the script has a strange name")?);
+    let prompt = "Porthole wants to let a new device connect to this Mac.";
+    let Some(text) = as_root(&script, prompt).await? else {
+        return Ok(None);
+    };
+    let code = Code::parse(&text);
+    code.context("the service made no code").map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +269,12 @@ impl ThisMac {
         let choices = &self.now.choices;
         let can_update = self.now.on && self.now.outdated && choices.check().is_ok();
         can_update.then(|| Change::Update(choices.clone()))
+    }
+
+    /// What brings the service to another version of the app, which is being installed. `None` if this Mac has no service.
+    pub fn update_with_app(&self) -> Option<Change> {
+        let choices = &self.now.choices;
+        (self.now.on && choices.check().is_ok()).then(|| Change::Update(choices.clone()))
     }
 
     /// What has to be done for the user's wishes. `None` if everything is as they want it.
@@ -465,8 +487,8 @@ impl ThisMac {
         };
         let name = &self.now.choices.name;
         match status.map(|status| (&status.phase, status)) {
-            Some((Phase::Ready(_), status)) => vec![
-                match &status.visitor {
+            Some((Phase::Ready(_), status)) => [
+                Some(match &status.visitor {
                     Some(visitor) => row(Mark::Good, "Connected", visitor.clone(), Control::None),
                     None => row(
                         Mark::Good,
@@ -474,8 +496,8 @@ impl ThisMac {
                         format!("Your other Macs show it as {name}."),
                         Control::None,
                     ),
-                },
-                Row {
+                }),
+                Some(Row {
                     mark: None,
                     title: "Code of This Mac".to_owned(),
                     note:
@@ -485,8 +507,23 @@ impl ThisMac {
                         name: "Code of This Mac".to_owned(),
                         text: status.code.clone(),
                     },
-                },
-            ],
+                }),
+                // One from before cannot make a code, and lets everybody in.
+                (!self.now.outdated).then(|| Row {
+                    mark: None,
+                    title: "New Devices".to_owned(),
+                    note: "A new device needs a code from here to connect. It works once."
+                        .to_owned(),
+                    control: Control::Button(Button {
+                        id: NEW_CODE,
+                        title: "Create Code…".to_owned(),
+                        enabled: self.busy.is_none(),
+                    }),
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             Some((Phase::SignIn(_), _)) => vec![row(
                 Mark::Waiting,
                 "Not signed in to Tailscale",
@@ -595,10 +632,14 @@ impl Change {
 
     /// Asks for an administrator's password and makes the change. Returns whether the user wanted to go on.
     pub async fn make(self) -> Result<bool> {
-        let app = app()?;
+        let command = self.root_command(&app()?).await?;
+        Ok(as_root(&command, self.prompt()).await?.is_some())
+    }
+
+    /// What makes the change as root with the scripts in `app`, which must have the same signature as this program.
+    pub async fn root_command(&self, app: &Path) -> Result<String> {
         let requirement = requirement(&format!("+{}", process::id())).await?;
-        let command = self.command(&app, &requirement, PRIVATE)?;
-        as_root(&command, self.prompt()).await
+        self.command(app, &requirement, PRIVATE)
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check.
@@ -728,7 +769,11 @@ mod tests {
 
     #[test]
     fn an_update_is_not_a_change_of_settings() {
-        assert_eq!(button(&this_mac(true, false, choices()), UPDATE), None);
+        let current = this_mac(true, false, choices());
+        assert_eq!(button(&current, UPDATE), None);
+        // But the next version of the app brings one.
+        assert_eq!(current.update_with_app(), Some(Change::Update(choices())));
+        assert_eq!(this_mac(false, false, choices()).update_with_app(), None);
         let mut mac = this_mac(true, true, choices());
         let buttons = |mac: &ThisMac| {
             let is_enabled = |which| button(mac, which).unwrap().1;
@@ -736,6 +781,7 @@ mod tests {
         };
         assert_eq!(buttons(&mac), (true, false));
         assert_eq!(mac.update(), Some(Change::Update(choices())));
+        assert_eq!(mac.update_with_app(), mac.update());
         // The update would throw the new settings away. Applying them updates too.
         mac.switch(SSH, false, None);
         assert_eq!(buttons(&mac), (false, true));
@@ -765,6 +811,28 @@ mod tests {
         assert_eq!(button(&mac, UPDATE), None);
         mac.set_users("alice@example.com".into());
         assert!(button(&mac, APPLY).unwrap().1);
+    }
+
+    #[test]
+    fn only_a_service_that_knows_codes_gets_one() {
+        let status = Status {
+            code: "ABCD".into(),
+            phase: Phase::Ready([100, 64, 0, 1].into()),
+            visitor: None,
+        };
+        let offers = |mac: &ThisMac| {
+            let rows = mac.groups(Some(&status)).into_iter().flat_map(|it| it.rows);
+            let mut buttons = rows.filter_map(|row| match row.control {
+                Control::Button(button) if button.id == NEW_CODE => Some(button.enabled),
+                _ => None,
+            });
+            buttons.next()
+        };
+        let mut mac = this_mac(true, false, choices());
+        assert_eq!(offers(&mac), Some(true));
+        mac.set_busy(Some(APPLY));
+        assert_eq!(offers(&mac), Some(false));
+        assert_eq!(offers(&this_mac(true, true, choices())), None);
     }
 
     #[test]

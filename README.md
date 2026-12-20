@@ -38,7 +38,7 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
-  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it is the code of this Mac. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it are the code of this Mac and a button that creates a code for a new device. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
 </picture>
 
 1. Open Porthole and click **Let Others Connect to This Mac…**.
@@ -48,10 +48,10 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 5. Click **Open System Settings…** and turn on **Porthole Host** in two places under **Privacy & Security**: **Screen & System Audio
    Recording** and **Accessibility**. Without them you see nothing and cannot type.
 6. Back in Porthole, click **Sign In…** and approve this Mac in your browser.
-7. Wait for **Ready**. Keep the **Code of This Mac** below it in view, or write it down.
+7. Wait for **Ready**. Keep this window open for connecting the first time.
 
 Now close the door behind you: in **System Settings → Network → Firewall → Options**, turn on **Block all incoming connections**. Porthole
-goes on working. You can take the monitor away, and leave FileVault and automatic updates on.
+goes on working. Once you have connected, you can take the monitor away, and leave FileVault and automatic updates on.
 
 ### On your Mac
 
@@ -62,7 +62,12 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
-3. Log in with your password for that Mac.
+3. The other Mac lets in a new one with a code that works once. If **Allow Tailscale SSH** is on there, click **Get Code**, and type
+   your password for that Mac in Terminal. If not, click **Create Code…** there under **Settings → This Mac**, and **Enter a Code…**
+   on your Mac.
+4. Log in with your password for the other Mac.
+
+Each device that you add later needs a code too. [More about adding a device](docs/user-guide.md#adding-a-device).
 
 ## Use
 
@@ -100,8 +105,8 @@ The [user guide](docs/user-guide.md#troubleshooting) has the rest.
 ## Update or remove
 
 **Update:** Porthole looks for new releases by itself once a day. When one is ready, its Dock icon has a badge and the Porthole
-menu says **Update to VERSION…**. Update the other Mac first: there, click it, then **Update Service…** under **Settings → This
-Mac**, which cuts you off for a few seconds if you are connected. Then update yours. **Settings → Updates** can also install updates
+menu says **Update to VERSION…**. Update the other Mac first: there, click it and give an administrator's password. That updates
+the app and the service, and cuts you off for a few seconds if you are connected. Then update yours. **Settings → Updates** can also install updates
 by themselves, and turn the checks off. The [user guide](docs/user-guide.md#updates) has the details.
 
 **Remove:** on the other Mac, turn off **Allow Connections to This Mac** and apply it. The

@@ -2,22 +2,30 @@
 
 use std::{
     fs::{self, Permissions},
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    io::ErrorKind,
+    mem,
+    os::{
+        fd::AsFd,
+        unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    },
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
+use mac_sys::signature::Requirement;
 use serde::Deserialize;
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::Notify,
+    task::spawn_blocking,
 };
 use tracing::{error, info, warn};
 
 /// Only after an error, such as too many open files.
 const RETRY: Duration = Duration::from_secs(1);
+const WARN_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,13 +34,16 @@ pub struct Config {
     /// Belongs to whoever is on the screen. Only their agent is accepted, so that nobody else can show the viewer a
     /// false login page.
     pub console: PathBuf,
+    /// The agent's name in its signature. Another program of the same user is refused, if this one is signed too.
+    pub identifier: String,
 }
 
-/// The newest agent that no viewer uses yet. Each serves one session and then connects again.
+/// The agent that no viewer uses yet. Each serves one session and then connects again.
 pub struct Agents {
     ready: Mutex<Option<UnixStream>>,
     arrived: Notify,
     console: PathBuf,
+    signed: Option<Arc<Requirement>>,
 }
 
 impl Agents {
@@ -50,6 +61,37 @@ impl Agents {
 
     fn is_on_screen(&self, agent: &UnixStream) -> Result<bool> {
         Ok(agent.peer_cred()?.uid() == self.on_screen()?)
+    }
+
+    /// Why this is not the agent of whoever is on the screen.
+    async fn refuse(&self, agent: &UnixStream) -> Result<Option<String>> {
+        if !self.is_on_screen(agent)? {
+            return Ok(Some("somebody who is not on the screen".into()));
+        }
+        let Some(signed) = self.signed.clone() else {
+            return Ok(None);
+        };
+        let agent = agent.as_fd().try_clone_to_owned()?;
+        // macOS may have to read the whole program.
+        let checked = spawn_blocking(move || signed.check(&agent)).await?;
+        Ok(checked.err().map(|e| format!("another program: {e:#}")))
+    }
+
+    /// Keeps `agent` for the next viewer. Returns false if there is one that still waits.
+    fn keep(&self, agent: UnixStream) -> bool {
+        let mut ready = self.lock();
+        // It says nothing before a viewer is there, so there is only its end to read.
+        let waits = |old: &UnixStream| {
+            matches!(old.try_read(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+                && self.is_on_screen(old).unwrap_or(false)
+        };
+        if ready.as_ref().is_some_and(waits) {
+            return false;
+        }
+        *ready = Some(agent);
+        drop(ready);
+        self.arrived.notify_one();
+        true
     }
 
     /// Waits for an agent if none is ready.
@@ -78,18 +120,51 @@ pub fn listen(config: &Config) -> Result<Arc<Agents>> {
         fs::remove_file(path).with_context(name)?;
     }
     let listener = UnixListener::bind(path).with_context(name)?;
-    // Anyone may connect, but only the user on the screen gets any further.
+    let signed = Requirement::same_developer(&config.identifier)?.map(Arc::new);
+    if signed.is_none() {
+        warn!(
+            "this program has no developer's signature, so any program of the user on the screen can pose as the agent"
+        );
+    }
+    // Anyone may connect, because the agents of all users have to, but only the agent of the user on the screen gets any further.
     fs::set_permissions(path, Permissions::from_mode(0o666)).with_context(name)?;
     let agents = Arc::new(Agents {
         ready: Mutex::default(),
         arrived: Notify::new(),
         console: config.console.clone(),
+        signed,
     });
     tokio::spawn(accept(listener, agents.clone()));
     Ok(agents)
 }
 
+/// Warns at most once a minute, or any program on this Mac could fill the disk with the log.
+#[derive(Default)]
+struct Refusals {
+    said: Option<Instant>,
+    unsaid: u32,
+}
+
+impl Refusals {
+    /// How many there were since the last warning, if it is time for another.
+    fn count(&mut self) -> Option<u32> {
+        self.unsaid = self.unsaid.saturating_add(1);
+        if self.said.is_some_and(|at| at.elapsed() < WARN_EVERY) {
+            return None;
+        }
+        self.said = Some(Instant::now());
+        Some(mem::take(&mut self.unsaid))
+    }
+
+    fn warn(&mut self, reason: &str) {
+        if let Some(times) = self.count() {
+            warn!(times, "refused as the agent: {reason}");
+        }
+    }
+}
+
 async fn accept(listener: UnixListener, agents: Arc<Agents>) {
+    let mut refusals = Refusals::default();
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -99,14 +174,58 @@ async fn accept(listener: UnixListener, agents: Arc<Agents>) {
                 continue;
             }
         };
-        match agents.is_on_screen(&stream) {
-            Ok(true) => {
-                info!("an agent is ready");
-                *agents.lock() = Some(stream);
-                agents.arrived.notify_one();
-            }
-            Ok(false) => warn!("refused the agent of somebody who is not on the screen"),
-            Err(e) => error!("refused an agent: {e:#}"),
+        match agents.refuse(&stream).await {
+            Ok(None) if agents.keep(stream) => info!("an agent is ready"),
+            Ok(None) => refusals.warn("another one is waiting already"),
+            Ok(Some(reason)) => refusals.warn(&reason),
+            Err(e) => refusals.warn(&format!("{e:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    #[test]
+    fn many_refusals_are_one_warning() {
+        let mut refusals = Refusals::default();
+        assert_eq!(refusals.count(), Some(1));
+        assert_eq!(refusals.count(), None);
+        assert_eq!(refusals.count(), None);
+        refusals.said = Instant::now().checked_sub(WARN_EVERY);
+        assert_eq!(refusals.count(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_agent_is_replaced_only_when_it_is_gone() {
+        let folder = std::env::temp_dir().join(format!("rdd-{}-agents", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let config = Config {
+            socket: folder.join("agent.sock"),
+            console: folder.clone(),
+            identifier: "com.example.agent".into(),
+        };
+        let agents = listen(&config).unwrap();
+        let connect = || UnixStream::connect(&config.socket);
+        let mut first = connect().await.unwrap();
+        agents.arrived.notified().await;
+        // Closed at once, because the first one still waits.
+        let mut second = connect().await.unwrap();
+        assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+        agents.next().await.write_all(b"1").await.unwrap();
+        assert_eq!(first.read(&mut [0]).await.unwrap(), 1);
+
+        let third = connect().await.unwrap();
+        agents.arrived.notified().await;
+        drop(third);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut fourth = connect().await.unwrap();
+        agents.arrived.notified().await;
+        agents.next().await.write_all(b"4").await.unwrap();
+        assert_eq!(fourth.read(&mut [0]).await.unwrap(), 1);
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -46,7 +46,7 @@ releases with the time of the check, downloading, ready with its version, failed
 - **Update to VERSION…** in the Porthole menu, in place of *Check for Updates…*,
 - a row at the top of Settings → Updates, with **Update and Relaunch…**.
 
-The Dock badge also shows while the service needs *Update Service…* (below).
+The Dock badge also shows while the service has another version than the app (below).
 
 When a check finds nothing new, the row says *Porthole is up to date* (or *No published releases yet*) with the time of the check,
 *Last checked today at 3:12 PM*, formatted by `NSDateFormatter` in the user's locale and time zone, so that people can see that
@@ -74,10 +74,15 @@ updated app has not checked yet. A ready download still comes first.
 
 ### The service
 
-The service runs from its own copy in `/Library/RemoteDesktop`, so replacing the app does not touch it. The new app brings a new
-service, and then Settings → This Mac offers *Update Service…* as before. **It never happens by itself:** it needs an
-administrator's password, and it cuts off whoever is connected for a few seconds (a viewer connects again by itself). On a Mac
-without a screen, the owner clicks it while connected, and is back after a few seconds.
+The service runs from its own copy in `/Library/RemoteDesktop`, so replacing the app alone does not touch it. On a Mac whose
+service is on, **Update and Relaunch updates both, with one password**: first the service, from the checked download, then the app.
+If the user does not give the password, or the service can't be updated, the app stays as it is too. The service keeps its
+settings. **It never happens by itself:** it needs an administrator's password, and it cuts off whoever is connected for a few
+seconds (a viewer connects again by itself). So such a Mac does not install updates automatically. On a Mac without a screen, the
+owner clicks it while connected, and is back after a few seconds.
+
+Until 0.1.5 these were two steps, and the second was easy to miss. Settings → This Mac still offers *Update Service…* when the two
+versions differ, as after replacing the app by hand, or after the update from 0.1.5 or older, which the old app makes.
 
 ### Settings and MDM
 
@@ -102,7 +107,7 @@ from YAML, because management software can only send macOS preferences.
   menu item and reading forced preferences.
 - **Install by click by default.** The owner wants to see that an update is there and decide when it happens. An update that
   needs a password can never happen by itself anyway.
-- **The service stays a click.** It cuts off whoever is connected, which on a Mac without a screen is the person updating it.
+- **The service needs a click.** It cuts off whoever is connected, which on a Mac without a screen is the person updating it.
 - **Nothing listens.** Checking and downloading are outgoing HTTPS connections. GitHub sees the Mac's address and that it runs
   Porthole, as for any download.
 
@@ -123,6 +128,7 @@ from YAML, because management software can only send macOS preferences.
   tried with the real tools.
 - The swap of two folders, and the command that runs as root, run as the user in a temporary folder, the way the test of
   *Update Service…* does.
+- The two commands as one: the second does not run if the first fails.
 - The settings and what Settings shows for each state, with and without a forced MDM value.
 - The time of the last check on the page, and the kept result: a check against a release in a `file://` answer is up to date, the
   same result is read back as after a relaunch, another version does not reuse it, and a failed check leaves none. The format of

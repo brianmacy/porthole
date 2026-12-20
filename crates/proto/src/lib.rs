@@ -3,7 +3,7 @@
 //! Every message is a kind (1 byte), a length (4 bytes, little-endian) and that many bytes. A reader checks the
 //! length against the kind's limit before it reads on, so a hostile peer cannot make it store much.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 /// The viewer must use this version, or at least [`OLDEST`].
 pub const VERSION: u16 = 6;
@@ -21,6 +21,9 @@ pub const HEADER: usize = 5;
 
 /// Longest text in a message. Longer text is cut off.
 const MAX_TEXT: usize = 512;
+
+/// After the viewer's user has ended their password. macOS may take this long to unlock the screen, or to log them in.
+pub const UNLOCKS_WITHIN: Duration = Duration::from_secs(30);
 
 /// Why a message was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,7 +431,12 @@ impl fmt::Debug for Bulk {
 /// From the viewer to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromViewer {
-    /// Always first.
+    /// Before the hello, but only after the daemon has asked for a code. Daemons that never ask do not know this message.
+    Code {
+        /// Shows that the viewer knows the code, without saying it.
+        proof: [u8; 32],
+    },
+    /// First, or right after [`Self::Code`].
     Hello {
         /// The viewer's [`VERSION`].
         version: u16,
@@ -574,6 +582,7 @@ const BULK_PIECE: u8 = 23;
 const BULK_DONE: u8 = 24;
 const DRAG: u8 = 25;
 const DRAG_END: u8 = 26;
+const CODE: u8 = 27;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -672,6 +681,17 @@ impl Update {
 }
 
 impl Input {
+    /// Whether this can be the end of a password: Return, Enter, or a click, such as on the arrow beside the field.
+    pub fn submits(&self) -> bool {
+        const RETURN: u16 = 36;
+        const ENTER: u16 = 76;
+        match self {
+            Self::Key { code, down, .. } => *down && [RETURN, ENTER].contains(code),
+            Self::Button { down, .. } => *down,
+            _ => false,
+        }
+    }
+
     fn limit(kind: u8) -> Option<usize> {
         Some(match kind {
             KEY | POINTER => 4,
@@ -940,6 +960,7 @@ impl Message for Bulk {
 impl Message for FromViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
+            CODE => Some(32),
             HELLO => Some(6),
             SHOWN => Some(8),
             _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
@@ -949,6 +970,9 @@ impl Message for FromViewer {
     fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
         let mut reader = Reader(&contents);
         let message = match kind {
+            CODE => Self::Code {
+                proof: reader.take()?,
+            },
             HELLO => Self::Hello {
                 version: reader.u16()?,
                 size: reader.size()?,
@@ -966,6 +990,7 @@ impl Message for FromViewer {
 
     fn encode(&self) -> Vec<u8> {
         match self {
+            Self::Code { proof } => Writer::new(CODE).put(proof),
             Self::Hello { version, size } => {
                 Writer::new(HELLO).put(&version.to_le_bytes()).size(*size)
             }
@@ -1176,6 +1201,7 @@ mod tests {
             version: VERSION,
             size: size(),
         });
+        survives(FromViewer::Code { proof: [7; 32] });
         survives(FromViewer::Shown { sequence: 9 });
         let inputs = [
             Input::Key {

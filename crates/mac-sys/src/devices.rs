@@ -16,8 +16,7 @@ use objc2_app_kit::{
     NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
     NSImageView, NSLineBreakMode, NSMenu, NSMenuItem, NSMutableParagraphStyle,
     NSParagraphStyleAttributeName, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
-    NSStringDrawing, NSTextAlignment, NSTextAttachment, NSTextField, NSView, NSWindow,
-    NSWindowDelegate,
+    NSStringDrawing, NSTextAlignment, NSTextAttachment, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -27,7 +26,7 @@ use objc2_foundation::{
 
 use crate::{
     porthole::{self, View},
-    window::{Question, alert, ask, copy_text, label, new_window, picture, show_alert, to_front},
+    window::{Question, ask, ask_text, copy_text, label, new_window, picture, to_front},
 };
 
 const PICTURE: f64 = 120.0;
@@ -41,8 +40,6 @@ const ONLY_WORDS: f64 = 200.0;
 const ONLY_GAP: f64 = 32.0;
 const TILE: CGSize = CGSize::new(168.0, 192.0);
 const MARGIN: f64 = 20.0;
-/// Width of a field for text.
-const FIELD: f64 = 230.0;
 /// Width and height of the button with a Mac's menu.
 const MORE: f64 = 20.0;
 /// Width of the light beside "Ready".
@@ -330,19 +327,7 @@ impl Devices {
         value: &str,
         answer: impl FnOnce(String) + Send + 'static,
     ) {
-        run_on_main(|main| {
-            let alert = alert(main, &question);
-            let field = NSTextField::textFieldWithString(&NSString::from_str(value), main);
-            field.setFrameSize(CGSize::new(FIELD, field.fittingSize().height));
-            alert.setAccessoryView(Some(&field));
-            alert.window().setInitialFirstResponder(Some(&field));
-            let window = &self.0.get(main).window;
-            show_alert(&alert, window, move |first| {
-                if first {
-                    answer(field.stringValue().to_string());
-                }
-            });
-        });
+        run_on_main(|main| ask_text(main, &self.0.get(main).window, &question, value, answer));
     }
 
     /// What the window looks like, or the question on it, as a PNG. Needs no permission.

@@ -367,11 +367,17 @@ impl Clipboard {
         })
     }
 
-    /// Puts text there, as if Universal Clipboard had brought it from another device.
+    /// Puts text there, as if Universal Clipboard had brought it from another device. The mark comes together with the text,
+    /// so that nobody finds one without the other.
     pub fn copy_from_elsewhere(&self, text: &str) -> Result<()> {
-        self.copy(text, false)?;
         self.with(|_, board| {
-            let written = board.setString_forType(ns_string!(""), elsewhere_kind());
+            let item = NSPasteboardItem::init(NSPasteboardItem::alloc());
+            let mut written = item.setString_forType(&NSString::from_str(text), text_kind());
+            written &= item.setString_forType(ns_string!(""), elsewhere_kind());
+            let item: Retained<ProtocolObject<dyn NSPasteboardWriting>> =
+                ProtocolObject::from_retained(item);
+            board.clearContents();
+            written &= board.writeObjects(&NSArray::from_retained_slice(&[item]));
             ensure!(written, "macOS does not let us copy");
             Ok(())
         })

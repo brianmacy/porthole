@@ -30,6 +30,27 @@ A blue badge means that its window is open.
 On the other Mac, the service starts with the Mac, before anybody logs in and without the app. It shows the login page, and follows
 the screen when another user logs in.
 
+### Adding a device
+
+Each new device has to be let in once with a code from the other Mac, the first one too:
+
+1. Connect from the new device. Its window says that the other Mac does not know it yet.
+2. Check your user name on the other Mac, and click **Get Code**. Terminal opens and asks for your password there. This needs
+   **Allow Tailscale SSH** on the other Mac, and a user who is an administrator.
+3. Porthole takes the code from there and connects. Then log in.
+
+**Without SSH,** open **Porthole → Settings… → This Mac** on the other Mac, click **Create Code…** beside **New Devices**, and type an
+administrator's password. You can do that at that Mac or through another device that is already connected. Then click **Enter a
+Code…** on the new device.
+
+The code lets in one device, once, and stops working after 15 minutes. A new code ends the one before. This also makes one:
+
+```bash
+ssh -t YOU@HOST /Library/RemoteDesktop/new-code.sh
+```
+
+Devices from which somebody has logged in with Porthole 0.1.5 or older stay paired and need no code.
+
 ## The menu bar icon
 
 Porthole has an icon in the menu bar, a porthole with rivets around its rim and a blue wave and the sun inside, on both Macs.
@@ -160,9 +181,13 @@ When an update is ready, the Porthole icon in the menu bar has a dot, and its me
 icon in the Dock, while it is there, has a badge, and **Settings → Updates** shows it. Click **Update and Relaunch**: windows to other Macs close, and Porthole opens again as the new version. If
 your user may not change the Applications folder, macOS asks for an administrator's password first. Porthole never sees it.
 
-On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
-This Mac** when it suits you. It never happens by itself, because it cuts off whoever is connected for a few seconds. On a Mac
-without a screen, click it while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is signed the same way.
+On a Mac that others connect to, **Update and Relaunch** updates the service too, so macOS asks for an administrator's password once.
+It never happens by itself there, because it cuts off whoever is connected for a few seconds. On a Mac without a screen, click it
+while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
+signed the same way.
+
+If the app and the service have different versions, **Settings → This Mac** shows **Update Service…**. That happens when you replace
+the app by hand, and once more when you update from Porthole 0.1.5 or older.
 
 To check yourself, choose **Check for Updates…** in the Porthole menu, or click **Check Now** under **Settings → Updates**. When
 nothing is new, the page says **Porthole is up to date** with the time of the check, such as *Last checked today
@@ -174,7 +199,7 @@ checks for the first time.
 | Switch | At first | What it does |
 |---|---|---|
 | **Check for Updates Automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
-| **Install Updates Automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
+| **Install Updates Automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. A Mac that allows connections always needs one. |
 
 GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
 
@@ -193,7 +218,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   strangers. For the strictest setup, let macOS's firewall block all incoming connections, or turn off **Ask the Router for a Direct
   Connection** in **Settings → This Mac**.
 - **Two locks.** The Tailscale user on the list, and then the macOS password. A device of an allowed user sees only the login page
-  or the lock screen. The other Mac remembers it only after somebody has logged in from it.
+  or the lock screen. The other Mac remembers it only after somebody has logged in from it. A new one does not even get that far until
+  you [let it in](#adding-a-device).
 - **The code protects you from impersonators.** The first time, you compare the code of the other Mac. After that Porthole accepts
   only that Mac's key, and a different key stops with a warning. Anybody who controls another device on your tailnet can announce
   itself as a Mac that runs Porthole, so compare the code before you type a password.
@@ -210,8 +236,13 @@ says so under **Settings → Updates**. Move the app to Applications first.
 - **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
 - **What it does not check.** If your tailnet uses *Tailnet Lock*, the other Mac does not check it, and accepts devices that nobody
   has signed. The login page is still protected by the password.
-- **Gaps.** If somebody logs in at the Mac itself while a new device is watching its login page, that device sees the desktop and is
-  remembered. Somebody who sits at the Mac can use its power button.
+- **Only your own login counts.** If somebody logs in or unlocks at the Mac itself while a device is watching, the session ends and
+  the device is not remembered. macOS does not say who typed, so this fails if you pressed Return or clicked in the 30 s before.
+- **Other programs cannot pose as Porthole.** The service talks only to its own agent, which it knows by its signature. So no
+  other program on that Mac can show you a false login page, or ask for what you have copied.
+- **SSH rules that trust `127.0.0.1`.** SSH on the other Mac sees everybody on your list as coming from there. Do not use that address
+  in `Match Address` or `from=`.
+- **Gaps.** Somebody who sits at the Mac can use its power button.
 
 ## Troubleshooting
 
@@ -225,6 +256,9 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **This may not be NAME** | Its code is different from last time. If you set it up again, choose **Forget Its Code…** in its ⋯ menu, and compare the new code. If not, do not connect, and find out who answers there. |
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
 | **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
+| **Somebody unlocked that Mac without the password from here** | Somebody unlocked it at its own screen, or with Touch ID or a watch, while you were looking at the lock screen. Connect again and log in. |
+| **NAME doesn’t know this Mac yet** | It needs a code once. Click **Get a Code…**, see [adding a device](#adding-a-device). |
+| **Somebody else uses that Mac, and new devices have interrupted them too often** | Your device is new there and has ended the session of another one three times. Wait ten minutes, or close the other session. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |
 | **On that Mac, Porthole Host is not allowed under …** | The window closes after a few seconds and tries again. On the other Mac, allow **Porthole Host** under the named pages of **System Settings → Privacy & Security**. A newly signed version needs this once more, such as the first release after a test build: if **Porthole Host** is listed and on already, remove it with **–** and add it again. Without **Accessibility** nothing you type reaches that Mac, not even its password, so this needs its own keyboard and screen, or a KVM. Switch on **Porthole Host**, not **Porthole**, which is the app. |

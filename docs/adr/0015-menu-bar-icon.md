@@ -52,7 +52,7 @@ everyone else keeps it.
 ## How it works
 
 - **The service tells the agent who connects,** in a new field of the `Start` message that begins each session: the Tailscale login,
-  and the Mac's name as Tailscale knows it. If Tailscale has not said within 3 seconds, it is "somebody". The agent is connected and waiting while nobody is, so "Ready" needs no new message. A
+  and the Mac's name as Tailscale knows it. If Tailscale has not said within 3 seconds, the connection is refused. The agent is connected and waiting while nobody is, so "Ready" needs no new message. A
   failed connection means "Not running".
 - **The service writes the same into `state/status.yaml`** while a session lasts, for the app on a Mac that is both. That file is
   readable only by the service and administrators already.

@@ -19,7 +19,7 @@ use mac_sys::{
     status_item::{self, StatusItem},
     window::{Answers, Question},
 };
-use mux::{Identity, Keys, Side};
+use mux::{Code, Identity, Keys, Side};
 use tokio::{
     sync::{
         mpsc::{UnboundedReceiver, UnboundedSender},
@@ -34,9 +34,9 @@ use crate::{
     Config,
     known::Known,
     menu_bar::{self, Mac, NoMacs, Pick},
-    restart,
-    session::{self, Name, Session, Target},
+    session::{self, Codes, Name, Session, Target},
     settings::Settings,
+    ssh::{self, CodeGetter},
     tailnet::{self, Host, Tailnet},
     this_mac::{self, Change, ThisMac},
     updates::{self, Failure, State, Switch, Trust, Version, Way},
@@ -82,6 +82,8 @@ pub enum Event {
     Named(String, String),
     /// The user wants to compare the code of the host with this id again.
     Forget(String),
+    /// The user has this name on the host with this id.
+    User(String, String),
     /// The user wants to restart the host with this id, as this user of it.
     Restart(String, String),
     /// Which key a host has.
@@ -92,6 +94,8 @@ pub enum Event {
     Looked(Result<Option<ThisMac>>),
     /// The user knows what this change means.
     Confirmed(Change),
+    /// A code for a new device, unless the user did not want to give the password.
+    NewCode(Result<Option<Code>>),
     /// The user wants to allow it for the service.
     ScreenRecording,
     /// Whether the user went through with the change.
@@ -306,6 +310,8 @@ impl Desk {
                 self.looked = true;
                 self.signal_updates();
                 self.show_settings();
+                // An update may have waited for this.
+                self.install_by_itself();
             }
             // It does not matter to whoever only wants to connect.
             Event::Looked(Err(e)) if !self.settings_open => {
@@ -317,7 +323,13 @@ impl Desk {
                 self.tell_in_settings("Porthole can’t tell how this Mac is set up", TRY_AGAIN, &e)
             }
             Event::Confirmed(change) => self.make(change),
+            Event::NewCode(result) => self.show_code(result),
             Event::Changed(result) => self.changed(result),
+            Event::User(id, user) => {
+                if let Err(e) = self.settings.set_user(id, user) {
+                    self.tell("The user name could not be saved", TRY_AGAIN, &e);
+                }
+            }
             Event::Choice(Choice::Closed) => self.window_open = false,
             // Also for an alert about a Mac chosen in the menu bar.
             Event::Choice(Choice::Shown) => self.window_open = true,
@@ -447,6 +459,7 @@ impl Desk {
                 }
             }
             (Pressed(this_mac::APPLY), Some(_)) => self.apply(),
+            (Pressed(this_mac::NEW_CODE), Some(_)) => self.make_code(),
             (Pressed(this_mac::REVERT), Some(this_mac)) => this_mac.revert(),
             (Pressed(this_mac::UPDATE), Some(this_mac)) => {
                 if let Some(update) = this_mac.update() {
@@ -505,6 +518,40 @@ impl Desk {
             // Nobody listens only while the program ends.
             let _ = send.send(Event::Changed(change.make().await));
         });
+    }
+
+    fn make_code(&mut self) {
+        if let Some(this_mac) = &mut self.this_mac {
+            this_mac.set_busy(Some(this_mac::NEW_CODE));
+        }
+        self.show_settings();
+        let (config, send) = (self.config.this_mac.clone(), self.send.clone());
+        tokio::spawn(async move {
+            // Nobody listens only while the program ends.
+            let _ = send.send(Event::NewCode(this_mac::new_code(&config).await));
+        });
+    }
+
+    fn show_code(&mut self, result: Result<Option<Code>>) {
+        if let Some(this_mac) = &mut self.this_mac {
+            this_mac.set_busy(None);
+        }
+        match result {
+            Ok(None) => {}
+            Ok(Some(code)) => {
+                let code = code.to_string();
+                let text =
+                    "Connect to this Mac from the new device, which then asks for this code:";
+                let after = "It lets in one device, and stops working soon if none uses it.";
+                let question = Question {
+                    code: Some((&code, after)),
+                    ..Question::new("A code for a new device", text, Answers::Ok)
+                };
+                self.settings_window.ask(question, |_| {});
+            }
+            Err(e) => self.tell_in_settings("There is no code", TRY_AGAIN, &e),
+        }
+        self.show_settings();
     }
 
     fn changed(&mut self, result: Result<bool>) {
@@ -693,7 +740,9 @@ impl Desk {
                 }
                 (UPDATES, _) => {
                     let (check, install) = self.update_switches();
-                    page.groups = updates::groups(&self.update, updates::running(), check, install);
+                    let service = self.service_update().is_some();
+                    page.groups =
+                        updates::groups(&self.update, updates::running(), service, check, install);
                 }
                 _ => {}
             }
@@ -824,8 +873,8 @@ impl Desk {
         let host = self
             .host(&id)
             .context("it is not on the tailnet any more")?;
-        let script = restart::script(user, host, &self.config.restart)?;
-        restart::open(&self.data.join("restart.command"), &script)?;
+        let script = ssh::script(user, host, &self.config.restart)?;
+        ssh::open(&self.data.join("restart.command"), &script)?;
         info!(name = host.name, "restarting");
         self.settings.set_user(id, user.to_owned())
     }
@@ -895,12 +944,29 @@ impl Desk {
     fn start(&mut self, host: Host, key: Identity) {
         info!(name = host.name, "connecting");
         let name = Name::new(self.name(&host).to_owned());
+        let own = env::var("USER").unwrap_or_default();
+        let user = self.settings.user(&host.id).unwrap_or(&own).to_owned();
+        let getter = CodeGetter {
+            host: host.clone(),
+            program: self.config.new_code.clone(),
+            folder: self.data.clone(),
+        };
         let Host { id, address, .. } = host;
+        let remember = {
+            let (send, id) = (self.send.clone(), id.clone());
+            // Nobody listens only while the program ends.
+            move |user| drop(send.send(Event::User(id.clone(), user)))
+        };
         let tailnet = self.config.tailnet.clone();
         let target = Target {
             name,
             address,
             key,
+            codes: Codes {
+                getter,
+                user,
+                remember: Box::new(remember),
+            },
             tailnet,
         };
         let size = self.config.window.into();
@@ -1022,11 +1088,18 @@ impl Desk {
             return;
         };
         let wanted = self.update_switches().1.on;
-        let needs_nothing = this_mac::app().is_ok_and(|app| updates::way(&app) == Ok(Way::Swap));
+        let can_swap = this_mac::app().is_ok_and(|app| updates::way(&app) == Ok(Way::Swap));
+        // The service needs the password, and somebody may be connected.
+        let needs_nothing = can_swap && self.looked && self.service_update().is_none();
         if wanted && self.sessions.is_empty() && needs_nothing {
             info!(%version, "installing by itself");
             self.install(version);
         }
+    }
+
+    /// What updates this Mac's service together with the app. `None` if it has no service.
+    fn service_update(&self) -> Option<Change> {
+        self.this_mac.as_ref().and_then(ThisMac::update_with_app)
     }
 
     /// From the app's menu or the menu bar: install a ready update, or look for one.
@@ -1044,7 +1117,12 @@ impl Desk {
             // Nobody listens only while the program ends.
             return drop(self.send.send(Event::Install(version)));
         }
-        let text = "Your windows to other Macs close, and Porthole opens again.";
+        let text = if self.service_update().is_some() {
+            "Your windows to other Macs close, and Porthole opens again. Whoever is connected to this Mac is cut off for a \
+             few seconds."
+        } else {
+            "Your windows to other Macs close, and Porthole opens again."
+        };
         let answers = Answers::Usual("Update and Relaunch", "Cancel");
         let send = self.send.clone();
         let answer = move |yes| {
@@ -1078,8 +1156,9 @@ impl Desk {
         };
         let (trust, send) = (self.trust.clone(), self.send.clone());
         let staged = updates::staged(&self.config.updates, &self.downloads, version);
+        let service = self.service_update();
         tokio::spawn(async move {
-            let result = install(way, &trust, &staged, &app, version).await;
+            let result = install(way, &trust, &staged, &app, version, service).await;
             // Nobody listens only while the program ends.
             let _ = send.send(Event::Installed(version, result));
         });
@@ -1105,6 +1184,8 @@ impl Desk {
             Ok(false) => self.updated(State::Ready(version)),
             Err(e) => {
                 self.updated(State::Failed(Failure::Update));
+                // The service may have the new version already.
+                self.look_at_this_mac();
                 self.tell_in_settings(
                     "Porthole could not be updated",
                     "Choose Check Now in Settings → Updates to try again.",
@@ -1325,24 +1406,47 @@ fn message(
     }
 }
 
-/// Puts the checked app of `version` in the place of `app`. Returns whether the user went through with it.
+/// Puts the checked app of `version` in the place of `app`, and before that updates the service with it, if this Mac has one.
+/// So there is one password for both, and nothing changes without it. Returns whether the user went through with it.
 async fn install(
     way: Way,
     trust: &Trust,
     staged: &Path,
     app: &Path,
     version: Version,
+    service: Option<Change>,
 ) -> Result<bool> {
-    match way {
-        Way::Swap => updates::swap(trust, staged, app, version)
-            .await
-            .map(|()| true),
+    let service = match service {
+        Some(change) => Some(change.root_command(staged).await?),
+        None => None,
+    };
+    let prompt = if service.is_some() {
+        format!(
+            "Porthole wants to update itself and its service to version {version}. Whoever is connected to this Mac is cut \
+             off for a few seconds."
+        )
+    } else {
+        format!("Porthole wants to update itself to version {version}.")
+    };
+    let command = match way {
+        Way::Swap => service,
         Way::AsRoot => {
-            let command = updates::root_command(trust, staged, app, version)?;
-            let prompt = format!("Porthole wants to update itself to version {version}.");
-            crate::admin::as_root(&command, &prompt).await
+            let app = updates::root_command(trust, staged, app, version)?;
+            Some(match service {
+                Some(service) => updates::one_after_the_other(&service, &app),
+                None => app,
+            })
         }
+    };
+    if let Some(command) = command
+        && crate::admin::as_root(&command, &prompt).await?.is_none()
+    {
+        return Ok(false);
     }
+    if way == Way::Swap {
+        updates::swap(trust, staged, app, version).await?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -428,9 +428,12 @@ impl Settings {
         run_on_main(|main| ask(main, &self.0.get(main).window, &question, answer));
     }
 
-    /// What the window looks like, as a PNG. Needs no permission.
+    /// What the window looks like, or the question on it, as a PNG. Needs no permission.
     pub fn picture(&self) -> Result<Vec<u8>> {
-        run_on_main(|main| picture(&self.0.get(main).window))
+        run_on_main(|main| {
+            let window = &self.0.get(main).window;
+            picture(window.attachedSheet().as_deref().unwrap_or(window))
+        })
     }
 }
 

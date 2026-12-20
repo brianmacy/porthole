@@ -53,7 +53,14 @@ fn is_locked(session: &CFDictionary) -> bool {
     // SAFETY: CFDictionary and NSDictionary are toll-free bridged, and Apple documents string keys for this one.
     let session: &NSDictionary<NSString, AnyObject> =
         unsafe { &*std::ptr::from_ref(session).cast() };
-    // Undocumented, and only there while the screen is locked.
+    // Undocumented, as the other one, and only there while the screen is locked. A description of the session that lacks what is
+    // always there says nothing, and then it counts as locked.
+    if session
+        .objectForKey(&NSString::from_str("kCGSSessionOnConsoleKey"))
+        .is_none()
+    {
+        return true;
+    }
     session
         .objectForKey(&NSString::from_str("CGSSessionScreenIsLocked"))
         .and_then(|value| Some(value.downcast_ref::<NSNumber>()?.as_bool()))
@@ -83,4 +90,17 @@ pub fn lock() -> Result<()> {
         bail!("macOS did not lock the screen");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_foundation::{CFString, CFType};
+
+    use super::*;
+
+    #[test]
+    fn a_session_without_a_description_counts_as_locked() {
+        let empty = CFDictionary::<CFString, CFType>::empty();
+        assert!(is_locked(empty.as_opaque()));
+    }
 }

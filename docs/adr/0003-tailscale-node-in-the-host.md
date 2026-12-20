@@ -11,7 +11,8 @@
    it belongs to whoever signs it in, unless the choices name tags. It does not use the Tailscale app on the Mac.
 2. The viewer uses ordinary sockets through the Tailscale app.
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
-   users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s.
+   users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s, and made anew for each
+   connection, because an address can change hands.
 4. We use [our own fork](#our-fork) of tailscale-rs, which follows upstream's `main`.
 
 ## Our fork
@@ -113,7 +114,7 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Packets that came in several fragments were dropped | none seen; a large packet that a peer had to split would not have arrived | fixed in `0.8.0+brianmacy.16` |
 | The node did not answer pings, and a rule for single ports kept them out | `ping` and `tailscale ping --icmp` to the host timed out, although connections worked: 0 of 4 answered, now 5 of 5 | fixed in `0.8.0+brianmacy.18` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
-| Tailnet Lock is not checked | matters only for a tailnet that uses it | open |
+| Tailnet Lock is not checked | matters only for a tailnet that uses it | open. Since `0.8.0+brianmacy.23` the node knows whether it is on. The host still serves then, because its own keys and the macOS password protect it, and it may be the only way to reach that Mac |
 
 Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. Each fix has tests that failed before
 it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up

@@ -11,11 +11,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-pub use keys::{Identity, Keys, Side};
+pub use keys::{Code, Identity, Keys, Side};
 use proto::{HEADER, Message, header};
 use serde::{Serialize, de::DeserializeOwned};
 pub use session::{
-    HOST_NAME, LEFT, LOGGED_IN, REPLACED, Transport, host_config, send_bulk, viewer_config,
+    HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, host_config, send_bulk,
+    viewer_config,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;

@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 host.workspace = true
+mac-sys.workspace = true
 mux.workspace = true
 proto.workspace = true
 quinn.workspace = true

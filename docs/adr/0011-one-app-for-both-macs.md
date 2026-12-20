@@ -36,7 +36,7 @@ programs only if this app brings another build. Otherwise it writes the choices 
 | `choices.yaml` | everyone on the Mac | the settings show it, and the agent of every user needs it |
 | `state/status.yaml` | the service and administrators | the settings show it. A sign-in link lets whoever opens it take the node into their tailnet |
 | `keys`, `state/node.json` | the service's user | private keys |
-| `state/agent.sock` | everyone may connect, but the service answers only whoever is on the screen | the agents of all users |
+| `state/agent.sock` | everyone may connect, but the service answers only the agent of whoever is on the screen. It checks the agent's signature: the same developer as its own, and the agent's name. A build without a Developer ID cannot tell, and warns in its log. An agent that still waits is not replaced by another | the agents of all users |
 
 Only launchd uses `run`, for the SSH socket. An update of macOS removed that folder on 2026-12-14, launchd made a new one that belongs
 to root, and the service could not put its own socket there any more. So it does not depend on that folder now.

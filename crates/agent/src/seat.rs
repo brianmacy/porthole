@@ -5,11 +5,12 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result};
-use tokio::time::sleep;
+use tokio::{sync::Mutex, time::sleep};
 
 /// How soon to notice that the screen went to another user.
 const POLL: Duration = Duration::from_millis(200);
@@ -19,12 +20,18 @@ pub struct Seat {
     /// macOS gives this file to whoever is on the screen, which is root at the login page.
     console: PathBuf,
     uid: u32,
+    /// Held while the screen is being locked.
+    pub locking: Arc<Mutex<()>>,
 }
 
 impl Seat {
     pub fn new(console: PathBuf) -> Self {
         let uid = rustix::process::geteuid().as_raw();
-        Self { console, uid }
+        Self {
+            console,
+            uid,
+            locking: Arc::default(),
+        }
     }
 
     pub fn is_ours(&self) -> Result<bool> {

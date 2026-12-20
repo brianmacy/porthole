@@ -8,7 +8,7 @@ use std::{
     fs,
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tailscale::{AuthState, Device};
 use tracing::{info, warn};
 
-use crate::gate::Gate;
+use crate::gate::{Gate, LoginOf, is_allowed};
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
 
 /// How long the node may take to end. The router may need a moment to close the port.
@@ -92,18 +92,41 @@ pub async fn join(
 
     info!(auth_key = auth_key.is_some(), "joining the tailnet");
     let device = Arc::new(Device::new(&settings, auth_key).await?);
-    if let AuthState::NotAuthorized(link) = device.is_authorized().await? {
-        info!("somebody has to sign in");
-        sign_in(link.into());
-        // The node has an address only once it has joined.
-        device.ipv4_addr().await?;
+    match device.is_authorized().await? {
+        AuthState::Authorized => {}
+        AuthState::NotAuthorized(link) => {
+            info!("somebody has to sign in");
+            sign_in(link.into());
+        }
+        AuthState::NeedsApproval => {
+            warn!(
+                "an admin of the tailnet has to approve this device in Tailscale's admin console"
+            );
+        }
     }
+    // The node has an address only once it has joined.
+    device.ipv4_addr().await?;
     info!("joined");
+    if let Some(file) = config.auth_key_file.as_deref() {
+        remove_auth_key(file);
+    }
     Ok(Tailnet {
         device,
         config: config.clone(),
         allowed_users: identity.allowed_users,
     })
+}
+
+/// It has done its work, and whoever finds it later could add devices to the tailnet.
+fn remove_auth_key(file: &Path) {
+    match fs::remove_file(file) {
+        Ok(()) => info!("removed the auth key, which is not needed any more"),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => warn!(
+            "remove {}, which is not needed any more: {e}",
+            file.display()
+        ),
+    }
 }
 
 impl Tailnet {
@@ -137,17 +160,39 @@ impl Tailnet {
     }
 
     fn gate(&self) -> Gate {
-        Gate::new(self.device.clone(), self.allowed_users.clone())
+        let device = self.device.clone();
+        let login_of: LoginOf = Box::new(move |ip| {
+            let device = device.clone();
+            Box::pin(async move {
+                let user = device.user_by_tailnet_ip(ip).await?;
+                Ok(user.map(|user| user.login_name))
+            })
+        });
+        Gate::new(login_of, self.allowed_users.clone())
     }
 
-    /// Who is at `ip`, for people: their login and the name of their machine, as far as Tailscale knows them.
-    pub async fn visitor(&self, ip: IpAddr) -> String {
-        let user = self.device.user_by_tailnet_ip(ip).await;
+    /// Who is at `ip` now. `None` unless it is somebody who may connect.
+    pub async fn visitor(&self, ip: IpAddr) -> Result<Option<Visitor>> {
+        let user = self.device.user_by_tailnet_ip(ip).await?;
+        let Some(user) = user.filter(|it| is_allowed(&self.allowed_users, &it.login_name)) else {
+            return Ok(None);
+        };
         let node = self.device.peer_by_tailnet_ip(ip).await;
-        let login = user.ok().flatten().map(|user| user.login_name);
         let machine = node.ok().flatten().map(|node| node.hostname);
-        describe(login.as_deref(), machine.as_deref())
+        Ok(Some(Visitor {
+            name: describe(Some(&user.login_name), machine.as_deref()),
+            login: user.login_name.to_lowercase(),
+        }))
     }
+}
+
+/// Somebody who may connect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visitor {
+    /// Their login name on the tailnet, in lower case.
+    pub login: String,
+    /// For people: the login and the name of the machine, as far as Tailscale knows it.
+    pub name: String,
 }
 
 /// Such as "alice@example.com on alices-macbook".
@@ -165,6 +210,16 @@ fn describe(login: Option<&str>, machine: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_auth_key_goes_once_it_was_used() {
+        let file = std::env::temp_dir().join(format!("tailnet-{}-auth-key", std::process::id()));
+        fs::write(&file, "x").unwrap();
+        remove_auth_key(&file);
+        assert!(!file.exists());
+        // As on every later start.
+        remove_auth_key(&file);
+    }
 
     #[test]
     fn a_visitor_is_described_with_what_is_known() {
