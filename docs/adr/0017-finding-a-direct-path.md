@@ -277,7 +277,7 @@ How it behaves, as built:
 
 ### The switch
 
-**Settings → This Mac → Access**, after **Allow Tailscale SSH**. It is there on every Mac, also one without FileVault:
+**Settings → This Mac**, after **Allow Tailscale SSH**. It is there on every Mac, also one without FileVault:
 
 > **Ask the Router for a Direct Connection**
 > Faster from some networks. Opens a port on your router for Porthole's encrypted connection. If this is off, the connection may go
