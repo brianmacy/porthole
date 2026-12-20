@@ -248,7 +248,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 
 | What you see | What to do |
 |---|---|
-| **Tailscale isn’t connected** | Open your Tailscale app and connect it, or install one from tailscale.com. **Open Tailscale** starts Tailscale's own app, if it is installed. |
+| **No Macs to show** | Porthole finds Macs only while the Tailscale app or Taillight is connected on this Mac. Connect one of them, and the list fills by itself. |
 | **Porthole can’t find your Macs** | Often the Tailscale app or Taillight is not running. **Copy Details** has the reason. |
 | **Set up your first Mac** | The list is empty. On the other Mac, allow connections in **Porthole → Settings… → This Mac**, and wait a few seconds. Both Macs must be on the same tailnet. |
 | A Mac is **Offline** | It is off, asleep, or has no internet. |

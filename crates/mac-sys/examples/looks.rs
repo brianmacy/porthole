@@ -113,20 +113,18 @@ fn main_window(folder: &Path) -> Result<()> {
         item("garage-mini", Standing::Offline),
     ]));
     save("several.png")?;
-    let set_up = || (2, "Let Others Connect to This Mac…".to_owned());
-    let message =
-        |porthole, title: &str, text: &str, details: &str, buttons, usual| Contents::Message {
-            porthole,
-            title: title.to_owned(),
-            text: text.to_owned(),
-            details: details.to_owned(),
-            buttons,
-            usual,
-        };
+    let set_up = || (1, "Let Others Connect to This Mac…".to_owned());
+    let message = |porthole, title: &str, text: &str, details: &str, buttons| Contents::Message {
+        porthole,
+        title: title.to_owned(),
+        text: text.to_owned(),
+        details: details.to_owned(),
+        buttons,
+    };
     for (name, contents) in [
         (
             "looking.png",
-            message(None, "Looking for your Macs…", "", "", vec![], false),
+            message(None, "Looking for your Macs…", "", "", vec![]),
         ),
         (
             "none.png",
@@ -137,18 +135,16 @@ fn main_window(folder: &Path) -> Result<()> {
                  appears here by itself.",
                 "",
                 vec![set_up()],
-                false,
             ),
         ),
         (
             "tailscale.png",
             message(
                 Some(false),
-                "Tailscale isn’t connected",
-                "Porthole finds your other Macs through it. Connect it, and they appear here by themselves.",
+                "No Macs to show",
+                "Porthole can’t find Macs to connect to without Tailscale or Taillight connected.",
                 "",
-                vec![(1, "Open Tailscale".to_owned()), set_up()],
-                true,
+                vec![set_up()],
             ),
         ),
         (
@@ -159,7 +155,6 @@ fn main_window(folder: &Path) -> Result<()> {
                 "The Tailscale app or Taillight does not answer. Check that it is running. Porthole keeps looking.",
                 "Tailscale: No such file or directory",
                 vec![set_up()],
-                false,
             ),
         ),
     ] {
