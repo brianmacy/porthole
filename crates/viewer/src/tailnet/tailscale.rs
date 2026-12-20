@@ -1,9 +1,10 @@
-//! Finds the Macs on the tailnet that run Porthole, by asking the Tailscale app on this Mac.
+//! Tailscale's own app, asked through its command: `status --json`, then `whois --json` for each device that
+//! may be a Mac running Porthole.
 
 use std::{
     collections::BTreeMap,
-    net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    net::IpAddr,
+    path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
@@ -13,41 +14,12 @@ use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{process::Command, task::JoinSet, time::timeout};
 use tracing::debug;
 
+use super::{Asking, AskingWay, Device, Source, Tailnet, Way, tailnet};
+
 /// Tailscale answers from memory.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Questions to Tailscale at the same time.
 const AT_ONCE: usize = 8;
-
-/// A Mac that can be connected to.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Host {
-    /// Tailscale's, and different after the Mac has joined anew.
-    pub id: String,
-    pub name: String,
-    pub address: SocketAddr,
-    pub online: bool,
-    /// The login name of whoever it belongs to, if that is somebody else.
-    pub owner: Option<String>,
-}
-
-/// How packets get to a device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    Direct,
-    /// Through another device of the tailnet.
-    PeerRelay,
-    /// Through one of Tailscale's relays, which are slower.
-    Relay,
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct Tailnet {
-    /// The login name of whoever uses this Mac.
-    pub login: Option<String>,
-    pub hosts: Vec<Host>,
-    /// Other Macs of this user, which do not run Porthole.
-    pub others: Vec<String>,
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -58,6 +30,14 @@ struct Status {
     // Null on an empty tailnet.
     peer: Option<BTreeMap<String, Peer>>,
     user: Option<BTreeMap<String, User>>,
+}
+
+impl Status {
+    fn way(&self, address: IpAddr) -> Option<Way> {
+        let mut peers = self.peer.iter().flat_map(BTreeMap::values);
+        let is_it = |peer: &&Peer| peer.addresses.iter().flatten().any(|&ip| ip == address);
+        peers.find(is_it)?.way()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +91,22 @@ impl Peer {
         let name = self.dns_name.split('.').next().filter(|n| !n.is_empty());
         name.unwrap_or(&self.host_name).to_owned()
     }
+
+    /// As every app describes it, without what it announces.
+    fn device(self) -> Device {
+        Device {
+            name: self.name(),
+            ipv4: self.addresses.iter().flatten().find_map(|ip| match ip {
+                IpAddr::V4(v4) => Some(*v4),
+                IpAddr::V6(_) => None,
+            }),
+            id: self.id,
+            os: self.os,
+            user: Some(self.user),
+            online: self.online,
+            app: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,104 +129,96 @@ struct Announcement {
     app: String,
 }
 
-/// The port from something like `tailscale-rs (porthole/0.1.0 port/4500)`.
-fn port(app: &str) -> Option<u16> {
-    let mut words = app.split([' ', '(', ')']);
-    words.find(|word| word.starts_with("porthole/"))?;
-    words.next()?.strip_prefix("port/")?.parse().ok()
+/// Tailscale's own app, through the first of these programs that exists.
+pub struct Tailscale {
+    programs: Vec<PathBuf>,
 }
 
-impl Status {
-    fn way(&self, address: IpAddr) -> Option<Way> {
-        let mut peers = self.peer.iter().flat_map(BTreeMap::values);
-        let is_it = |peer: &&Peer| peer.addresses.iter().flatten().any(|&ip| ip == address);
-        peers.find(is_it)?.way()
+impl Tailscale {
+    pub fn new(programs: &[PathBuf]) -> Tailscale {
+        Tailscale {
+            programs: programs.to_vec(),
+        }
+    }
+
+    fn installed(&self) -> Option<&PathBuf> {
+        self.programs.iter().find(|program| program.exists())
     }
 }
 
-fn installed(programs: &[PathBuf]) -> Option<&PathBuf> {
-    programs.iter().find(|program| program.exists())
+impl Source for Tailscale {
+    fn name(&self) -> &'static str {
+        "Tailscale"
+    }
+
+    fn find(&self) -> Asking<'_> {
+        Box::pin(async {
+            let Some(program) = self.installed() else {
+                return Ok(None);
+            };
+            find(program).await
+        })
+    }
+
+    fn way(&self, address: IpAddr) -> AskingWay<'_> {
+        Box::pin(async move {
+            let Some(program) = self.installed() else {
+                return Ok(None);
+            };
+            let status: Status = ask(program, &["status", "--json"]).await?;
+            Ok((status.backend_state == "Running").then(|| status.way(address)))
+        })
+    }
 }
 
-/// `None` if Tailscale does not know, for example without any traffic.
-pub async fn way(programs: &[PathBuf], address: IpAddr) -> Result<Option<Way>> {
-    let Some(program) = installed(programs) else {
-        return Ok(None);
-    };
-    let status: Status = ask(program, &["status", "--json"]).await?;
-    Ok(status.way(address))
-}
-
-/// `None` if Tailscale is missing or not connected.
-pub async fn find(programs: &[PathBuf]) -> Result<Option<Tailnet>> {
-    let Some(program) = installed(programs) else {
-        return Ok(None);
-    };
+/// `None` if Tailscale is not connected.
+async fn find(program: &Path) -> Result<Option<Tailnet>> {
     let status: Status = ask(program, &["status", "--json"]).await?;
     if status.backend_state != "Running" {
         debug!(status.backend_state, "Tailscale is not connected");
         return Ok(None);
     }
     let user = status.this.map(|this| this.user);
-    let mut waiting = status.peer.unwrap_or_default().into_values();
+    let mut waiting = status
+        .peer
+        .unwrap_or_default()
+        .into_values()
+        .map(Peer::device)
+        .filter(Device::may_be_a_host);
     let mut asking = JoinSet::new();
-    let users = status.user.unwrap_or_default();
-    let name = |id: u64| {
-        users
-            .get(&id.to_string())
-            .map(|user| user.login_name.clone())
-    };
-    let mut tailnet = Tailnet {
-        login: user.and_then(name),
-        ..Tailnet::default()
-    };
+    let mut devices = Vec::new();
     loop {
         while asking.len() < AT_ONCE
-            && let Some(peer) = waiting.next()
+            && let Some(device) = waiting.next()
         {
-            // Our own node does not say which system it runs on.
-            let address = peer.addresses.iter().flatten().find(|ip| ip.is_ipv4());
-            if let (Some(&address), "" | "macOS") = (address, peer.os.as_str()) {
-                let program = program.clone();
-                asking.spawn(async move {
-                    let question = ["whois", "--json", &address.to_string()];
-                    (address, peer, ask::<Whois>(&program, &question).await)
-                });
-            }
+            let program = program.to_path_buf();
+            asking.spawn(async move {
+                let address = device.ipv4.map(|ip| ip.to_string()).unwrap_or_default();
+                let whois = ask::<Whois>(&program, &["whois", "--json", &address]).await;
+                (device, whois)
+            });
         }
         let Some(answer) = asking.join_next().await else {
             break;
         };
-        let (address, peer, whois) = answer?;
+        let (mut device, whois) = answer?;
         // A device can vanish between both questions.
         let whois = whois
             .inspect_err(|e| debug!("skipped a device: {e:#}"))
             .ok();
-        let announced = whois.and_then(|whois| whois.node.hostinfo);
-        match announced.and_then(|announced| port(&announced.app)) {
-            Some(port) => tailnet.hosts.push(Host {
-                name: peer.name(),
-                address: (address, port).into(),
-                online: peer.online,
-                // A device can say anything about itself, but not whom it belongs to.
-                owner: (Some(peer.user) != user)
-                    .then(|| name(peer.user).unwrap_or_else(|| "somebody unknown".to_owned())),
-                id: peer.id,
-            }),
-            None if peer.os == "macOS" && Some(peer.user) == user => {
-                tailnet.others.push(peer.name());
-            }
-            None => {}
-        }
+        device.app = whois.and_then(|whois| whois.node.hostinfo).map(|it| it.app);
+        devices.push(device);
     }
-    tailnet
-        .hosts
-        .sort_by(|a, b| b.online.cmp(&a.online).then(a.name.cmp(&b.name)));
-    tailnet.others.sort();
-    Ok(Some(tailnet))
+    let users = status.user.unwrap_or_default();
+    let login = |id: u64| {
+        users
+            .get(&id.to_string())
+            .map(|user| user.login_name.clone())
+    };
+    Ok(Some(tailnet(user, login, devices)))
 }
 
-async fn ask<T: DeserializeOwned>(program: &PathBuf, question: &[&str]) -> Result<T> {
+async fn ask<T: DeserializeOwned>(program: &Path, question: &[&str]) -> Result<T> {
     let mut command = Command::new(program);
     command
         .args(question)
@@ -251,21 +239,39 @@ async fn ask<T: DeserializeOwned>(program: &PathBuf, question: &[&str]) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
-    #[test]
-    fn only_our_announcement_counts() {
-        assert_eq!(port("tailscale-rs (porthole/0.1.0 port/4500)"), Some(4500));
-        for other in [
-            "",
-            "tailscale-rs (remote-desktop)",
-            "tailscale-rs (porthole/0.1.0)",
-            "porthole/0.1.0 port/99999",
-            "port/4500",
-        ] {
-            assert_eq!(port(other), None, "{other}");
-        }
+    /// Tailscale's command for the tests' made-up tailnet (see `tailnet::tests::expected`): a script that
+    /// prints its answers in the shape of Tailscale's own, from `tests/data/tailscale`. `connected` false makes
+    /// it a Tailscale that is installed but stopped.
+    pub(crate) fn command(dir: &Path, connected: bool) -> PathBuf {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tailscale");
+        let status = if connected {
+            format!("cat '{data}/status.json'")
+        } else {
+            r#"echo '{"BackendState": "Stopped"}'"#.to_owned()
+        };
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"$1 $2\" in\n\
+             'status --json') {status} ;;\n\
+             'whois --json') f='{data}/whois-'\"$3\".json; [ -f \"$f\" ] && cat \"$f\" || {{ echo 'no such device' >&2; exit 1; }} ;;\n\
+             *) exit 2 ;;\n\
+             esac\n"
+        );
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(if connected { "tailscale" } else { "stopped" });
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A folder of its own for each test.
+    pub(crate) fn folder(test: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("porthole-{test}-{}", std::process::id()))
     }
 
     /// What Tailscale 1.106.4 answers, with other names and addresses, and only the fields about the way.
@@ -300,21 +306,20 @@ mod tests {
         assert_eq!(unknown, None);
     }
 
-    /// Needs a connected Tailscale app: `cargo test -p viewer -- --ignored --nocapture`.
     #[tokio::test]
-    #[ignore = "depends on this Mac's tailnet"]
-    async fn lists_the_tailnet() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/viewer.yaml");
-        let config: crate::Config = mux::load(path.as_ref()).unwrap();
-        let tailnet = find(&config.tailscale).await.unwrap().unwrap();
-        println!(
-            "{} hosts, {} other Macs",
-            tailnet.hosts.len(),
-            tailnet.others.len()
+    async fn lists_what_tailscale_says() {
+        let dir = folder("tailscale");
+        let tailscale = Tailscale::new(&[dir.join("missing"), command(&dir, true)]);
+        assert_eq!(
+            tailscale.find().await.unwrap(),
+            Some(super::super::tests::expected())
         );
-        for host in &tailnet.hosts {
-            let way = way(&config.tailscale, host.address.ip()).await.unwrap();
-            println!("online: {}, way: {way:?}", host.online);
-        }
+        let stopped = Tailscale::new(&[command(&dir, false)]);
+        assert_eq!(stopped.find().await.unwrap(), None);
+        assert_eq!(
+            Tailscale::new(&[dir.join("missing")]).find().await.unwrap(),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

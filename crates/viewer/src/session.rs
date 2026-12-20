@@ -3,7 +3,6 @@
 use std::{
     convert::Infallible,
     net::SocketAddr,
-    path::PathBuf,
     sync::{
         Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -82,8 +81,8 @@ pub struct Target {
     pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
-    /// Where Tailscale's command may be.
-    pub tailscale: Vec<PathBuf>,
+    /// The Tailscale apps to ask how the host is reached.
+    pub tailnet: tailnet::Config,
 }
 
 /// This Mac's clipboard, for a host.
@@ -573,9 +572,10 @@ async fn share(
 
 /// Asks again and again how the host is reached. Sends every answer, also if it is the same.
 async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infallible {
+    let sources = tailnet::sources(&target.tailnet);
     loop {
         sleep(ASK_WAY_EVERY).await;
-        let way = match tailnet::way(&target.tailscale, target.address.ip()).await {
+        let way = match tailnet::way(&sources, target.address.ip()).await {
             Ok(way) => way,
             Err(e) => {
                 debug!("asking for the way: {e:#}");
