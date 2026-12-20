@@ -10,23 +10,28 @@ Porthole gets an icon in the menu bar on both Macs, as the Tailscale app has one
 
 ### The icon
 
-A ship's porthole: a thick, solid rim with eight rivets cut out of it, and a wave and a small moon inside, as on the app's own icon. It is drawn in
-code as a template image, so macOS makes it black or white like its own icons. No image file.
+A ship's porthole: a thick, solid rim with eight rivets cut out of it, and a blue wave and a small sun inside, as on the app's own icon. It is
+drawn in code. No image file.
+
+Since 2026-12-20 it has a hint of color, from the owner's design system: the rim is black or white, and the water is blue. macOS does
+not recolor such an icon, so it is drawn anew for each menu bar it is in, light or dark. With **Increase Contrast** or **Differentiate
+Without Color** it is the same shape in one color, which macOS chooses. On a screen that is not Retina it has no rivets, because they blur.
+VoiceOver says the state too.
 
 | The icon shows | When |
 |---|---|
-| the rim, the wave and the moon | as usual |
-| the glass filled, the moon cut out of it | somebody is connected to this Mac |
+| the rim, the wave and the sun | as usual |
+| blue water up to high in the glass, and no sun | somebody is connected to this Mac |
 | a dot at the top right | an update is ready |
 | a closed cover, faint | on a host, the agent cannot reach the service |
 
 ### On your Mac: the app
 
 - The icon is there whenever the app runs.
-- Its menu has, from the top: **Update to VERSION…**, only when there is one; your Macs with **Ready**, **New** or **Offline**, and a
-  click connects; **Open Porthole**; **Settings…**; **Check for Updates…**; **Quit Porthole**.
+- Its menu has, from the top: how things stand; **Update to VERSION…**, only when there is one; your Macs, with a word at the right end
+  for each that is not simply ready, and a click connects; **Restart**, a menu of its own; **Open Porthole**; **Settings…**; **Check for Updates…**; **Quit Porthole**.
 - **The Dock icon is there only while a window is open.** With all windows closed, Porthole stays in the menu bar only.
-- **Open at login** is a setting, turned on once at the first start that macOS accepts: it refuses an app that runs from the disk
+- **Open at Login** is a setting, turned on once at the first start that macOS accepts: it refuses an app that runs from the disk
   image or Downloads. If you turn it off, Porthole leaves it off. Started at login,
   Porthole opens without a window. The setting is on the page **General**, which was called **Keyboard & Clipboard** before.
 
@@ -60,7 +65,7 @@ everyone else keeps it.
   Dock badge may be hidden with the Dock icon. Without one, **Check for Updates…** stands below **Settings…** and does the same as in
   the Porthole menu: it opens Settings → Updates and checks, and that page says what was found. An update of the service still waits
   under **Settings → This Mac**.
-- **Open at login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
+- **Open at Login** uses Apple's `SMAppService`, through the crate `objc2-service-management` from the authors of the other `objc2`
   crates (Zlib, Apache 2.0 or MIT). macOS marks an app that it opened at login, so Porthole knows to show no window then.
 - **Porthole Settings…** in the host's menu opens the link `porthole://settings/this-mac`, which the app registers. See
   [Security](#security).
@@ -96,6 +101,6 @@ everyone else keeps it.
 | The service tells a real agent socket who connects, says so for the status file, and that nobody is any more at the end | pass |
 | Tailscale does not answer who connects: the session starts anyway, with "somebody" | pass |
 | Only exactly `porthole://settings/this-mac` is heard; 9 other links are not | pass |
-| The icon drawn into a picture: the rim with its rivets cut out, the moon (cut out while connected, gone while closed), the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
+| The icon drawn into a picture: the colors for light and dark bars, one color when asked for, the rim with its rivets cut out (none on an ordinary screen), the wave and the sun, the glass filled only while connected, the dot with a gap only with an update, closed faint | pass |
 | By hand on the owner's Mac: the icon, the menu, the Dock icon coming and going, Open at login, the link from the host's menu | not yet |
 | On the mini: the host's icon and who is connected | not yet |

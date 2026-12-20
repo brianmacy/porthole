@@ -15,13 +15,14 @@ use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
     runtime::{AnyObject, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSCursor, NSDragOperation,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSBox, NSBoxType, NSButton, NSColor, NSCursor, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventMask, NSEventType, NSFont,
-    NSFontWeightSemibold, NSPasteboardTypeFileURL, NSTextAlignment, NSTextField, NSTitlePosition,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSFontWeightSemibold, NSImage, NSImageView, NSPasteboardTypeFileURL, NSTextAlignment,
+    NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
@@ -35,11 +36,15 @@ use objc2_quartz_core::{
     CAAutoresizingMask, CAMetalDrawable, CAMetalLayer, kCAGravityResizeAspect,
 };
 
+use tracing::warn;
+
 use crate::{
-    clipboard,
+    app::set_in_dock,
+    clipboard::{self, Clipboard},
     cursor::Image,
     drag::{self, Offer, Promise},
-    keyboard, porthole,
+    keyboard,
+    porthole::{self, Tint, View},
 };
 
 /// Blue, green, red, unused: the order in which the host captures.
@@ -84,6 +89,8 @@ pub enum Event {
     FilesDropped,
     /// What was dragged on the host is now dragged on this Mac, see [`Window::offer_files`].
     DraggedOut,
+    /// The button of a [`Message`], or a click anywhere while there is one.
+    Pressed,
     /// Two fingers or a wheel moved by this many points.
     Scroll {
         /// Horizontally.
@@ -98,6 +105,19 @@ pub enum Event {
 }
 
 type Handler = Rc<dyn Fn(Event)>;
+
+/// Says in the middle of the window why there is no picture, or why it stands still.
+#[derive(Debug, Clone, Copy)]
+pub struct Message<'a> {
+    /// Whether something is in the way. Otherwise the picture is about to come.
+    pub is_cut_off: bool,
+    /// In a few words.
+    pub title: &'a str,
+    /// What to know about it. May be empty.
+    pub text: &'a str,
+    /// What the user can do. Comes back as [`Event::Pressed`].
+    pub button: Option<&'a str>,
+}
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Delegate does not implement Drop.
@@ -149,6 +169,8 @@ define_class!(
 struct State {
     pointer: RefCell<Option<Retained<NSCursor>>>,
     handler: Handler,
+    /// Whether a message has a button, so that clicks are for this Mac.
+    has_button: Cell<bool>,
     /// Whether files can be dropped.
     takes_files: Cell<bool>,
     /// What the user drags on the host.
@@ -220,6 +242,11 @@ define_class!(
             if let Some(pointer) = &*self.ivars().pointer.borrow() {
                 self.addCursorRect_cursor(self.bounds(), pointer);
             }
+        }
+
+        #[unsafe(method(press:))]
+        fn press(&self, _: &NSButton) {
+            (self.ivars().handler)(Event::Pressed);
         }
     }
 );
@@ -311,8 +338,8 @@ impl Window {
         })
     }
 
-    /// Says in the middle of the window why there is no picture, or why it stands still. `None` takes that away.
-    pub fn set_message(&self, message: Option<(&str, &str)>) {
+    /// `None` takes the message away.
+    pub fn set_message(&self, message: Option<Message<'_>>) {
         run_on_main(|main| {
             let Parts {
                 window,
@@ -324,8 +351,10 @@ impl Window {
             if let Some(old) = old.take() {
                 old.removeFromSuperview();
             }
-            if let (Some((title, text)), Some(all)) = (message, window.contentView()) {
-                let new = message_box(main, title, text, all.bounds().size);
+            let button = message.and_then(|message| message.button);
+            contents.ivars().has_button.set(button.is_some());
+            if let (Some(message), Some(all)) = (message, window.contentView()) {
+                let new = message_box(main, &message, contents, all.bounds().size);
                 all.addSubview(&new);
                 old.replace(Some(new));
             }
@@ -355,7 +384,7 @@ impl Window {
 
     /// Puts it in front of the others.
     pub fn show(&self) {
-        run_on_main(|main| self.0.get(main).window.makeKeyAndOrderFront(None));
+        run_on_main(|main| to_front(main, &self.0.get(main).window));
     }
 }
 
@@ -393,6 +422,7 @@ impl Parts {
         let view = Contents::alloc(main).set_ivars(State {
             pointer: RefCell::default(),
             handler: handler.clone(),
+            has_button: Cell::new(false),
             takes_files: Cell::new(false),
             offer: RefCell::default(),
             promises: RefCell::default(),
@@ -416,8 +446,7 @@ impl Parts {
         window.setContentMinSize(CGSize::new(320.0, 200.0));
         let monitor = watch_input(main, &window, &view, handler)?;
         window.center();
-        window.makeKeyAndOrderFront(None);
-        NSApplication::sharedApplication(main).activate();
+        to_front(main, &window);
         let parts = Self {
             window,
             contents: view,
@@ -429,33 +458,73 @@ impl Parts {
     }
 }
 
-/// A box with a title and a text, in the middle of an `area`. It covers the last picture behind it.
-fn message_box(main: MainThreadMarker, title: &str, text: &str, area: CGSize) -> Retained<NSView> {
-    const MARGIN: f64 = 20.0;
-    const GAP: f64 = 6.0;
-    let width = (area.width - 4.0 * MARGIN).clamp(100.0, 360.0);
+/// A box with the message in the middle of an `area`. It covers the last picture behind it.
+fn message_box(
+    main: MainThreadMarker,
+    message: &Message<'_>,
+    contents: &Contents,
+    area: CGSize,
+) -> Retained<NSView> {
+    const MARGIN: f64 = 24.0;
+    const PICTURE: f64 = 72.0;
+    let width = (area.width - 4.0 * MARGIN).clamp(100.0, 336.0);
+    let view = if message.is_cut_off {
+        View::Cover
+    } else {
+        View::Sea
+    };
+    let picture =
+        NSImageView::imageViewWithImage(&porthole::image(view, false, "session", PICTURE), main);
+    picture.setFrameSize(CGSize::new(PICTURE, PICTURE));
+    // The title says it all.
+    picture.setAccessibilityElement(false);
+    let mut parts: Vec<(Retained<NSView>, f64)> =
+        vec![(Retained::into_super(Retained::into_super(picture)), 12.0)];
     // SAFETY: an immutable constant.
     let heading = NSFont::systemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
-    let title = label(main, title, &heading, &NSColor::labelColor());
-    let small = NSFont::systemFontOfSize(11.0);
-    let text = label(main, text, &small, &NSColor::secondaryLabelColor());
-    for label in [&title, &text] {
-        label.setAlignment(NSTextAlignment::Center);
-        let height = label.sizeThatFits(CGSize::new(width, 1000.0)).height;
-        label.setFrameSize(CGSize::new(width, height));
+    let normal = NSFont::systemFontOfSize(13.0);
+    for (text, font, color) in [
+        (message.title, &heading, NSColor::labelColor()),
+        (message.text, &normal, NSColor::secondaryLabelColor()),
+    ] {
+        if !text.is_empty() {
+            let label = label(main, text, font, &color);
+            label.setAlignment(NSTextAlignment::Center);
+            let height = label.sizeThatFits(CGSize::new(width, 1000.0)).height;
+            label.setFrameSize(CGSize::new(width, height));
+            parts.push((Retained::into_super(Retained::into_super(label)), 5.0));
+        }
     }
-    let (title_height, text_height) = (title.frame().size.height, text.frame().size.height);
-    let below = if text.stringValue().is_empty() {
-        0.0
-    } else {
-        text_height + GAP
-    };
-    let size = CGSize::new(width + 2.0 * MARGIN, title_height + below + 2.0 * MARGIN);
+    if let Some(title) = message.button {
+        // SAFETY: the contents implement `press:` for a button, and live as long as the window.
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(contents),
+                Some(sel!(press:)),
+                main,
+            )
+        };
+        // Only for its color: no key gets this far, see `watch_input`.
+        button.setKeyEquivalent(ns_string!("\r"));
+        button.sizeToFit();
+        if let Some(last) = parts.last_mut() {
+            last.1 = 16.0;
+        }
+        parts.push((Retained::into_super(Retained::into_super(button)), 0.0));
+    }
+    if let Some(last) = parts.last_mut() {
+        last.1 = 0.0;
+    }
+    let heights = parts
+        .iter()
+        .map(|(view, gap)| view.frame().size.height + gap);
+    let size = CGSize::new(width + 2.0 * MARGIN, heights.sum::<f64>() + 2.0 * MARGIN);
     let corner = CGPoint::new(
-        (area.width - size.width) / 2.0,
-        (area.height - size.height) / 2.0,
+        ((area.width - size.width) / 2.0).round(),
+        ((area.height - size.height) / 2.0).round(),
     );
-    let box_ = filled(main, &NSColor::windowBackgroundColor(), 12.0);
+    let box_ = filled(main, &NSColor::windowBackgroundColor(), 16.0);
     box_.setFrame(CGRect::new(corner, size));
     box_.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewMinXMargin
@@ -463,11 +532,13 @@ fn message_box(main: MainThreadMarker, title: &str, text: &str, area: CGSize) ->
             | NSAutoresizingMaskOptions::ViewMinYMargin
             | NSAutoresizingMaskOptions::ViewMaxYMargin,
     );
-    text.setFrameOrigin(CGPoint::new(MARGIN, MARGIN));
-    title.setFrameOrigin(CGPoint::new(MARGIN, MARGIN + below));
-    box_.addSubview(&title);
-    if below > 0.0 {
-        box_.addSubview(&text);
+    let mut top = size.height - MARGIN;
+    for (view, gap) in &parts {
+        let part = view.frame().size;
+        top -= part.height;
+        view.setFrameOrigin(CGPoint::new((size.width - part.width) / 2.0, top));
+        top -= gap;
+        box_.addSubview(view);
     }
     Retained::into_super(box_)
 }
@@ -532,6 +603,20 @@ pub(crate) fn label(
     label
 }
 
+/// Width and height of [`warning`].
+pub(crate) const SIGN: f64 = 15.0;
+
+/// The sign that something is wrong, beside words that say what.
+pub(crate) fn warning(main: MainThreadMarker) -> Retained<NSImageView> {
+    let sign = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        ns_string!("exclamationmark.triangle"),
+        Some(ns_string!("Problem")),
+    );
+    let view = NSImageView::imageViewWithImage(&sign.unwrap_or_default(), main);
+    view.setContentTintColor(Some(&Tint::Alert.adaptive()));
+    view
+}
+
 /// What the user can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answers<'a> {
@@ -541,36 +626,161 @@ pub enum Answers<'a> {
     Usual(&'a str, &'a str),
     /// The same, but the first one could be a mistake, so Return does nothing.
     Careful(&'a str, &'a str),
+    /// The same, and the first one takes something away, so it is red.
+    Delete(&'a str, &'a str),
 }
 
 /// A question or a message.
-pub(crate) fn alert(
-    main: MainThreadMarker,
-    title: &str,
-    text: &str,
-    answers: Answers<'_>,
-) -> Retained<NSAlert> {
+#[derive(Debug, Clone, Copy)]
+pub struct Question<'a> {
+    /// In a few words.
+    pub title: &'a str,
+    /// What to know before answering. An empty line between two paragraphs.
+    pub text: &'a str,
+    /// A code to compare, big in a box below the text, and what to know after that.
+    pub code: Option<(&'a str, &'a str)>,
+    /// What went wrong in technical words, for a button that copies it.
+    pub details: Option<&'a str>,
+    /// Whether something is wrong that should not be.
+    pub wrong: bool,
+    /// What the user can answer.
+    pub answers: Answers<'a>,
+}
+
+impl<'a> Question<'a> {
+    /// The usual one.
+    pub fn new(title: &'a str, text: &'a str, answers: Answers<'a>) -> Self {
+        Self {
+            title,
+            text,
+            code: None,
+            details: None,
+            wrong: false,
+            answers,
+        }
+    }
+
+    /// Tells the user what went wrong. They can copy the `details`.
+    pub fn problem(title: &'a str, text: &'a str, details: &'a str) -> Self {
+        Self {
+            details: Some(details),
+            wrong: true,
+            ..Self::new(title, text, Answers::Ok)
+        }
+    }
+}
+
+pub(crate) fn alert(main: MainThreadMarker, question: &Question<'_>) -> Retained<NSAlert> {
     let alert = NSAlert::new(main);
-    alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(text));
-    let (first, second) = match answers {
+    alert.setMessageText(&NSString::from_str(question.title));
+    alert.setInformativeText(&NSString::from_str(question.text));
+    if question.wrong {
+        // Not macOS's own critical style, whose yellow sign would look like a light that is on.
+        if let Some(icon) = NSApplication::sharedApplication(main).applicationIconImage() {
+            // SAFETY: an image may be set at any time.
+            unsafe { alert.setIcon(Some(&porthole::with_warning(icon))) };
+        }
+    }
+    if let Some((code, after)) = question.code {
+        alert.setAccessoryView(Some(&code_box(main, code, after)));
+    }
+    let (first, second) = match question.answers {
         Answers::Ok => ("OK", None),
-        Answers::Usual(first, second) | Answers::Careful(first, second) => (first, Some(second)),
+        Answers::Usual(first, second)
+        | Answers::Careful(first, second)
+        | Answers::Delete(first, second) => (first, Some(second)),
     };
     let first = alert.addButtonWithTitle(&NSString::from_str(first));
-    if matches!(answers, Answers::Careful(..)) {
-        first.setKeyEquivalent(ns_string!(""));
+    match question.answers {
+        Answers::Careful(..) => first.setKeyEquivalent(ns_string!("")),
+        Answers::Delete(..) => {
+            first.setKeyEquivalent(ns_string!(""));
+            first.setHasDestructiveAction(true);
+        }
+        Answers::Ok | Answers::Usual(..) => {}
     }
     if let Some(second) = second {
         let second = alert.addButtonWithTitle(&NSString::from_str(second));
         second.setKeyEquivalent(ns_string!("\u{1b}"));
+    } else if question.details.is_some() {
+        alert.addButtonWithTitle(ns_string!("Copy Details"));
     }
     alert
 }
 
+/// A `code` to compare in a box of its own, and what to know after that.
+fn code_box(main: MainThreadMarker, code: &str, after: &str) -> Retained<NSView> {
+    const WIDTH: f64 = 260.0;
+    const HEIGHT: f64 = 44.0;
+    const GAP: f64 = 12.0;
+    let ink = NSColor::labelColor();
+    // SAFETY: an immutable constant.
+    let font = NSFont::monospacedSystemFontOfSize_weight(17.0, unsafe { NSFontWeightSemibold });
+    let code = label(main, code, &font, &ink);
+    code.setAlignment(NSTextAlignment::Center);
+    let after = label(main, after, &NSFont::systemFontOfSize(11.0), &ink);
+    after.setPreferredMaxLayoutWidth(WIDTH);
+    let below = after.sizeThatFits(CGSize::new(WIDTH, 1000.0)).height;
+    let all = CGSize::new(WIDTH, HEIGHT + GAP + below);
+    let view = NSView::initWithFrame(NSView::alloc(main), CGRect::new(CGPoint::ZERO, all));
+    let area = filled(main, &NSColor::quaternarySystemFillColor(), 8.0);
+    let place = |view: &NSView, bottom, height| {
+        view.setFrame(CGRect::new(
+            CGPoint::new(0.0, bottom),
+            CGSize::new(WIDTH, height),
+        ));
+    };
+    place(&area, below + GAP, HEIGHT);
+    let high = code.sizeThatFits(CGSize::new(WIDTH, HEIGHT)).height;
+    place(&code, below + GAP + (HEIGHT - high) / 2.0, high);
+    place(&after, 0.0, below);
+    view.addSubview(&area);
+    view.addSubview(&code);
+    view.addSubview(&after);
+    view
+}
+
+/// Opens `window` in front of every other app's, or puts it there, and gives it the keyboard.
+pub(crate) fn to_front(main: MainThreadMarker, window: &NSWindow) {
+    // In this order. An app that gets its Dock icon after its window is in front goes behind the others again, and macOS
+    // refuses to bring an app to the front that has a Dock icon and no window on the screen.
+    set_in_dock(true);
+    if window.isMiniaturized() {
+        window.deminiaturize(None);
+    }
+    window.orderFrontRegardless();
+    window.makeKeyWindow();
+    NSApplication::sharedApplication(main).activate();
+}
+
+/// Shows it on `window`. `answer` gets whether the user chose the first of two answers.
+pub(crate) fn ask(
+    main: MainThreadMarker,
+    window: &NSWindow,
+    question: &Question<'_>,
+    answer: impl FnOnce(bool) + 'static,
+) {
+    let is_question = question.answers != Answers::Ok;
+    let details = question.details.map(str::to_owned);
+    show_alert(&alert(main, question), window, move |first| {
+        if let Some(details) = details.filter(|_| !first) {
+            copy_text(&details);
+        }
+        answer(is_question && first);
+    });
+}
+
+/// Copies text for the user, such as for a report.
+pub(crate) fn copy_text(text: &str) {
+    if let Err(e) = Clipboard::general().copy(text, false) {
+        warn!("the details could not be copied: {e:#}");
+    }
+}
+
 /// `answer` gets whether the user chose the first button.
 pub(crate) fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce(bool) + 'static) {
-    window.makeKeyAndOrderFront(None);
+    // It may be about a Mac chosen in the menu bar, while the app is behind others.
+    to_front(alert.mtm(), window);
     let answer = Cell::new(Some(answer));
     let done = RcBlock::new(move |button| {
         if let Some(answer) = answer.take() {
@@ -610,6 +820,12 @@ fn watch_input(
         let spot = view.spot(at);
         let inside = [spot.0, spot.1].iter().all(|v| (0.0..1.0).contains(v));
         let kind = event.r#type();
+        if view.ivars().has_button.get() && inside && kind == NSEventType::LeftMouseDown {
+            // Anywhere, not only on the button. Keys never count: they may have been meant for the host.
+            pressed.set(0);
+            handler(Event::Pressed);
+            return std::ptr::null_mut();
+        }
         // Only clicks have a button.
         let button = || u8::try_from(event.buttonNumber()).unwrap_or(0).min(31);
         let click = |down| Event::Button {

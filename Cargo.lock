@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "clipboard",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "clipboard"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "daemon"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "engine",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "proto",
  "zstd",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "host"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "mux",
@@ -1593,7 +1593,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "mac-sys"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "block2",
@@ -1691,7 +1691,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mux"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "proto"
-version = "0.1.4"
+version = "0.1.5"
 
 [[package]]
 name = "quinn"
@@ -2894,7 +2894,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "ssh"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "tokio",
@@ -2970,8 +2970,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-client"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "serde_json",
  "taillight-core",
@@ -2981,8 +2981,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-core"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "ipnet",
  "serde",
@@ -2994,8 +2994,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-mac-sys"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "block2",
  "cc",
@@ -3004,6 +3004,8 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-network-extension",
  "objc2-service-management",
@@ -3015,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "tailnet"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "quinn",
@@ -3871,7 +3873,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewer"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "aws-lc-rs",

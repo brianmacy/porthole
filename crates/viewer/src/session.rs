@@ -2,6 +2,7 @@
 
 use std::{
     convert::Infallible,
+    fmt,
     net::SocketAddr,
     sync::{
         Arc, OnceLock, PoisonError, RwLock,
@@ -17,7 +18,7 @@ use mac_sys::{
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
-    window::{Event, Painter, Window},
+    window::{Event, Message, Painter, Window},
 };
 use mux::{HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
@@ -225,7 +226,15 @@ async fn run(
 ) -> Result<()> {
     let painter = Arc::new(Mutex::new(painter));
     let mut failures = Failures::default();
-    window.set_message(Some((&format!("Connecting to {}…", target.name.get()), "")));
+    let connecting = |name: &str| {
+        window.set_message(Some(Message {
+            is_cut_off: false,
+            title: &format!("Connecting to {name}…"),
+            text: "",
+            button: None,
+        }));
+    };
+    connecting(&target.name.get());
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -264,35 +273,44 @@ async fn run(
                 let name = target.name.get();
                 // Not a failure: the desktop follows at once.
                 if closed_with(connected.get(), mux::LOGGED_IN) {
-                    window.set_message(Some((
-                        &format!("Logged in to {name}"),
-                        "Opening the desktop…",
-                    )));
+                    window.set_message(Some(Message {
+                        is_cut_off: false,
+                        title: &format!("Logged in to {name}"),
+                        text: "Opening the desktop…",
+                        button: None,
+                    }));
                     continue;
                 }
                 window.set_title(&format!("{name}: not connected"));
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
-                let (title, text) = match next {
+                let (title, text, button) = match next {
                     Next::Retry => (
-                        format!("{name} isn’t connected. Trying again…"),
-                        format!("{e:#}."),
+                        format!("{name} isn’t connected"),
+                        format!("{} Porthole keeps trying.", reason(&e, lasted.is_some())),
+                        None,
                     ),
                     Next::Replaced => (
                         format!("{name} is in use in another window"),
-                        "Another Porthole has connected, maybe on another Mac. Click here to take over."
-                            .to_owned(),
+                        "Another Porthole has connected, maybe on another Mac.".to_owned(),
+                        Some("Use It Here"),
                     ),
                     Next::GiveUp => (
                         format!("The connection to {name} keeps breaking"),
-                        format!("Click here to try again.\n\n{e:#}."),
+                        "Porthole stopped trying. Check the network of both Macs.".to_owned(),
+                        Some("Try Again"),
                     ),
                 };
-                window.set_message(Some((&title, &text)));
+                window.set_message(Some(Message {
+                    is_cut_off: true,
+                    title: &title,
+                    text: &text,
+                    button,
+                }));
                 if next == Next::Retry {
                     sleep(RETRY).await;
-                } else if clicked(&mut events, &mut input).await {
-                    window.set_message(Some((&format!("Connecting to {name}…"), "")));
+                } else if pressed(&mut events, &mut input).await {
+                    connecting(&name);
                 } else {
                     break;
                 }
@@ -302,6 +320,34 @@ async fn run(
     // The host notices by itself if this does not arrive.
     let _ = timeout(FAREWELL, endpoint.wait_idle()).await;
     Ok(())
+}
+
+/// Why the host ended the session, in its own words.
+#[derive(Debug)]
+struct Goodbye(String);
+
+impl fmt::Display for Goodbye {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Goodbye {}
+
+/// Why there is no picture, as a sentence for the user. The log has the rest.
+fn reason(error: &anyhow::Error, was_connected: bool) -> String {
+    let Some(Goodbye(words)) = error.downcast_ref() else {
+        let text = if was_connected {
+            "The connection was lost."
+        } else {
+            "It does not answer."
+        };
+        return text.to_owned();
+    };
+    // Hosts before 0.1.5 do not send whole sentences.
+    let mut letters = words.trim().trim_end_matches('.').chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    format!("{}{}.", first.collect::<String>(), letters.as_str())
 }
 
 /// Closes the connection, unless the host has done that. Closing it again would replace the host's reason with ours.
@@ -357,8 +403,8 @@ impl Failures {
     }
 }
 
-/// Waits until the user clicks into the window. Returns false if they close it.
-async fn clicked(
+/// Waits until the user presses the button in the window. Returns false if they close it.
+async fn pressed(
     events: &mut watch::Receiver<Change>,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> bool {
@@ -367,7 +413,7 @@ async fn clicked(
     loop {
         tokio::select! {
             event = input.recv() => match event {
-                Some(Event::Button { down: true, .. }) => return true,
+                Some(Event::Pressed) => return true,
                 Some(_) => {}
                 None => return false,
             },
@@ -451,7 +497,7 @@ async fn show(
     mux::write(&mut to_host, &hello).await?;
     let size = match mux::read(&mut from_host).await? {
         ToViewer::Welcome { size } => size,
-        ToViewer::Goodbye { reason } => bail!(reason),
+        ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
         _ => bail!("the host sent something else before the picture"),
     };
     info!(width = size.width(), height = size.height(), rtt = ?connection.rtt(), "showing");
@@ -499,7 +545,7 @@ async fn show(
                     y: cursor.y,
                     pixels: engine::unpack(&cursor)?,
                 })?,
-                ToViewer::Goodbye { reason } => bail!(reason),
+                ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
                 ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
             }
         }
@@ -644,9 +690,9 @@ fn describe(progress: Progress) -> Option<String> {
             let percent = done.saturating_mul(100) / total;
             let size = total as f64 / 1e6;
             if size < 1e3 {
-                format!("copying, {percent} % of {size:.0} MB")
+                format!("copying, {percent}% of {size:.0} MB")
             } else {
-                format!("copying, {percent} % of {:.1} GB", size / 1e3)
+                format!("copying, {percent}% of {:.1} GB", size / 1e3)
             }
         }
         Progress::Ready => "copied, now paste again".to_owned(),
@@ -780,7 +826,8 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
         | Event::Entered
         | Event::FilesEntered(..)
         | Event::FilesLeft
-        | Event::DraggedOut => return None,
+        | Event::DraggedOut
+        | Event::Pressed => return None,
     })
 }
 
@@ -834,9 +881,9 @@ mod tests {
         let moving = |done, total| describe(Progress::Moving { done, total });
         assert_eq!(moving(0, 0), None);
         assert_eq!(moving(1, WORTH_TELLING - 1), None);
-        let expected = "copying, 45 % of 20 MB";
+        let expected = "copying, 45% of 20 MB";
         assert_eq!(moving(9_000_000, 20_000_000).as_deref(), Some(expected));
-        let expected = "copying, 100 % of 1.5 GB";
+        let expected = "copying, 100% of 1.5 GB";
         assert_eq!(
             moving(1_500_000_000, 1_500_000_000).as_deref(),
             Some(expected)
@@ -920,8 +967,20 @@ mod tests {
         assert_eq!(failures.next(soon, false), Next::Retry);
     }
 
+    #[test]
+    fn says_why_there_is_no_picture() {
+        let said =
+            |words: &str| anyhow::Error::from(Goodbye(words.to_owned())).context("the session");
+        assert_eq!(reason(&said("Turn it on."), true), "Turn it on.");
+        // As older hosts say it.
+        assert_eq!(reason(&said("on that Mac: no"), true), "On that Mac: no.");
+        let other = anyhow!("timed out");
+        assert_eq!(reason(&other, true), "The connection was lost.");
+        assert_eq!(reason(&other, false), "It does not answer.");
+    }
+
     #[tokio::test]
-    async fn only_a_click_goes_on() {
+    async fn only_the_button_goes_on() {
         let (changes, mut events) = watch::channel(Change::Resized);
         let (send, mut input) = mpsc::unbounded_channel();
         let click = || Event::Button {
@@ -929,23 +988,23 @@ mod tests {
             down: true,
             clicks: 1,
         };
-        // Too early, so it was meant for the host.
-        send.send(click()).unwrap();
-        let mut wait = Box::pin(clicked(&mut events, &mut input));
+        // Too early, so it was not about this message.
+        send.send(Event::Pressed).unwrap();
+        let mut wait = Box::pin(pressed(&mut events, &mut input));
         let act = async {
             sleep(Duration::from_millis(50)).await;
-            send.send(Event::Pointer(0.5, 0.5)).unwrap();
+            send.send(click()).unwrap();
             change(&changes, Change::Resized);
             sleep(Duration::from_millis(50)).await;
         };
         tokio::select! {
-            _ = &mut wait => panic!("nobody has clicked"),
+            _ = &mut wait => panic!("nobody has pressed it"),
             () = act => {}
         }
-        send.send(click()).unwrap();
+        send.send(Event::Pressed).unwrap();
         assert!(wait.await);
         change(&changes, Change::Closed);
-        assert!(!clicked(&mut events, &mut input).await);
+        assert!(!pressed(&mut events, &mut input).await);
     }
 
     /// A connection to a host on this Mac, from both ends. `test` keeps the keys apart.

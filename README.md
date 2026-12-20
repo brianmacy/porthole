@@ -38,17 +38,17 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
-  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow connections to this Mac is on. The status is Ready, with the code of this Mac. Below are the people who can connect, Allow Tailscale SSH, and Ask the router for a direct connection.">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it is the code of this Mac. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
 </picture>
 
 1. Open Porthole and click **Let Others Connect to This Mac…**.
-2. Turn on **Allow connections to this Mac**.
-3. Under **People who can connect**, type your Tailscale login name, such as `alice@example.com`.
+2. Turn on **Allow Connections to This Mac**.
+3. Under **People Who Can Connect**, type your Tailscale login name, such as `alice@example.com`.
 4. Click **Apply Settings…** and type an administrator's password.
 5. Click **Open System Settings…** and turn on **Porthole Host** in two places under **Privacy & Security**: **Screen & System Audio
    Recording** and **Accessibility**. Without them you see nothing and cannot type.
 6. Back in Porthole, click **Sign In…** and approve this Mac in your browser.
-7. Wait for **Ready**. Keep the **code** next to it in view, or write it down.
+7. Wait for **Ready**. Keep the **Code of This Mac** below it in view, or write it down.
 
 Now close the door behind you: in **System Settings → Network → Firewall → Options**, turn on **Block all incoming connections**. Porthole
 goes on working. You can take the monitor away, and leave FileVault and automatic updates on.
@@ -61,7 +61,7 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 </picture>
 
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
-2. Click it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
+2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
 3. Log in with your password for that Mac.
 
 ## Use
@@ -75,10 +75,10 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 | move files | Drag them from Finder into the window, onto any folder or app there. Or drag them out of it. |
 | enter a password from your password manager | Copy it here and paste it there. Passwords copied *there* never come back. |
 | open a terminal | `ssh YOU@HOST`, with the name that Tailscale shows |
-| restart it | Right-click it in Porthole's list and choose **Restart…** |
+| restart it | Choose **Restart…** in its ⋯ menu in Porthole's window, or under **Restart** in the menu bar |
 | leave | Close the window. That locks the other Mac at once. |
 | connect without the window | Click the porthole in the menu bar, and choose a Mac. |
-| see who is connected to a Mac | Look at its menu bar: the porthole's glass fills while somebody is. Its menu says who. |
+| see who is connected to a Mac | Look at its menu bar: the porthole's glass fills with water while somebody is. Its menu says who. |
 
 **If FileVault is on, restart it only that way.** After an ordinary restart, the Mac waits for its disk password at its own keyboard,
 and nobody can reach it. **Restart…** skips that once. [More about restarts](docs/user-guide.md#restarting).
@@ -90,9 +90,9 @@ At the login page, type the password. Pasting works only after you have logged i
 | You see | Do this |
 |---|---|
 | **Set up your first Mac**, and no Mac | Check that the other Mac says **Ready**, and that both are on the same tailnet. |
-| **NAME doesn't answer** | Is it switched on? Is your Tailscale login on its list? Is your Tailscale app 1.106 or newer? |
+| **NAME does not answer** | Is it switched on? Is your Tailscale login on its list? Is your Tailscale app 1.106 or newer? |
 | a black window, or keys do nothing | Turn on **Porthole Host** in both places of step 5. |
-| **This may not be NAME** | Its code has changed. If you have set it up again, right-click it, choose **Forget Its Code** and compare the new one. If not, do not connect. |
+| **This may not be NAME** | Its code has changed. If you have set it up again, choose **Forget Its Code…** in its ⋯ menu and compare the new one. If not, do not connect. |
 | that you cannot paste | Log in first. Then look whether macOS is asking for permission, on either Mac. |
 
 The [user guide](docs/user-guide.md#troubleshooting) has the rest.
@@ -104,7 +104,7 @@ menu says **Update to VERSION…**. Update the other Mac first: there, click it,
 Mac**, which cuts you off for a few seconds if you are connected. Then update yours. **Settings → Updates** can also install updates
 by themselves, and turn the checks off. The [user guide](docs/user-guide.md#updates) has the details.
 
-**Remove:** on the other Mac, turn off **Allow connections to this Mac** and apply it. The
+**Remove:** on the other Mac, turn off **Allow Connections to This Mac** and apply it. The
 [user guide](docs/user-guide.md#removing-porthole) says how to delete everything.
 
 ## What it cannot do yet

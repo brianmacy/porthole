@@ -1,7 +1,10 @@
-//! Draws a porthole: the sea behind brass, or a steel cover when nobody is there. Also the app's icon, and the picture behind
+//! Draws a porthole: the sea behind yellow brass, or a steel cover when nobody is there. Also the app's icon, and the picture behind
 //! the disk image's window.
 
-use std::{f64::consts::TAU, ptr::null_mut};
+use std::{
+    f64::consts::TAU,
+    ptr::{NonNull, null_mut},
+};
 
 use anyhow::{Context, Result};
 use block2::RcBlock;
@@ -17,7 +20,7 @@ use objc2_app_kit::{
     NSImage, NSLineCapStyle, NSLineJoinStyle, NSStringDrawing,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{NSArray, NSAttributedStringKey, NSDictionary, NSString};
+use objc2_foundation::{NSArray, NSAttributedStringKey, NSDictionary, NSString, ns_string};
 
 /// Width and height of the drawing. Everything below is in these units.
 const SIDE: f64 = 120.0;
@@ -26,33 +29,44 @@ const FLANGE: f64 = 59.0;
 const GLASS: f64 = 43.0;
 const BOLTS: u32 = 8;
 
-const BRASS: u32 = 0xb5_8a_42;
-const BRASS_LIGHT: u32 = 0xe3_c4_86;
-const BRASS_DARK: u32 = 0x7a_59_22;
+/// The blue and the yellow of the owner's design system, on light and on dark.
+const BLUE: u32 = 0x00_57_b7;
+const BLUE_ON_DARK: u32 = 0x43_89_dd;
+const YELLOW: u32 = 0xff_d7_00;
+const YELLOW_ON_DARK: u32 = 0xfb_de_4a;
+/// The edge of a small yellow thing.
+const YELLOW_LINE: u32 = 0xb3_86_00;
+const YELLOW_LINE_ON_DARK: u32 = 0xbf_92_00;
+const ALERT: u32 = 0xbf_2a_22;
+const ALERT_ON_DARK: u32 = 0xff_6b_5e;
+const INK: u32 = 0x1d_1d_1f;
+const INK_ON_DARK: u32 = 0xf5_f5_f7;
+const BRASS_LIGHT: u32 = 0xff_f3_b0;
+const BRASS_DARK: u32 = 0x8f_6a_00;
 const STEEL: u32 = 0x8b_95_9c;
 const STEEL_LIGHT: u32 = 0xb9_c2_c8;
 const STEEL_DARK: u32 = 0x5a_64_6b;
-const HULL: u32 = 0x1d_3f_5c;
 
-/// What is behind the glass.
+/// The brass, and what is behind the glass.
 struct Sea {
+    brass: u32,
     sky: u32,
-    light: u32,
     far: u32,
     near: u32,
 }
 
+// The water is blue throughout: yellow belongs to the brass and the sun, or the two run together.
 const DAY: Sea = Sea {
-    sky: 0xc4_e1_ea,
-    light: 0xff_f3_d0,
-    far: 0x4d_98_b8,
-    near: 0x1f_66_8c,
+    brass: YELLOW,
+    sky: 0xbf_dc_f7,
+    far: BLUE_ON_DARK,
+    near: 0x00_3f_87,
 };
 const NIGHT: Sea = Sea {
-    sky: 0x16_24_47,
-    light: 0xe8_e6_d8,
-    far: 0x1d_46_6b,
-    near: 0x0f_2c_4a,
+    brass: YELLOW_ON_DARK,
+    sky: 0x0a_2a_5e,
+    far: 0x2a_69_b5,
+    near: BLUE_ON_DARK,
 };
 
 fn fill(shade: u32, path: &NSBezierPath) {
@@ -94,15 +108,35 @@ fn waves(
     path
 }
 
+/// What there is to see through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    /// The sea and the sun: this Mac is known.
+    Sun,
+    /// Only the sea.
+    Sea,
+    /// A steel cover: nobody is there.
+    Cover,
+}
+
 /// Draws into the current graphics context, with y going down. `phase` from 0 to 1 moves the waves.
-fn draw(open: bool, dark: bool, phase: f64) {
+fn draw(view: View, dark: bool, phase: f64) {
+    let open = view != View::Cover;
+    let sea = if dark { NIGHT } else { DAY };
     let (metal, light, shade) = if open {
-        (BRASS, BRASS_LIGHT, BRASS_DARK)
+        (sea.brass, BRASS_LIGHT, BRASS_DARK)
     } else {
         (STEEL, STEEL_LIGHT, STEEL_DARK)
     };
     fill(shade, &circle(CENTER, CENTER + 1.0, FLANGE));
-    fill(metal, &circle(CENTER, CENTER, FLANGE - 0.5));
+    let flange = circle(CENTER, CENTER, FLANGE - 0.5);
+    fill(metal, &flange);
+    if open {
+        // Yellow needs an edge on a light window.
+        color(shade).setStroke();
+        flange.setLineWidth(1.5);
+        flange.stroke();
+    }
     for bolt in 0..BOLTS {
         let angle = TAU * (f64::from(bolt) + 0.5) / f64::from(BOLTS);
         let radius = (FLANGE + GLASS) / 2.0 + 1.0;
@@ -116,9 +150,17 @@ fn draw(open: bool, dark: bool, phase: f64) {
     NSGraphicsContext::saveGraphicsState_class();
     glass.addClip();
     if open {
-        let sea = if dark { NIGHT } else { DAY };
         fill(sea.sky, &glass);
-        fill(sea.light, &circle(CENTER + 15.0, CENTER - 17.0, 7.5));
+        if view == View::Sun {
+            let sun = circle(CENTER + 15.0, CENTER - 17.0, 8.0);
+            fill(YELLOW, &sun);
+            if !dark {
+                // Nearly as bright as the sky, which somebody who sees no colors could not tell apart.
+                color(BRASS_DARK).setStroke();
+                sun.setLineWidth(1.5);
+                sun.stroke();
+            }
+        }
         fill(sea.far, &wave(CENTER + 4.0, 1.8, phase + 0.35));
         fill(sea.near, &wave(CENTER + 15.0, 3.2, phase));
     } else {
@@ -137,26 +179,144 @@ fn draw(open: bool, dark: bool, phase: f64) {
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
-fn is_dark() -> bool {
+/// A color of the menu bar icon and of small signs: the light one or the dark one, whatever they are drawn on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Tint {
+    Ink,
+    Blue,
+    Yellow,
+    YellowLine,
+    /// Something is wrong. Always with a sign and words.
+    Alert,
+}
+
+impl Tint {
+    pub(crate) fn color(self, dark: bool) -> Retained<NSColor> {
+        color(match (self, dark) {
+            (Tint::Ink, false) => INK,
+            (Tint::Ink, true) => INK_ON_DARK,
+            (Tint::Blue, false) => BLUE,
+            (Tint::Blue, true) => BLUE_ON_DARK,
+            (Tint::Yellow, false) => YELLOW,
+            (Tint::Yellow, true) => YELLOW_ON_DARK,
+            (Tint::YellowLine, false) => YELLOW_LINE,
+            (Tint::YellowLine, true) => YELLOW_LINE_ON_DARK,
+            (Tint::Alert, false) => ALERT,
+            (Tint::Alert, true) => ALERT_ON_DARK,
+        })
+    }
+
+    /// The color that follows whatever it is drawn on.
+    pub(crate) fn adaptive(self) -> Retained<NSColor> {
+        let provider = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
+            // SAFETY: AppKit passes a valid appearance for the time of the call.
+            let dark = is_dark_in(unsafe { appearance.as_ref() });
+            let color = Retained::autorelease_return(self.color(dark));
+            NonNull::new(color).expect("a color")
+        });
+        // SAFETY: the block returns an autoreleased color, as AppKit asks, and holds only a number.
+        unsafe { NSColor::colorWithName_dynamicProvider(None, &provider) }
+    }
+}
+
+/// A light `side` points wide, such as beside "Ready". Only a ring if it is not `lit`.
+pub(crate) fn lamp(side: f64, lit: bool) -> Retained<NSImage> {
+    let handler = RcBlock::new(move |_: CGRect| {
+        let dark = is_dark();
+        let lamp = circle(side / 2.0, side / 2.0, side / 2.0 - 0.75);
+        if lit {
+            Tint::Yellow.color(dark).setFill();
+            lamp.fill();
+            Tint::YellowLine.color(dark).setStroke();
+            lamp.setLineWidth(1.0);
+        } else {
+            NSColor::secondaryLabelColor().setStroke();
+            lamp.setLineWidth(1.5);
+        }
+        lamp.stroke();
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(side, side), true, &handler)
+}
+
+/// Whether what is being drawn now is drawn on something dark.
+pub(crate) fn is_dark() -> bool {
+    is_dark_in(&NSAppearance::currentDrawingAppearance())
+}
+
+fn is_dark_in(appearance: &NSAppearance) -> bool {
     // SAFETY: immutable constants.
     let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
-    NSAppearance::currentDrawingAppearance()
+    appearance
         .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names))
         .is_some_and(|best| &*best == names[1])
 }
 
-/// A picture `side` points wide that adapts to light and dark. `seed` gives each its own waves.
-pub(crate) fn image(open: bool, seed: &str, side: f64) -> Retained<NSImage> {
+/// The sign that a window is open, at the lower right of the porthole.
+fn window_badge() {
+    let (x, y, radius) = (CENTER + 41.0, CENTER + 41.0, 17.0);
+    NSColor::windowBackgroundColor().setFill();
+    circle(x, y, radius + 3.0).fill();
+    Tint::Blue.color(false).setFill();
+    circle(x, y, radius).fill();
+    let frame = CGRect::new(CGPoint::new(x - 8.0, y - 6.5), CGSize::new(16.0, 13.0));
+    let window = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, 2.5, 2.5);
+    window.moveToPoint(CGPoint::new(x - 8.0, y - 2.5));
+    window.lineToPoint(CGPoint::new(x + 8.0, y - 2.5));
+    window.setLineWidth(1.8);
+    color(0xff_ff_ff).setStroke();
+    window.stroke();
+}
+
+/// A picture `side` points wide that adapts to light and dark. `seed` gives each its own waves. With a sign if its window is
+/// `open`.
+pub(crate) fn image(view: View, open: bool, seed: &str, side: f64) -> Retained<NSImage> {
     let phase = seed
         .bytes()
         .fold(0_u8, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte));
     let phase = f64::from(phase) / 256.0;
     let handler = RcBlock::new(move |area: CGRect| {
         scale(area.size.width / SIDE);
-        draw(open, is_dark(), phase);
+        draw(view, is_dark(), phase);
+        if open {
+            window_badge();
+        }
         Bool::YES
     });
     NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(side, side), true, &handler)
+}
+
+/// An app's `icon` with the red sign that something is wrong, at the lower right.
+pub(crate) fn with_warning(icon: Retained<NSImage>) -> Retained<NSImage> {
+    const ICON: f64 = 64.0;
+    let handler = RcBlock::new(move |area: CGRect| {
+        icon.drawInRect(area);
+        let dark = is_dark();
+        let corners = |by: f64| {
+            let sign = NSBezierPath::bezierPath();
+            sign.moveToPoint(CGPoint::new(47.0, 34.0 - by));
+            sign.lineToPoint(CGPoint::new(61.0 + by, 59.0 + by / 2.0));
+            sign.lineToPoint(CGPoint::new(33.0 - by, 59.0 + by / 2.0));
+            sign.closePath();
+            sign.setLineWidth(5.0);
+            sign.setLineJoinStyle(NSLineJoinStyle::Round);
+            sign.fill();
+            sign.stroke();
+        };
+        NSColor::windowBackgroundColor().set();
+        corners(2.0);
+        Tint::Alert.color(dark).set();
+        corners(-1.0);
+        color(if dark { INK } else { 0xff_ff_ff }).set();
+        let mark = CGRect::new(CGPoint::new(45.4, 41.0), CGSize::new(3.2, 9.5));
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(mark, 1.6, 1.6).fill();
+        circle(47.0, 54.6, 1.9).fill();
+        Bool::YES
+    });
+    let size = CGSize::new(ICON, ICON);
+    let image = NSImage::imageWithSize_flipped_drawingHandler(size, true, &handler);
+    image.setAccessibilityDescription(Some(ns_string!("Problem")));
+    image
 }
 
 fn scale(factor: f64) {
@@ -193,17 +353,17 @@ pub fn icon(side: usize) -> Result<Vec<u8>> {
         let unit = pixels / 1024.0;
         let corner = CGPoint::new(100.0 * unit, 100.0 * unit);
         let hull = CGRect::new(corner, CGSize::new(824.0 * unit, 824.0 * unit));
-        let radius = 185.0 * unit;
+        let radius = 189.5 * unit;
         let shape = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(hull, radius, radius);
-        fill(HULL, &shape);
+        fill(BLUE, &shape);
         let transform = objc2_foundation::NSAffineTransform::transform();
-        let width = 640.0 * unit;
+        let width = 659.0 * unit;
         // Bitmaps have y going up.
         let edge = (pixels - width) / 2.0;
         transform.translateXBy_yBy(edge, pixels - edge);
         transform.scaleXBy_yBy(width / SIDE, -width / SIDE);
         objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*transform);
-        draw(true, false, 0.1);
+        draw(View::Sun, false, 0.1);
     })
 }
 
@@ -226,9 +386,10 @@ pub struct Window {
 
 /// Height of the band of hull at the top of the disk image's window.
 const BAND: f64 = 96.0;
-const RIVET: u32 = 0x2c_52_72;
-/// Between the far and the near sea, so that black names in light mode and white ones in dark mode can both be read.
-const SEA: u32 = 0x2f_7f_a3;
+const RIVET: u32 = 0x3a_7b_c8;
+/// Neither light nor dark, so that black names in light mode and white ones in dark mode can both be read.
+const SEA: u32 = 0x3a_7b_c8;
+const FAR_SEA: u32 = 0x1d_69_c0;
 
 /// The picture behind the disk image's window as a PNG, `scale` pixels to the point: a heading on the hull, and an arrow over
 /// the sea from the app to the Applications folder. Finder writes the icons' names in black or white, so neither may be lost.
@@ -245,15 +406,15 @@ pub fn window_background(window: &Window, scale: usize) -> Result<Vec<u8>> {
             &NSBezierPath::bezierPathWithRect(CGRect::new(CGPoint::ZERO, size)),
         );
         fill(
-            DAY.far,
+            FAR_SEA,
             &waves((0.0, width), 0.0, up(height - 62.0), 4.0, 170.0, 0.2),
         );
         fill(
-            DAY.near,
+            BLUE,
             &waves((0.0, width), 0.0, up(height - 34.0), 5.0, 230.0, 0.65),
         );
         let band = CGRect::new(CGPoint::new(0.0, up(BAND)), CGSize::new(width, BAND));
-        fill(HULL, &NSBezierPath::bezierPathWithRect(band));
+        fill(BLUE, &NSBezierPath::bezierPathWithRect(band));
         let mut x = 16.0;
         while x < width {
             for y in [10.0, BAND - 10.0] {
@@ -303,7 +464,7 @@ fn arrow(from: f64, to: f64, y: f64) {
     path.lineToPoint(CGPoint::new(to - 22.0, y - 17.0));
     path.setLineCapStyle(NSLineCapStyle::Round);
     path.setLineJoinStyle(NSLineJoinStyle::Round);
-    for (shade, width) in [(BRASS_DARK, 12.0), (DAY.light, 7.0)] {
+    for (shade, width) in [(BRASS_DARK, 12.0), (YELLOW, 7.0)] {
         color(shade).setStroke();
         path.setLineWidth(width);
         path.stroke();
@@ -353,6 +514,24 @@ mod tests {
     }
 
     #[test]
+    fn the_icon_has_blue_water_in_a_yellow_rim() -> Result<()> {
+        let png = icon(1024)?;
+        let icon = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png))
+            .context("not a picture")?;
+        // From the porthole's units to pixels.
+        let at = |x: f64, y: f64| {
+            let pixel = |units: f64| 512.0 + (units - CENTER) * 659.0 / SIDE;
+            (pixel(x), pixel(y))
+        };
+        assert!(has(&icon, 1.0, at(CENTER, 6.0), YELLOW), "the rim");
+        assert!(has(&icon, 1.0, at(75.0, 43.0), YELLOW), "the sun");
+        assert!(has(&icon, 1.0, at(40.0, 40.0), DAY.sky), "the sky");
+        assert!(has(&icon, 1.0, at(CENTER, 95.0), DAY.near), "the water");
+        assert!(has(&icon, 1.0, (120.0, 512.0), BLUE), "the tile");
+        Ok(())
+    }
+
+    #[test]
     fn the_disk_image_background_is_sharp_on_every_screen() -> Result<()> {
         for scale in [1, 2] {
             let png = window_background(&window(), scale)?;
@@ -370,7 +549,7 @@ mod tests {
             );
             let scale = scale as f64;
             assert!(
-                has(&picture, scale, (4.0, 48.0), HULL),
+                has(&picture, scale, (4.0, 48.0), BLUE),
                 "the band at the top"
             );
             assert!(
@@ -378,11 +557,11 @@ mod tests {
                 "where the names are"
             );
             assert!(
-                has(&picture, scale, (320.0, 220.0), DAY.light),
+                has(&picture, scale, (320.0, 220.0), YELLOW),
                 "the arrow, between the icons"
             );
             assert!(
-                has(&picture, scale, (320.0, 396.0), DAY.near),
+                has(&picture, scale, (320.0, 396.0), BLUE),
                 "the sea at the bottom"
             );
         }

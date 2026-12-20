@@ -97,6 +97,7 @@ jobs:
       - name: Package and sign
         env:
           SECURE_TIMESTAMP: "1"
+          FEATURES: viewer/taillight
         run: |
           package/build.sh "$IDENTITY"
           package/verify.sh signed target/package/Porthole.app

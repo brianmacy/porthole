@@ -28,28 +28,30 @@ pub enum Presence {
 
 /// What the icon shows, or `None` if it is hidden. `app_shows_it` if the app runs and shows this Mac in its own menu.
 pub fn build(presence: &Presence, app_shows_it: bool) -> Option<(Look, Vec<Line>)> {
-    let (glyph, status) = match presence {
+    let (glyph, title, detail) = match presence {
         Presence::Away => return None,
         _ if app_shows_it => return None,
-        Presence::NoService => (Glyph::Closed, "Not running"),
-        Presence::Ready => (Glyph::Ring, "Ready"),
-        Presence::Visited(_) => (Glyph::Connected, "Ready"),
+        Presence::NoService => (
+            Glyph::Closed,
+            "Not running",
+            "Nobody can connect to this Mac. If this stays, restart it.",
+        ),
+        Presence::Ready => (Glyph::Ring, "Ready", "You can connect to this Mac"),
+        Presence::Visited(visitor) => (Glyph::Connected, "Connected", visitor.as_str()),
     };
-    let item = |title: String, enabled| Line::Item {
-        key: String::new(),
-        title,
-        detail: None,
-        enabled,
-    };
-    let mut lines = vec![
-        Line::Heading("Porthole".to_owned()),
-        item(status.to_owned(), false),
+    let lines = vec![
+        Line::Header {
+            title: title.to_owned(),
+            detail: Some(detail.to_owned()),
+            wrong: *presence == Presence::NoService,
+        },
+        Line::Separator,
+        Line::Item {
+            key: String::new(),
+            title: "Porthole Settings…".to_owned(),
+            detail: None,
+        },
     ];
-    if let Presence::Visited(visitor) = presence {
-        lines.push(item(format!("Connected: {visitor}"), false));
-    }
-    lines.push(Line::Separator);
-    lines.push(item("Porthole Settings…".to_owned(), true));
     let look = Look {
         glyph,
         badge: false,
@@ -88,42 +90,58 @@ pub async fn run(mut presence: watch::Receiver<Presence>, status: PathBuf) {
 mod tests {
     use super::*;
 
-    fn titles(lines: &[Line]) -> Vec<String> {
-        lines
-            .iter()
-            .map(|line| match line {
-                Line::Item { title, .. } => title.clone(),
-                Line::Heading(title) => format!("# {title}"),
-                Line::Separator => "—".to_owned(),
-            })
-            .collect()
+    /// The icon, and the header's title, detail and sign.
+    fn shown(presence: &Presence) -> (Glyph, String, String, bool) {
+        let (look, lines) = build(presence, false).unwrap();
+        let [
+            Line::Header {
+                title,
+                detail: Some(detail),
+                wrong,
+            },
+            Line::Separator,
+            Line::Item {
+                title: settings, ..
+            },
+        ] = &lines[..]
+        else {
+            panic!("{lines:?}")
+        };
+        assert_eq!(settings, "Porthole Settings…");
+        (look.glyph, title.clone(), detail.clone(), *wrong)
     }
 
     #[test]
-    fn ready_shows_the_ring() {
-        let (look, lines) = build(&Presence::Ready, false).unwrap();
-        assert_eq!(look.glyph, Glyph::Ring);
-        assert_eq!(
-            titles(&lines),
-            ["# Porthole", "Ready", "—", "Porthole Settings…"]
-        );
-        let last = lines.last().unwrap();
-        assert!(matches!(last, Line::Item { enabled: true, .. }));
-    }
-
-    #[test]
-    fn a_visit_fills_it_and_names_them() {
+    fn the_icon_and_the_words_say_the_same() {
         let visitor = "alice@example.com on alices-macbook";
-        let (look, lines) = build(&Presence::Visited(visitor.into()), false).unwrap();
-        assert_eq!(look.glyph, Glyph::Connected);
-        assert_eq!(titles(&lines)[2], format!("Connected: {visitor}"));
-    }
-
-    #[test]
-    fn no_service_closes_it() {
-        let (look, lines) = build(&Presence::NoService, false).unwrap();
-        assert_eq!(look.glyph, Glyph::Closed);
-        assert_eq!(titles(&lines)[1], "Not running");
+        for (presence, glyph, title, detail, wrong) in [
+            (
+                Presence::Ready,
+                Glyph::Ring,
+                "Ready",
+                "You can connect to this Mac",
+                false,
+            ),
+            (
+                Presence::Visited(visitor.into()),
+                Glyph::Connected,
+                "Connected",
+                visitor,
+                false,
+            ),
+            (
+                Presence::NoService,
+                Glyph::Closed,
+                "Not running",
+                "Nobody can connect to this Mac. If this stays, restart it.",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                shown(&presence),
+                (glyph, title.into(), detail.into(), wrong)
+            );
+        }
     }
 
     #[test]

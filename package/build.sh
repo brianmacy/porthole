@@ -36,6 +36,8 @@ rm -rf "$ICONS"
 mkdir "$ICONS"
 cargo run --release -q -p mac-sys --example icon -- "$ICONS"
 iconutil --convert icns --output "$VIEWER/Contents/Resources/Porthole.icns" "$ICONS"
+# The blue of buttons and switches, unless the user has chosen a color in System Settings.
+package/compile-assets.sh "$VIEWER/Contents/Resources"
 cp "$VIEWER/Contents/Resources/Porthole.icns" "$APP/Contents/Resources/"
 cp target/release/{rdd,rd-ssh} package/{common,install,restart,stop,uninstall}.sh package/{agent,daemon,ssh}.plist "$HOST/"
 cp config/{agent,daemon}.yaml "$HOST/"

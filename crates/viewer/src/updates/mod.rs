@@ -8,6 +8,7 @@ use std::{
     fs,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::{Duration, SystemTime},
 };
 
@@ -71,6 +72,15 @@ impl Config {
     }
 }
 
+/// What went wrong. The log says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// GitHub did not say whether there is an update.
+    Check,
+    /// There is one, but it was not downloaded or installed.
+    Update,
+}
+
 /// Where the app is with updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -85,7 +95,7 @@ pub enum State {
     /// Downloaded and checked.
     Ready(Version),
     Installing(Version),
-    Failed(String),
+    Failed(Failure),
     /// This copy does not update itself, for this reason.
     Unsupported(String),
 }
@@ -243,11 +253,20 @@ pub async fn look(
     running: Version,
     progress: impl Fn(State),
 ) -> State {
+    let found = AtomicBool::new(false);
+    let progress = |state| {
+        found.store(true, Relaxed);
+        progress(state);
+    };
     match look_or_fail(config, trust, folder, running, progress).await {
         Ok(state) => state,
         Err(e) => {
             tracing::warn!("updates: {e:#}");
-            State::Failed(format!("{e:#}"))
+            State::Failed(if found.load(Relaxed) {
+                Failure::Update
+            } else {
+                Failure::Check
+            })
         }
     }
 }
@@ -300,7 +319,8 @@ pub async fn start(
 ) -> State {
     if !trust.is_release(app).await {
         return State::Unsupported(
-            "Only Porthole from its published releases updates itself. This copy was built somewhere else.".to_owned(),
+            "Only Porthole from its published releases updates itself. This copy was built somewhere else."
+                .to_owned(),
         );
     }
     if let Err(why) = way(app) {
@@ -323,7 +343,6 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
         mark,
         title: title.to_owned(),
         note: note.to_owned(),
-        is_wrong: false,
         control,
     };
     let button = |id, title: &str, enabled| {
@@ -335,30 +354,12 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
     };
     let check_now = button(CHECK_NOW, "Check Now", !state.is_busy());
     let yours = format!("You have Porthole {running}.");
-    let off = if check.on {
-        ""
-    } else {
-        " Automatic checking is off."
-    };
-    let at = |time| format!("Last checked {}.", dates::date_and_time(time));
+    let at = |time| format!("{yours} Last checked {}.", dates::date_and_time(time));
     let status = match state {
-        State::Idle => row(None, "Updates", &format!("{yours}{off}"), check_now),
+        State::Idle => row(None, "Not checked yet", &yours, check_now),
         State::Checking => row(None, "Checking for updates…", &yours, check_now),
-        State::UpToDate(time) => row(
-            Some(Mark::Good),
-            "Porthole is up to date",
-            &format!("{yours} {}{off}", at(*time)),
-            check_now,
-        ),
-        State::NoReleases(time) => row(
-            None,
-            "No published releases yet",
-            &format!(
-                "{yours} GitHub shows no release of Porthole yet. {}{off}",
-                at(*time)
-            ),
-            check_now,
-        ),
+        State::UpToDate(time) => row(None, "Porthole is up to date", &at(*time), check_now),
+        State::NoReleases(time) => row(None, "No published releases yet", &at(*time), check_now),
         State::Downloading(version) => row(
             None,
             &format!("Downloading Porthole {version}…"),
@@ -366,27 +367,34 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
             check_now,
         ),
         State::Ready(version) => row(
-            Some(Mark::Attention),
+            None,
             &format!("Porthole {version} is ready"),
-            &format!("{yours} Porthole closes its windows and opens again."),
-            button(INSTALL, "Update and Relaunch…", true),
+            &format!(
+                "{yours} Updating closes your windows to other Macs, and Porthole opens again."
+            ),
+            button(INSTALL, "Update and Relaunch", true),
         ),
         State::Installing(version) => row(
             None,
             &format!("Updating to {version}…"),
             &yours,
-            button(INSTALL, "Updating…", false),
+            button(INSTALL, "Update and Relaunch", false),
         ),
-        State::Failed(why) => Row {
-            is_wrong: true,
-            ..row(
-                Some(Mark::Attention),
-                "Couldn’t update Porthole",
-                &format!("{why}."),
-                check_now,
-            )
-        },
-        State::Unsupported(why) => row(None, "This copy doesn’t update itself", why, Control::None),
+        State::Failed(Failure::Check) => row(
+            Some(Mark::Wrong),
+            "Porthole could not check for updates",
+            "Check that this Mac is online, then choose Check Now.",
+            check_now,
+        ),
+        State::Failed(Failure::Update) => row(
+            Some(Mark::Wrong),
+            "Porthole could not be updated",
+            &format!("{yours} Choose Check Now to try again."),
+            check_now,
+        ),
+        State::Unsupported(why) => {
+            row(None, "This copy does not update itself", why, Control::None)
+        }
     };
     let switch = |id, title: &str, note: &str, it: Switch| {
         let note = if it.forced {
@@ -406,25 +414,29 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
         )
     };
     let can_update = !matches!(state, State::Unsupported(_));
-    let mut rows = vec![status];
-    if can_update {
-        rows.push(switch(
-            AUTO_CHECK,
-            "Check for updates automatically",
-            "Asks GitHub once a day. GitHub sees this Mac’s address.",
-            check,
-        ));
-        rows.push(switch(
-            AUTO_INSTALL,
-            "Install updates automatically",
-            "Only while no window to another Mac is open, and only if no password is needed.",
-            install,
-        ));
-    }
-    vec![Group {
+    let group = |rows| Group {
         title: String::new(),
         rows,
-    }]
+    };
+    let mut groups = vec![group(vec![status])];
+    if can_update {
+        groups.push(group(vec![
+            switch(
+                AUTO_CHECK,
+                "Check for Updates Automatically",
+                "Porthole asks GitHub once a day. GitHub sees this Mac’s address.",
+                check,
+            ),
+            switch(
+                AUTO_INSTALL,
+                "Install Updates Automatically",
+                "Porthole closes and opens again. Only while no window to another Mac is open, and if no password is \
+                 needed.",
+                install,
+            ),
+        ]));
+    }
+    groups
 }
 
 #[cfg(test)]
@@ -517,7 +529,7 @@ pub(crate) mod tests {
         let ready = rows(&State::Ready("0.1.2".parse().unwrap()), usual, usual);
         assert_eq!(
             buttons(&ready),
-            [(INSTALL, "Update and Relaunch…".to_owned(), true)]
+            [(INSTALL, "Update and Relaunch".to_owned(), true)]
         );
         assert_eq!(ready[0].title, "Porthole 0.1.2 is ready");
         let checking = rows(&State::Checking, usual, usual);
@@ -525,13 +537,17 @@ pub(crate) mod tests {
             buttons(&checking),
             [(CHECK_NOW, "Check Now".to_owned(), false)]
         );
-        let failed = rows(
-            &State::Failed("the download is damaged".into()),
-            usual,
-            usual,
-        );
-        assert!(failed[0].is_wrong && failed[0].note == "the download is damaged.");
-        assert!(buttons(&failed)[0].2);
+        for (failure, title) in [
+            (Failure::Check, "Porthole could not check for updates"),
+            (Failure::Update, "Porthole could not be updated"),
+        ] {
+            let failed = rows(&State::Failed(failure), usual, usual);
+            assert_eq!(
+                (failed[0].mark, failed[0].title.as_str()),
+                (Some(Mark::Wrong), title)
+            );
+            assert!(buttons(&failed)[0].2);
+        }
         let unsupported = rows(
             &State::Unsupported("Move Porthole to Applications.".into()),
             usual,
@@ -554,29 +570,16 @@ pub(crate) mod tests {
             on: true,
             forced: false,
         };
-        let off = Switch { on: false, ..on };
         let then = SystemTime::now() - Duration::from_secs(3600);
         let when = format!("Last checked {}.", dates::date_and_time(then));
         let up_to_date = rows(&State::UpToDate(then), on, on);
         assert_eq!(up_to_date[0].title, "Porthole is up to date");
-        assert_eq!(up_to_date[0].mark, Some(Mark::Good));
         assert_eq!(
             up_to_date[0].note,
             format!("You have Porthole 0.1.1. {when}")
         );
         let none = rows(&State::NoReleases(then), on, on);
         assert!(none[0].note.ends_with(&when), "{}", none[0].note);
-        // Without automatic checks, the page says so, whether it has checked or not.
-        let up_to_date = rows(&State::UpToDate(then), off, on);
-        assert_eq!(
-            up_to_date[0].note,
-            format!("You have Porthole 0.1.1. {when} Automatic checking is off.")
-        );
-        let idle = rows(&State::Idle, off, on);
-        assert_eq!(
-            idle[0].note,
-            "You have Porthole 0.1.1. Automatic checking is off."
-        );
         assert_eq!(
             rows(&State::Idle, on, on)[0].note,
             "You have Porthole 0.1.1."
@@ -627,7 +630,7 @@ pub(crate) mod tests {
         // A check that fails confirms nothing, though it counts as one.
         fs::remove_file(folder.join("latest.json")).unwrap();
         let state = look(&config, &trust, &downloads, running, |_| {}).await;
-        assert!(matches!(state, State::Failed(_)), "{state:?}");
+        assert_eq!(state, State::Failed(Failure::Check));
         assert_eq!(last(&downloads, running), None);
         assert!(checked(&downloads).is_some());
         fs::remove_dir_all(folder).unwrap();

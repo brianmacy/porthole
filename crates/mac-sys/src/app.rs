@@ -5,17 +5,21 @@ use std::rc::Rc;
 use anyhow::{Context, Result};
 use dispatch2::run_on_main;
 use objc2::{
-    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
-    runtime::ProtocolObject, sel,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+    sel,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEventMask, NSEventModifierFlags, NSMenu, NSMenuItem,
-    NSRunningApplication, NSWorkspace,
+    NSAboutPanelOptionCredits, NSAboutPanelOptionVersion, NSApplication,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSColor,
+    NSEventMask, NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSRunningApplication, NSTextAlignment, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
-    NSAppleEventManager, NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSObject,
-    NSObjectProtocol, NSString, NSURL, ns_string,
+    NSAppleEventManager, NSArray, NSAttributedString, NSDate, NSDefaultRunLoopMode, NSDictionary,
+    NSNotification, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
 };
 
 /// `keyAEPropData` of an open-application Apple event.
@@ -123,6 +127,11 @@ define_class!(
     }
 
     impl Delegate {
+        #[unsafe(method(showAbout:))]
+        fn show_about(&self, _: &NSMenuItem) {
+            show_about(self.mtm());
+        }
+
         #[unsafe(method(showSettings:))]
         fn show_settings(&self, _: &NSMenuItem) {
             self.ivars()(Event::Settings);
@@ -140,6 +149,8 @@ pub fn run(handler: impl Fn(Event) + 'static, ready: impl FnOnce()) -> Result<()
     let main = MainThreadMarker::new().context("windows belong to the main thread")?;
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // No window of the app is a document, so tabs would only add menu items that do nothing useful.
+    NSWindow::setAllowsAutomaticWindowTabbing(false, main);
     app.setMainMenu(Some(&menu(main)));
     let delegate = Delegate::alloc(main).set_ivars(Rc::new(handler));
     // SAFETY: plain NSObject init on a freshly allocated object.
@@ -150,6 +161,38 @@ pub fn run(handler: impl Fn(Event) + 'static, ready: impl FnOnce()) -> Result<()
     Ok(())
 }
 
+/// What the app is, below its version. The version alone, because the build number is the same.
+const ABOUT: &str = "Remote desktop for your Macs on Tailscale.";
+
+fn show_about(main: MainThreadMarker) {
+    let style = NSMutableParagraphStyle::new();
+    style.setAlignment(NSTextAlignment::Center);
+    // SAFETY: immutable constants, and each value has the type that its key wants.
+    let credits = unsafe {
+        let keys = [
+            NSFontAttributeName,
+            NSForegroundColorAttributeName,
+            NSParagraphStyleAttributeName,
+        ];
+        let font = NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
+        let color = NSColor::secondaryLabelColor();
+        let values: [&AnyObject; 3] = [&font, &color, &style];
+        let attributes = NSDictionary::from_slices(&keys, &values);
+        NSAttributedString::new_with_attributes(&NSString::from_str(ABOUT), &attributes)
+    };
+    let empty = NSString::new();
+    // SAFETY: immutable constants, and each value has the type that its key wants.
+    let options = unsafe {
+        let keys = [NSAboutPanelOptionVersion, NSAboutPanelOptionCredits];
+        let values: [&AnyObject; 2] = [&empty, &credits];
+        NSDictionary::from_slices(&keys, &values)
+    };
+    // SAFETY: the dictionary has only keys of the About panel, with values of their types.
+    unsafe {
+        NSApplication::sharedApplication(main).orderFrontStandardAboutPanelWithOptions(&options)
+    };
+}
+
 /// Whether the Apple event that opened the app says that it was opened at login. Only during `applicationDidFinishLaunching:`.
 fn is_login_launch() -> bool {
     let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
@@ -158,7 +201,7 @@ fn is_login_launch() -> bool {
         .is_some_and(|properties| properties.enumCodeValue() == AT_LOGIN)
 }
 
-/// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only.
+/// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only. A window that opens does the first itself.
 pub fn set_in_dock(on: bool) {
     run_on_main(|main| {
         let app = NSApplication::sharedApplication(main);
@@ -169,9 +212,6 @@ pub fn set_in_dock(on: bool) {
         };
         if app.activationPolicy() != policy {
             app.setActivationPolicy(policy);
-            if on {
-                app.activate();
-            }
         }
     });
 }
@@ -246,7 +286,7 @@ fn menu(main: MainThreadMarker) -> Retained<NSMenu> {
         &[
             (
                 ns_string!("About Porthole"),
-                sel!(orderFrontStandardAboutPanel:),
+                sel!(showAbout:),
                 ns_string!(""),
             ),
             (

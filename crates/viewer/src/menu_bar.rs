@@ -1,7 +1,10 @@
 //! What the icon in the menu bar shows. See ADR 0015.
 
 use host::Phase;
-use mac_sys::status_item::{Glyph, Line, Look};
+use mac_sys::{
+    devices::Standing,
+    status_item::{Glyph, Line, Look},
+};
 
 /// What a line of the menu does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +13,8 @@ pub enum Pick {
     Update,
     /// Connect to the Mac with this id.
     Host(String),
+    /// Restart the Mac with this id.
+    Restart(String),
     /// Settings, page This Mac.
     ThisMac,
     Open,
@@ -23,6 +28,7 @@ impl Pick {
         match self {
             Self::Update => "update".to_owned(),
             Self::Host(id) => format!("host:{id}"),
+            Self::Restart(id) => format!("restart:{id}"),
             Self::ThisMac => "this-mac".to_owned(),
             Self::Open => "open".to_owned(),
             Self::Settings => "settings".to_owned(),
@@ -37,7 +43,11 @@ impl Pick {
             "open" => Self::Open,
             "settings" => Self::Settings,
             "quit" => Self::Quit,
-            _ => Self::Host(key.strip_prefix("host:")?.to_owned()),
+            _ => match key.split_once(':')? {
+                ("host", id) => Self::Host(id.to_owned()),
+                ("restart", id) => Self::Restart(id.to_owned()),
+                _ => return None,
+            },
         })
     }
 }
@@ -47,8 +57,18 @@ impl Pick {
 pub struct Mac {
     pub id: String,
     pub name: String,
-    /// Such as Ready or Offline.
-    pub detail: String,
+    pub standing: Standing,
+    /// Whether it can be restarted.
+    pub known: bool,
+}
+
+/// Why there are no Macs to list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoMacs {
+    pub title: &'static str,
+    pub detail: Option<&'static str>,
+    /// Whether something does not work that should.
+    pub wrong: bool,
 }
 
 /// What the menu is made of.
@@ -57,7 +77,7 @@ pub struct State {
     /// The version of an update of the app that is ready to install.
     pub update: Option<String>,
     /// The user's Macs, or why there are none.
-    pub macs: Result<Vec<Mac>, String>,
+    pub macs: Result<Vec<Mac>, NoMacs>,
     /// What the service on this Mac says, if it runs and this user may read it.
     pub this_mac: Option<(Phase, Option<String>)>,
 }
@@ -77,22 +97,70 @@ pub fn opens_this_mac(link: &str) -> bool {
     link == THIS_MAC_LINK
 }
 
-/// Such as "Ready".
-pub fn phase(phase: &Phase) -> &'static str {
-    match phase {
-        Phase::Joining => "Starting",
-        Phase::SignIn(_) => "Waiting for you to sign in",
-        Phase::Ready(_) => "Ready",
+fn item(title: &str, detail: Option<&str>, pick: Pick) -> Line {
+    Line::Item {
+        key: pick.key(),
+        title: title.to_owned(),
+        detail: detail.map(str::to_owned),
     }
 }
 
-/// A line that can be chosen if it has a `pick`.
-fn item(title: &str, detail: Option<&str>, pick: Option<Pick>) -> Line {
-    Line::Item {
-        key: pick.as_ref().map(Pick::key).unwrap_or_default(),
-        title: title.to_owned(),
+/// How things stand: the most important of what is going on.
+fn header(state: &State) -> Line {
+    let line = |title: String, detail: Option<&str>| Line::Header {
+        title,
         detail: detail.map(str::to_owned),
-        enabled: pick.is_some(),
+        wrong: false,
+    };
+    if let Some((_, Some(visitor))) = &state.this_mac {
+        return line(
+            "Somebody is connected to this Mac".to_owned(),
+            Some(visitor),
+        );
+    }
+    let macs = match &state.macs {
+        Ok(macs) => macs,
+        Err(why) => {
+            return Line::Header {
+                title: why.title.to_owned(),
+                detail: why.detail.map(str::to_owned),
+                wrong: why.wrong,
+            };
+        }
+    };
+    let names = |standing| -> Vec<&str> {
+        let those = macs.iter().filter(|mac| mac.standing == standing);
+        those.map(|mac| mac.name.as_str()).collect()
+    };
+    if let [first, ..] = names(Standing::Connecting)[..] {
+        return line(format!("Connecting to {first}…"), None);
+    }
+    match names(Standing::Open)[..] {
+        [] => {}
+        [one] => return line(format!("Connected to {one}"), None),
+        ref more => return line(format!("Connected to {} Macs", more.len()), None),
+    }
+    match names(Standing::Ready).len() {
+        0 if names(Standing::New).is_empty() => line(
+            "No Mac ready".to_owned(),
+            Some("They are off, asleep or without internet"),
+        ),
+        0 => line(
+            "No Mac ready".to_owned(),
+            Some("Connect to a new one to compare its code"),
+        ),
+        1 => line("1 Mac ready".to_owned(), None),
+        more => line(format!("{more} Macs ready"), None),
+    }
+}
+
+/// How it stands with this Mac, for the line that opens its settings.
+fn this_mac(phase: &Phase, visited: bool) -> &'static str {
+    match phase {
+        _ if visited => "Connected",
+        Phase::Joining => "Starting…",
+        Phase::SignIn(_) => "Not signed in",
+        Phase::Ready(_) => "Ready",
     }
 }
 
@@ -104,39 +172,48 @@ pub fn build(state: &State) -> Menu {
         },
         badge: state.update.is_some(),
     };
-    let mut lines = Vec::new();
-    if let Some(version) = &state.update {
-        let title = format!("Update to {version}…");
-        lines.push(item(&title, None, Some(Pick::Update)));
+    let macs = state.macs.as_deref().unwrap_or_default();
+    let mut lines = vec![header(state), Line::Separator];
+    // Connecting is what people do every day, so it takes one click. The rest is below.
+    for mac in macs {
+        let pick = Pick::Host(mac.id.clone());
+        lines.push(item(&mac.name, Some(mac.standing.word()), pick));
+    }
+    if !macs.is_empty() {
         lines.push(Line::Separator);
     }
-    match &state.macs {
-        Ok(macs) => {
-            for mac in macs {
-                let pick = Pick::Host(mac.id.clone());
-                lines.push(item(&mac.name, Some(&mac.detail), Some(pick)));
-            }
-        }
-        Err(why) => lines.push(item(why, None, None)),
+    lines.push(item("Open Porthole", None, Pick::Open));
+    let restarts: Vec<_> = macs
+        .iter()
+        .filter(|mac| mac.known)
+        .map(|mac| {
+            item(
+                &format!("{}…", mac.name),
+                None,
+                Pick::Restart(mac.id.clone()),
+            )
+        })
+        .collect();
+    if !restarts.is_empty() {
+        lines.push(Line::Submenu {
+            title: "Restart".to_owned(),
+            lines: restarts,
+        });
     }
-    if let Some((status, visitor)) = &state.this_mac {
-        lines.push(Line::Separator);
-        lines.push(Line::Heading("This Mac".to_owned()));
-        lines.push(item(phase(status), None, Some(Pick::ThisMac)));
-        if let Some(visitor) = visitor {
-            let title = format!("Connected: {visitor}");
-            lines.push(item(&title, None, Some(Pick::ThisMac)));
-        }
-    }
-    lines.push(Line::Separator);
-    lines.push(item("Open Porthole", None, Some(Pick::Open)));
-    lines.push(item("Settings…", None, Some(Pick::Settings)));
-    // A ready update is at the top. Otherwise people can still look for one, and Settings → Updates says what was found.
-    if state.update.is_none() {
-        lines.push(item("Check for Updates…", None, Some(Pick::Update)));
+    if let Some((phase, visitor)) = &state.this_mac {
+        let standing = this_mac(phase, visitor.is_some());
+        lines.push(item("This Mac…", Some(standing), Pick::ThisMac));
     }
     lines.push(Line::Separator);
-    lines.push(item("Quit Porthole", None, Some(Pick::Quit)));
+    // Either way Settings → Updates says more.
+    let updates = match &state.update {
+        Some(version) => format!("Update to {version}…"),
+        None => "Check for Updates…".to_owned(),
+    };
+    lines.push(item(&updates, None, Pick::Update));
+    lines.push(item("Settings…", None, Pick::Settings));
+    lines.push(Line::Separator);
+    lines.push(item("Quit Porthole", None, Pick::Quit));
     Menu { look, lines }
 }
 
@@ -144,33 +221,68 @@ pub fn build(state: &State) -> Menu {
 mod tests {
     use super::*;
 
-    fn mac(id: &str, detail: &str) -> Mac {
+    fn mac(id: &str, standing: Standing) -> Mac {
         Mac {
             id: id.into(),
             name: format!("{id}-mini"),
-            detail: detail.into(),
+            standing,
+            known: standing != Standing::New,
         }
     }
 
-    fn titles(menu: &Menu) -> Vec<String> {
-        let title = |line: &Line| match line {
-            Line::Item { title, detail, .. } => match detail {
-                Some(detail) => format!("{title} ({detail})"),
-                None => title.clone(),
-            },
-            Line::Heading(title) => format!("# {title}"),
-            Line::Separator => "—".to_owned(),
-        };
-        menu.lines.iter().map(title).collect()
+    fn state(standings: &[Standing]) -> State {
+        let ids = ["a", "b", "c"];
+        State {
+            update: None,
+            macs: Ok(ids
+                .iter()
+                .zip(standings)
+                .map(|(id, standing)| mac(id, *standing))
+                .collect()),
+            this_mac: None,
+        }
     }
 
-    /// What each line does.
-    fn picks(menu: &Menu) -> Vec<Option<Pick>> {
-        let pick = |line: &Line| match line {
-            Line::Item { key, .. } => Pick::from_key(key),
-            _ => None,
+    fn ready() -> Phase {
+        Phase::Ready([100, 64, 0, 1].into())
+    }
+
+    /// The menu as text: the header with `#`, what is at the right end or below in parentheses.
+    fn shown(lines: &[Line]) -> Vec<String> {
+        let with = |title: &str, detail: &Option<String>| match detail {
+            Some(detail) => format!("{title} ({detail})"),
+            None => title.to_owned(),
         };
-        menu.lines.iter().map(pick).collect()
+        let line = |line: &Line| match line {
+            Line::Header {
+                title,
+                detail,
+                wrong,
+            } => {
+                let sign = if *wrong { "! " } else { "" };
+                format!("# {sign}{}", with(title, detail))
+            }
+            Line::Item { title, detail, .. } => with(title, detail),
+            Line::Submenu { title, lines } => format!("{title} > {}", shown(lines).join(", ")),
+            Line::Separator => "—".to_owned(),
+        };
+        lines.iter().map(line).collect()
+    }
+
+    fn top(state: &State) -> String {
+        shown(&build(state).lines).remove(0)
+    }
+
+    /// What the line with this title does.
+    fn pick(menu: &Menu, wanted: &str) -> Option<Pick> {
+        fn find(lines: &[Line], wanted: &str) -> Option<Pick> {
+            lines.iter().find_map(|line| match line {
+                Line::Item { key, title, .. } if title == wanted => Pick::from_key(key),
+                Line::Submenu { lines, .. } => find(lines, wanted),
+                _ => None,
+            })
+        }
+        find(&menu.lines, wanted)
     }
 
     #[test]
@@ -178,6 +290,7 @@ mod tests {
         let all = [
             Pick::Update,
             Pick::Host("n1:x".into()),
+            Pick::Restart("n1:x".into()),
             Pick::ThisMac,
             Pick::Open,
             Pick::Settings,
@@ -188,71 +301,121 @@ mod tests {
         }
         assert_eq!(Pick::from_key(""), None);
         assert_eq!(Pick::from_key("other"), None);
-    }
-
-    fn state() -> State {
-        State {
-            update: None,
-            macs: Ok(vec![mac("a", "Ready"), mac("b", "Offline")]),
-            this_mac: None,
-        }
+        assert_eq!(Pick::from_key("other:n1"), None);
     }
 
     #[test]
-    fn lists_macs_between_the_update_and_the_rest() {
-        let mut state = state();
+    fn state_first_then_the_macs_then_the_rest() {
+        let mut state = state(&[Standing::Ready, Standing::New, Standing::Offline]);
         let menu = build(&state);
         assert_eq!(
-            titles(&menu),
+            shown(&menu.lines),
             [
+                "# 1 Mac ready",
+                "—",
                 "a-mini (Ready)",
-                "b-mini (Offline)",
+                "b-mini (New)",
+                "c-mini (Offline)",
                 "—",
                 "Open Porthole",
-                "Settings…",
+                "Restart > a-mini…, c-mini…",
+                "—",
                 "Check for Updates…",
+                "Settings…",
                 "—",
                 "Quit Porthole"
             ]
         );
-        assert_eq!(picks(&menu)[1], Some(Pick::Host("b".into())));
-        assert_eq!(picks(&menu)[5], Some(Pick::Update));
-        assert_eq!(picks(&menu)[7], Some(Pick::Quit));
+        assert_eq!(pick(&menu, "b-mini"), Some(Pick::Host("b".into())));
+        assert_eq!(pick(&menu, "c-mini…"), Some(Pick::Restart("c".into())));
+        assert_eq!(pick(&menu, "Check for Updates…"), Some(Pick::Update));
+        assert_eq!(pick(&menu, "Quit Porthole"), Some(Pick::Quit));
         assert!(!menu.look.badge);
         state.update = Some("1.2.0".into());
         let menu = build(&state);
-        assert_eq!(
-            titles(&menu)[..3],
-            ["Update to 1.2.0…", "—", "a-mini (Ready)"]
-        );
-        assert_eq!(picks(&menu)[0], Some(Pick::Update));
+        assert_eq!(pick(&menu, "Update to 1.2.0…"), Some(Pick::Update));
         // Only one line about updates.
-        assert!(!titles(&menu).contains(&"Check for Updates…".to_owned()));
+        assert_eq!(pick(&menu, "Check for Updates…"), None);
         assert!(menu.look.badge);
     }
 
     #[test]
-    fn this_mac_part_only_with_a_status() {
-        let mut state = state();
-        assert!(!titles(&build(&state)).contains(&"# This Mac".to_owned()));
-        state.this_mac = Some((Phase::Ready([100, 64, 0, 1].into()), None));
-        let menu = build(&state);
-        let titles = titles(&menu);
-        let at = titles.iter().position(|t| t == "# This Mac").unwrap();
-        assert_eq!(titles[at + 1], "Ready");
-        assert_eq!(titles[at + 2], "—");
-        assert_eq!(picks(&menu)[at + 1], Some(Pick::ThisMac));
+    fn the_top_says_what_matters_most() {
+        use Standing::*;
+        for (standings, expected) in [
+            (&[Ready, Ready, New][..], "# 2 Macs ready"),
+            (&[Open, Ready], "# Connected to a-mini"),
+            (&[Open, Open], "# Connected to 2 Macs"),
+            (&[Open, Connecting], "# Connecting to b-mini…"),
+            (
+                &[New, Offline],
+                "# No Mac ready (Connect to a new one to compare its code)",
+            ),
+            (
+                &[Offline, Offline],
+                "# No Mac ready (They are off, asleep or without internet)",
+            ),
+        ] {
+            assert_eq!(top(&state(standings)), expected);
+        }
     }
 
     #[test]
-    fn the_icon_fills_while_somebody_is_here() {
-        let mut state = state();
+    fn this_mac_only_with_a_status() {
+        let mut state = state(&[Standing::Ready]);
+        assert_eq!(pick(&build(&state), "This Mac…"), None);
+        let sign_in = Phase::SignIn("https://example.com".into());
+        for (phase, expected) in [
+            (ready(), "This Mac… (Ready)"),
+            (Phase::Joining, "This Mac… (Starting…)"),
+            (sign_in, "This Mac… (Not signed in)"),
+        ] {
+            state.this_mac = Some((phase, None));
+            let menu = build(&state);
+            assert!(shown(&menu.lines).contains(&expected.to_owned()));
+            assert_eq!(pick(&menu, "This Mac…"), Some(Pick::ThisMac));
+        }
+    }
+
+    #[test]
+    fn a_visitor_fills_the_icon_and_comes_first() {
+        let mut state = state(&[Standing::Open]);
         assert_eq!(build(&state).look.glyph, Glyph::Ring);
         let visitor = "alice@example.com on alices-macbook";
-        state.this_mac = Some((Phase::Ready([100, 64, 0, 1].into()), Some(visitor.into())));
+        state.this_mac = Some((ready(), Some(visitor.into())));
         let menu = build(&state);
         assert_eq!(menu.look.glyph, Glyph::Connected);
-        assert!(titles(&menu).contains(&format!("Connected: {visitor}")));
+        assert_eq!(
+            top(&state),
+            format!("# Somebody is connected to this Mac ({visitor})")
+        );
+        assert!(shown(&menu.lines).contains(&"This Mac… (Connected)".to_owned()));
+    }
+
+    #[test]
+    fn without_macs_the_basics_remain() {
+        let state = State {
+            update: None,
+            macs: Err(NoMacs {
+                title: "Porthole can’t find your Macs",
+                detail: Some("Open Porthole to see why"),
+                wrong: true,
+            }),
+            this_mac: None,
+        };
+        assert_eq!(
+            shown(&build(&state).lines),
+            [
+                "# ! Porthole can’t find your Macs (Open Porthole to see why)",
+                "—",
+                "Open Porthole",
+                "—",
+                "Check for Updates…",
+                "Settings…",
+                "—",
+                "Quit Porthole"
+            ]
+        );
     }
 
     #[test]
@@ -272,28 +435,5 @@ mod tests {
         ] {
             assert!(!opens_this_mac(other), "{other}");
         }
-    }
-
-    #[test]
-    fn without_tailscale_the_basics_remain() {
-        let state = State {
-            update: None,
-            macs: Err("Tailscale isn’t connected".into()),
-            this_mac: None,
-        };
-        let menu = build(&state);
-        assert_eq!(
-            titles(&menu),
-            [
-                "Tailscale isn’t connected",
-                "—",
-                "Open Porthole",
-                "Settings…",
-                "Check for Updates…",
-                "—",
-                "Quit Porthole"
-            ]
-        );
-        assert_eq!(picks(&menu)[0], None);
     }
 }
