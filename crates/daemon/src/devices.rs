@@ -1,10 +1,11 @@
 //! The devices whose user has logged in to this Mac once.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::IpAddr,
     path::PathBuf,
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -19,6 +20,9 @@ pub struct Config {
     file: PathBuf,
     /// Whether a device that has never been here may see the login page or the lock screen.
     allow_new: bool,
+    /// How often devices that nobody has logged in from may end the session of another one in `new_take_over_minutes`.
+    new_take_overs: usize,
+    new_take_over_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +35,8 @@ struct Device {
 pub struct Devices {
     config: Config,
     paired: Mutex<BTreeMap<Identity, Device>>,
+    /// When new devices ended the sessions of others.
+    taken: Mutex<VecDeque<Instant>>,
 }
 
 impl Devices {
@@ -45,6 +51,7 @@ impl Devices {
         Ok(Self {
             config,
             paired: Mutex::new(paired),
+            taken: Mutex::default(),
         })
     }
 
@@ -54,6 +61,23 @@ impl Devices {
             self.config.allow_new || paired.contains_key(&device),
             "this device is not paired with the host, which accepts no new ones"
         );
+        Ok(())
+    }
+
+    /// Whether `device` may end the session of another one. One whose user has logged in before always may.
+    pub fn may_take_over(&self, device: Identity) -> Result<()> {
+        let paired = self.paired.lock().unwrap_or_else(PoisonError::into_inner);
+        if paired.contains_key(&device) {
+            return Ok(());
+        }
+        let period = Duration::from_secs(u64::from(self.config.new_take_over_minutes) * 60);
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        taken.retain(|at| at.elapsed() < period);
+        ensure!(
+            taken.len() < self.config.new_take_overs,
+            "somebody else uses that Mac, and new devices have interrupted them too often; try again in some minutes"
+        );
+        taken.push_back(Instant::now());
         Ok(())
     }
 
@@ -79,7 +103,12 @@ pub mod tests {
     use super::*;
 
     pub fn config(file: PathBuf, allow_new: bool) -> Config {
-        Config { file, allow_new }
+        Config {
+            file,
+            allow_new,
+            new_take_overs: 2,
+            new_take_over_minutes: 10,
+        }
     }
 
     #[test]
@@ -97,6 +126,12 @@ pub mod tests {
         devices.check(device).unwrap();
         let other = Identity::try_from("8".repeat(64)).unwrap();
         assert!(devices.check(other).is_err());
+        // A new device cannot keep somebody out, but one that is known can always come back.
+        for _ in 0..2 {
+            devices.may_take_over(other).unwrap();
+        }
+        assert!(devices.may_take_over(other).is_err());
+        devices.may_take_over(device).unwrap();
         fs::write(&file, "nonsense").unwrap();
         assert!(load(true).is_err());
         fs::remove_file(&file).unwrap();

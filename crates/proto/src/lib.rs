@@ -3,7 +3,7 @@
 //! Every message is a kind (1 byte), a length (4 bytes, little-endian) and that many bytes. A reader checks the
 //! length against the kind's limit before it reads on, so a hostile peer cannot make it store much.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 /// The viewer must use this version, or at least [`OLDEST`].
 pub const VERSION: u16 = 6;
@@ -21,6 +21,9 @@ pub const HEADER: usize = 5;
 
 /// Longest text in a message. Longer text is cut off.
 const MAX_TEXT: usize = 512;
+
+/// After the viewer's user has ended their password. macOS may take this long to unlock the screen, or to log them in.
+pub const UNLOCKS_WITHIN: Duration = Duration::from_secs(30);
 
 /// Why a message was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -672,6 +675,17 @@ impl Update {
 }
 
 impl Input {
+    /// Whether this can be the end of a password: Return, Enter, or a click, such as on the arrow beside the field.
+    pub fn submits(&self) -> bool {
+        const RETURN: u16 = 36;
+        const ENTER: u16 = 76;
+        match self {
+            Self::Key { code, down, .. } => *down && [RETURN, ENTER].contains(code),
+            Self::Button { down, .. } => *down,
+            _ => false,
+        }
+    }
+
     fn limit(kind: u8) -> Option<usize> {
         Some(match kind {
             KEY | POINTER => 4,

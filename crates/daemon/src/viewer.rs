@@ -5,17 +5,25 @@ use std::{
     fmt, mem,
     net::IpAddr,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail, ensure};
 use mux::Identity;
 use proto::{
-    Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, VERSION, WITH_CURSOR,
+    Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, UNLOCKS_WITHIN,
+    VERSION, WITH_CURSOR,
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
-use tokio::{sync::mpsc::channel, task::JoinSet, time::timeout};
+use tokio::{
+    sync::mpsc::{channel, unbounded_channel},
+    task::JoinSet,
+    time::timeout,
+};
 use tracing::{debug, info, warn};
 
 use crate::{agent::Agents, devices::Devices, guest::Guest};
@@ -28,8 +36,8 @@ const AGENT_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 
 /// Tailscale knows who is at an address at once, so a lookup that takes longer is not waited for.
 const NAME_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 
-/// Pieces that wait for the viewer's network. More than it may ask for at a time.
-const BULK: usize = 256;
+/// How many bytes may wait for the viewer's network: far more than it may ask for at a time, even in many small pieces.
+const MAX_BULK: usize = 64 << 20;
 /// Messages that wait for the agent.
 const WAITING: usize = 64;
 
@@ -85,7 +93,7 @@ struct Host {
     agents: Arc<Agents>,
     devices: Devices,
     /// The viewer that is shown something.
-    current: Mutex<Option<Connection>>,
+    current: Mutex<Option<(Connection, Identity)>>,
     lock_after: u16,
     guest: Mutex<Guest>,
     visits: Visits,
@@ -111,11 +119,18 @@ impl Host {
     }
 
     /// Makes room for `viewer`.
-    fn take_over(&self, viewer: &Connection) {
+    fn take_over(&self, viewer: &Connection, device: Identity) -> Result<()> {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(before) = current.replace(viewer.clone()) {
+        if let Some((before, whose)) = &*current
+            && *whose != device
+            && before.close_reason().is_none()
+        {
+            self.devices.may_take_over(device)?;
+        }
+        if let Some((before, _)) = current.replace((viewer.clone(), device)) {
             before.close(mux::REPLACED.into(), b"another viewer connected");
         }
+        Ok(())
     }
 }
 
@@ -129,10 +144,14 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
     let device = Identity::of_peer(connection)?;
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
     let hello = greet(&mut from_viewer).await;
-    let result = match hello.and_then(|hello| host.devices.check(device).map(|()| hello)) {
+    // Not before the hello, because a new device connects once only to learn who we are.
+    let admitted = hello.and_then(|hello| {
+        host.devices.check(device)?;
+        host.take_over(connection, device)?;
+        Ok(hello)
+    });
+    let result = match admitted {
         Ok(hello) => {
-            // Not before, because a new device connects once only to learn who we are.
-            host.take_over(connection);
             let number = host.guest().arrive(device);
             let streams = (&mut to_viewer, &mut from_viewer);
             let result = pictures(connection, host, (device, number), hello, streams).await;
@@ -240,7 +259,20 @@ async fn pictures(
     host.visited(number, Some(&visitor));
     mux::write(to_viewer, &ToViewer::Welcome { size }).await?;
 
-    let (send_bulk, bulk) = channel(BULK);
+    let (send_bulk, bulk) = channel(1);
+    let (waiting_bulk, mut bulk_queue) = unbounded_channel();
+    let queued = AtomicUsize::new(0);
+    let to_network = async {
+        while let Some(bulk) = bulk_queue.recv().await {
+            let weight = weight(&bulk);
+            send_bulk.send(bulk).await?;
+            queued.fetch_sub(weight, Ordering::Relaxed);
+        }
+        // Others decide when the session ends.
+        std::future::pending().await
+    };
+    // When the viewer's user last ended what may be a password.
+    let submitted = Mutex::new(None);
     let (tell_agent, mut messages) = channel(WAITING);
     // On its own, so that whatever ends the session never leaves half a message before the last one.
     let mut writer = JoinSet::new();
@@ -257,13 +289,13 @@ async fn pictures(
                 FromAgent::Update(update) => {
                     mux::write(to_viewer, &ToViewer::Update(update)).await?;
                 }
+                // Everyone gets to see the login page, but only who knows the password gets to see a user's desktop. The agent has
+                // made sure of that.
+                FromAgent::Open if at_login_page => {}
                 FromAgent::Open => {
                     host.guest().log_in(number);
-                    // Everyone gets to see the login page, but only who knows the password gets to see a user's desktop.
-                    if !at_login_page {
-                        host.devices
-                            .pair(device, connection.remote_address().ip())?;
-                    }
+                    host.devices
+                        .pair(device, connection.remote_address().ip())?;
                 }
                 // An older viewer would not know what that is.
                 FromAgent::Cursor(_) if version < WITH_CURSOR => {}
@@ -281,10 +313,14 @@ async fn pictures(
                 }
                 FromAgent::Bulk(bulk) => {
                     large.log(&bulk);
-                    // Waiting here would hold up the pictures.
-                    if send_bulk.try_send(bulk).is_err() {
-                        bail!("the viewer asked for more than it takes");
-                    }
+                    // Waiting here would hold up the pictures. A viewer asks only for what it has room for, so this much
+                    // waits only for one that does not keep to that.
+                    let waiting = queued.fetch_add(weight(&bulk), Ordering::Relaxed);
+                    ensure!(
+                        waiting < MAX_BULK,
+                        "the viewer asked for more than it takes"
+                    );
+                    let _ = waiting_bulk.send(bulk);
                 }
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
@@ -298,6 +334,10 @@ async fn pictures(
                     tell_agent.send(ToAgent::Shown { sequence }).await?;
                 }
                 FromViewer::Input(input) => {
+                    if input.submits() {
+                        *submitted.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some(Instant::now());
+                    }
                     tell_agent.send(ToAgent::Input(input)).await?;
                 }
                 FromViewer::Clipboard(clipboard) => {
@@ -321,10 +361,14 @@ async fn pictures(
         result = updates => result,
         result = confirmations => result,
         result = mux::send_bulk(connection, bulk) => result,
+        result = to_network => result,
         result = pieces => result,
     };
     if has_left(connection) {
-        tell_agent.send(ToAgent::Lock).await?;
+        // If it is gone already, it locks by itself, and the rest still has to happen.
+        if tell_agent.send(ToAgent::Lock).await.is_err() {
+            debug!("the agent was gone before the viewer left");
+        }
     }
     drop(tell_agent);
     if let Some(written) = timeout(PATIENCE, writer.join_next()).await? {
@@ -334,6 +378,10 @@ async fn pictures(
         }
     }
     if result.is_err() && logged_in(at_login_page, host.agents.on_screen()?) {
+        // Otherwise somebody logged in at the Mac itself, and the next session starts at the lock screen.
+        if by_viewer(*submitted.lock().unwrap_or_else(PoisonError::into_inner)) {
+            host.guest().log_in(number);
+        }
         return Err(LoggedIn.into());
     }
     result
@@ -354,6 +402,20 @@ impl std::error::Error for LoggedIn {}
 /// Whether a session that ended was at the login page, which root has left for a user.
 fn logged_in(at_login_page: bool, on_screen: u32) -> bool {
     at_login_page && on_screen != 0
+}
+
+/// Whether a login is the work of a viewer who ended a password at `submitted`, as far as that can be known.
+fn by_viewer(submitted: Option<Instant>) -> bool {
+    submitted.is_some_and(|at| at.elapsed() < UNLOCKS_WITHIN)
+}
+
+/// What a piece needs while it waits, also if it is very small.
+fn weight(bulk: &Bulk) -> usize {
+    let contents = match bulk {
+        Bulk::Piece { bytes, .. } => bytes.len(),
+        Bulk::Done { .. } => 0,
+    };
+    contents + size_of::<Bulk>()
 }
 
 #[cfg(test)]
@@ -401,7 +463,12 @@ mod tests {
             let devices = Devices::load(devices::tests::config(file, allow_new)).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
             let socket = folder.join("agent.sock");
-            let agents = agent::listen(&agent::Config { socket, console }).unwrap();
+            let agents = agent::listen(&agent::Config {
+                socket,
+                console,
+                identifier: "com.example.agent".into(),
+            })
+            .unwrap();
             let server = mux::host_config(keys, &transport).unwrap();
             let endpoint = Endpoint::server(server, ([127, 0, 0, 1], 0).into()).unwrap();
             let address = endpoint.local_addr().unwrap();
@@ -672,6 +739,43 @@ mod tests {
             sent.unwrap();
             assert!(there.unwrap() == ToAgent::Bulk(piece));
         }
+    }
+
+    /// Many small files are many small pieces, which arrive faster than the network takes them.
+    #[tokio::test]
+    async fn a_flood_of_small_pieces_does_not_end_the_session() {
+        const COUNT: u32 = 20_000;
+        let daemon = Daemon::start("flood", None);
+        let mut agent = daemon.agent().await;
+        let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        let started = FromAgent::Started { size: size() };
+        mux::write(&mut agent, &started).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        for number in 0..COUNT {
+            let bytes = number.to_le_bytes().to_vec();
+            let piece = FromAgent::Bulk(Bulk::Piece { transfer: 1, bytes });
+            mux::write(&mut agent, &piece).await.unwrap();
+        }
+        // Not held up by them.
+        mux::write(&mut agent, &FromAgent::ClipboardReady)
+            .await
+            .unwrap();
+        let ready = mux::read::<ToViewer>(&mut receive).await.unwrap();
+        assert_eq!(ready, ToViewer::ClipboardReady);
+        let mut down = connection.accept_uni().await.unwrap();
+        for number in 0..COUNT {
+            let bytes = number.to_le_bytes().to_vec();
+            let there = mux::read::<Bulk>(&mut down).await.unwrap();
+            assert!(there == Bulk::Piece { transfer: 1, bytes });
+        }
+    }
+
+    #[test]
+    fn a_login_at_the_mac_itself_is_not_the_viewers() {
+        assert!(!by_viewer(None));
+        assert!(by_viewer(Some(Instant::now())));
+        assert!(!by_viewer(Instant::now().checked_sub(UNLOCKS_WITHIN)));
     }
 
     fn offer(text: bool, files: u16) -> Clipboard {

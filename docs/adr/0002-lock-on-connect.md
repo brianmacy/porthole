@@ -61,6 +61,14 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The daemon remembers that the user has logged in. It forgets this 30 s after losing the viewer (`lock_after_seconds`), or at
   once when the user closes the window. A resized window or short interruption therefore does not lock.
 - The agent locks by itself when the time is up, even if the daemon is gone.
+- **Only the agent's clock counts** (since 2026-12-20). If the screen is locked already when a viewer comes back, the agent starts at
+  the lock screen, whatever the daemon remembers.
+- **An unlock counts only if it can be the viewer's** (since 2026-12-20): their user pressed Return or Enter, or clicked, in the 30 s
+  before. If somebody unlocks the Mac in another way, such as at its own keyboard or with Touch ID, the session ends without
+  showing the desktop, the device is not remembered, and the screen locks again after `lock_after_seconds`. The same holds for a login
+  at the login page: the next session then starts at the lock screen. macOS does not say who typed, so a viewer who presses Return
+  just before somebody at the Mac unlocks it still gets in.
+- macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host

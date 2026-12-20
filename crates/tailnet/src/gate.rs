@@ -3,22 +3,33 @@
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::Arc,
+    pin::Pin,
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-use tailscale::Device;
+use anyhow::Result;
+use tokio::time::timeout;
 use tracing::{info, warn};
 
 /// Look the user up again after this long, because an address can change hands.
 const RECHECK: Duration = Duration::from_secs(5);
+/// Until then, what is known counts while the next lookup runs.
+const OUTDATED: Duration = Duration::from_secs(30);
+/// A lookup that takes longer has failed.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// Forget everyone when more addresses than this are remembered.
 const MAX_KNOWN: usize = 1024;
 
+/// Finds the login name of whoever is at an address, or that no user is, such as at a tagged device.
+pub type LoginOf = Box<
+    dyn Fn(IpAddr) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>> + Send + Sync,
+>;
+
 pub struct Gate {
-    device: Arc<Device>,
+    login_of: LoginOf,
     allowed: Vec<String>,
-    known: HashMap<IpAddr, (Instant, Verdict)>,
+    known: Mutex<HashMap<IpAddr, (Instant, Verdict)>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,46 +38,78 @@ enum Verdict {
     Refused(String),
 }
 
+/// What is known about an address without a lookup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// Whether it is heard.
+    Yes(bool),
+    /// The same, but it is time for another lookup.
+    Outdated(bool),
+    No,
+}
+
 impl Gate {
-    pub fn new(device: Arc<Device>, allowed: Vec<String>) -> Self {
+    pub fn new(login_of: LoginOf, allowed: Vec<String>) -> Self {
         Self {
-            device,
+            login_of,
             allowed,
-            known: HashMap::new(),
+            known: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<IpAddr, (Instant, Verdict)>> {
+        // Every change is complete before anything can panic.
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Never waits.
+    pub fn known(&self, ip: IpAddr) -> Known {
+        let known = self.lock();
+        let Some((checked, verdict)) = known.get(&ip) else {
+            return Known::No;
+        };
+        let admitted = matches!(verdict, Verdict::Allowed(_));
+        match checked.elapsed() {
+            age if age < RECHECK => Known::Yes(admitted),
+            age if age < OUTDATED => Known::Outdated(admitted),
+            _ => Known::No,
         }
     }
 
     /// Whether to listen to `ip`. Anything unknown is refused.
-    pub async fn admits(&mut self, ip: IpAddr) -> bool {
-        if let Some((checked, verdict)) = self.known.get(&ip)
-            && checked.elapsed() < RECHECK
-        {
-            return matches!(verdict, Verdict::Allowed(_));
+    pub async fn admits(&self, ip: IpAddr) -> bool {
+        match self.known(ip) {
+            Known::Yes(admitted) => admitted,
+            Known::Outdated(_) | Known::No => self.look_up(ip).await,
         }
-        let verdict = self.look_up(ip).await;
+    }
+
+    /// Asks again, and remembers the answer.
+    pub async fn look_up(&self, ip: IpAddr) -> bool {
+        let verdict = self.verdict(ip).await;
         let admitted = matches!(verdict, Verdict::Allowed(_));
-        if self.known.get(&ip).is_none_or(|(_, old)| *old != verdict) {
+        let mut known = self.lock();
+        if known.get(&ip).is_none_or(|(_, old)| *old != verdict) {
             match &verdict {
                 Verdict::Allowed(user) => info!(%ip, user, "allowed"),
                 Verdict::Refused(reason) => warn!(%ip, reason, "refused"),
             }
         }
-        if self.known.len() >= MAX_KNOWN {
-            self.known.clear();
+        if known.len() >= MAX_KNOWN {
+            known.clear();
         }
-        self.known.insert(ip, (Instant::now(), verdict));
+        known.insert(ip, (Instant::now(), verdict));
         admitted
     }
 
-    async fn look_up(&self, ip: IpAddr) -> Verdict {
-        match self.device.user_by_tailnet_ip(ip).await {
-            Ok(Some(user)) if is_allowed(&self.allowed, &user.login_name) => {
-                Verdict::Allowed(user.login_name)
-            }
-            Ok(Some(user)) => Verdict::Refused(format!("{} is not on the list", user.login_name)),
+    async fn verdict(&self, ip: IpAddr) -> Verdict {
+        match timeout(PATIENCE, (self.login_of)(ip)).await {
+            Ok(Ok(Some(login))) if is_allowed(&self.allowed, &login) => Verdict::Allowed(login),
+            Ok(Ok(Some(login))) => Verdict::Refused(format!("{login} is not on the list")),
             // Such as a tagged device.
-            Ok(None) => Verdict::Refused("no user".to_owned()),
-            Err(e) => Verdict::Refused(format!("lookup failed: {e}")),
+            Ok(Ok(None)) => Verdict::Refused("no user".to_owned()),
+            Ok(Err(e)) => Verdict::Refused(format!("lookup failed: {e}")),
+            Err(_) => Verdict::Refused("the lookup took too long".to_owned()),
         }
     }
 }

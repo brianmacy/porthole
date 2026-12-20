@@ -17,6 +17,7 @@ pub mod power;
 pub mod preferences;
 pub mod session;
 pub mod settings;
+pub mod signature;
 pub mod status_item;
 pub mod window;
 

@@ -17,7 +17,8 @@
    locked. The message that opens the clipboard exists only in the direction from host to viewer.
 4. **Passwords go to the host, never back.** Copying a password from your own password manager and pasting it on the host is one of
    the most common uses. So the viewer shares what a program has marked as private (`org.nspasteboard.ConcealedType` or
-   `TransientType`), and the host marks it as `ConcealedType` too, so that clipboard histories there can skip it. Private text that
+   `TransientType`), and the host marks it as `ConcealedType` too, so that clipboard histories there can skip it. Another program on the host cannot ask for it by posing as the agent, see
+   [ADR 0011](0011-one-app-for-both-macs.md). Private text that
    is copied on the host cannot be pasted on your Mac. Porthole does not ask before it passes a password on: copying it, going to
    the window and pasting is deliberate enough, and the app that pastes would hang until the answer.
 5. **The mark can come late.** macOS shows other programs the text of about 2 in 100 private copies a moment before its mark. The

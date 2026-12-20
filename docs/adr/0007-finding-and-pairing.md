@@ -28,12 +28,15 @@
 | Somebody who has | gets |
 |---|---|
 | no allowed Tailscale user | nothing; their packets are dropped before any cryptography |
-| an allowed user's device or Tailscale login | the login page or the lock screen, and can end a running session by connecting. With `allow_new: false`, nothing without a remembered key |
+| an allowed user's device or Tailscale login | the login page or the lock screen, and can end a running session by connecting; a new device only 3 times in 10 minutes (`new_take_overs`). With `allow_new: false`, nothing without a remembered key |
 | that and the macOS password | the desktop |
 | control over another device on the tailnet | can announce itself as a host. The viewer treats it as new and shows its code, so compare it before typing a password |
 
-Known gap: if somebody logs in at the Mac itself while a new device watches the login page, that device sees the desktop and is
-remembered.
+If somebody logs in or unlocks at the Mac itself while a device watches, that device does not see the desktop and is not remembered,
+unless its user pressed Return or clicked in the 30 s before ([ADR 0002](0002-lock-on-connect.md#in-the-product)).
+
+`allow_new` stays on after the first device was remembered. Otherwise a second Mac, or a new one after the old one broke, could be
+added only with a file on the host.
 
 ## Results
 

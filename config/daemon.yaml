@@ -4,7 +4,7 @@ log: warn,rdd=info,tailnet=info,ts_runtime::path=info
 choices: choices.yaml               # who may connect; written by Porthole's settings
 status: state/status.yaml           # for Porthole's settings; written by rdd
 tailnet:
-  auth_key_file: keys/auth-key      # joins without signing in, if it exists; delete it afterwards
+  auth_key_file: keys/auth-key      # joins without signing in, if it exists; rdd deletes it afterwards
   state_file: state/node.json       # the node's own keys
   port: 4500
   udp_port: 41642                   # fixed, so that a router can have a rule for it; the Tailscale app uses 41641
@@ -17,12 +17,16 @@ devices:
   # A new device of an allowed user sees the login page or the lock screen, and is remembered once its user has logged in.
   # With `false`, only remembered devices get that far.
   allow_new: true
+  # So often may new devices end the session of another one in so many minutes. Remembered devices always may.
+  new_take_overs: 3
+  new_take_over_minutes: 10
 transport:
   mtu: 1252                         # fits Tailscale's 1280-byte packets
   idle_timeout_ms: 10000
 agent:
   socket: state/agent.sock
   console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen
+  identifier: io.github.brianmacy.remote-desktop-agent  # its name in its signature
 # SSH, if it is among the choices, by macOS's own sshd. It asks for the key or the password of a macOS user as always, and
 # never listens on a port itself.
 ssh:

@@ -8,7 +8,7 @@ use std::{
     fs,
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tailscale::{AuthState, Device};
 use tracing::{info, warn};
 
-use crate::gate::Gate;
+use crate::gate::{Gate, LoginOf};
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
 
 /// How long the node may take to end. The router may need a moment to close the port.
@@ -107,11 +107,26 @@ pub async fn join(
     // The node has an address only once it has joined.
     device.ipv4_addr().await?;
     info!("joined");
+    if let Some(file) = config.auth_key_file.as_deref() {
+        remove_auth_key(file);
+    }
     Ok(Tailnet {
         device,
         config: config.clone(),
         allowed_users: identity.allowed_users,
     })
+}
+
+/// It has done its work, and whoever finds it later could add devices to the tailnet.
+fn remove_auth_key(file: &Path) {
+    match fs::remove_file(file) {
+        Ok(()) => info!("removed the auth key, which is not needed any more"),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => warn!(
+            "remove {}, which is not needed any more: {e}",
+            file.display()
+        ),
+    }
 }
 
 impl Tailnet {
@@ -145,7 +160,15 @@ impl Tailnet {
     }
 
     fn gate(&self) -> Gate {
-        Gate::new(self.device.clone(), self.allowed_users.clone())
+        let device = self.device.clone();
+        let login_of: LoginOf = Box::new(move |ip| {
+            let device = device.clone();
+            Box::pin(async move {
+                let user = device.user_by_tailnet_ip(ip).await?;
+                Ok(user.map(|user| user.login_name))
+            })
+        });
+        Gate::new(login_of, self.allowed_users.clone())
     }
 
     /// Who is at `ip`, for people: their login and the name of their machine, as far as Tailscale knows them.
@@ -173,6 +196,16 @@ fn describe(login: Option<&str>, machine: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_auth_key_goes_once_it_was_used() {
+        let file = std::env::temp_dir().join(format!("tailnet-{}-auth-key", std::process::id()));
+        fs::write(&file, "x").unwrap();
+        remove_auth_key(&file);
+        assert!(!file.exists());
+        // As on every later start.
+        remove_auth_key(&file);
+    }
 
     #[test]
     fn a_visitor_is_described_with_what_is_known() {
