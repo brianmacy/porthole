@@ -42,6 +42,34 @@ const PENCIL: f64 = 20.0;
 /// Width of the light beside "Ready".
 const LAMP: f64 = 9.0;
 
+/// How it stands with a Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Its screen is in a window.
+    Open,
+    /// It is asked for its code, or the user compares it.
+    Connecting,
+    /// One click connects.
+    Ready,
+    /// The user has not compared its code yet.
+    New,
+    /// Nobody is there.
+    Offline,
+}
+
+impl Standing {
+    /// In a word, for the user.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Connecting => "Connecting…",
+            Self::Ready => "Ready",
+            Self::New => "New",
+            Self::Offline => "Offline",
+        }
+    }
+}
+
 /// One Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -51,12 +79,8 @@ pub struct Item {
     pub name: String,
     /// What it calls itself, if the user has given it another name.
     pub real_name: Option<String>,
-    /// Its state in a few words.
-    pub detail: String,
-    /// Whether anybody is there.
-    pub online: bool,
-    /// Whether one click connects: its state gets a light.
-    pub ready: bool,
+    /// How it stands with it.
+    pub standing: Standing,
     /// Whether it can be restarted and forgotten.
     pub known: bool,
 }
@@ -426,7 +450,7 @@ impl Parts {
     }
 
     fn item(&self, main: MainThreadMarker, tag: isize, item: &Item) -> Retained<NSView> {
-        let image = porthole::image(item.online, &item.id, PICTURE);
+        let image = porthole::image(item.standing != Standing::Offline, &item.id, PICTURE);
         let target: &AnyObject = &self.controller;
         // SAFETY: the controller implements `connect:` for a button, and lives as long as the window.
         let button = unsafe {
@@ -440,9 +464,9 @@ impl Parts {
         button.setTag(tag);
         button.setBordered(false);
         button.setImagePosition(NSCellImagePosition::ImageAbove);
-        let details = [item.real_name.as_deref(), Some(&item.detail)];
+        let details = [item.real_name.as_deref(), Some(item.standing.word())];
         let details = details.into_iter().flatten().collect::<Vec<_>>();
-        let lit = item.ready.then(|| details.len() - 1);
+        let lit = (item.standing == Standing::Ready).then(|| details.len() - 1);
         // All names at the same height.
         let blank = item.real_name.is_none().then_some(" ");
         let lines: Vec<_> = details.iter().copied().chain(blank).collect();

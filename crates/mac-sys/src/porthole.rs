@@ -1,7 +1,10 @@
 //! Draws a porthole: the sea behind yellow brass, or a steel cover when nobody is there. Also the app's icon, and the picture behind
 //! the disk image's window.
 
-use std::{f64::consts::TAU, ptr::null_mut};
+use std::{
+    f64::consts::TAU,
+    ptr::{NonNull, null_mut},
+};
 
 use anyhow::{Context, Result};
 use block2::RcBlock;
@@ -34,6 +37,8 @@ const YELLOW_ON_DARK: u32 = 0xfb_de_4a;
 /// The edge of a small yellow thing.
 const YELLOW_LINE: u32 = 0xb3_86_00;
 const YELLOW_LINE_ON_DARK: u32 = 0xbf_92_00;
+const ALERT: u32 = 0xbf_2a_22;
+const ALERT_ON_DARK: u32 = 0xff_6b_5e;
 const INK: u32 = 0x1d_1d_1f;
 const INK_ON_DARK: u32 = 0xf5_f5_f7;
 const BRASS_LIGHT: u32 = 0xff_f3_b0;
@@ -160,6 +165,8 @@ pub(crate) enum Tint {
     Blue,
     Yellow,
     YellowLine,
+    /// Something is wrong. Always with a sign and words.
+    Alert,
 }
 
 impl Tint {
@@ -173,7 +180,21 @@ impl Tint {
             (Tint::Yellow, true) => YELLOW_ON_DARK,
             (Tint::YellowLine, false) => YELLOW_LINE,
             (Tint::YellowLine, true) => YELLOW_LINE_ON_DARK,
+            (Tint::Alert, false) => ALERT,
+            (Tint::Alert, true) => ALERT_ON_DARK,
         })
+    }
+
+    /// The color that follows whatever it is drawn on.
+    pub(crate) fn adaptive(self) -> Retained<NSColor> {
+        let provider = RcBlock::new(move |appearance: NonNull<NSAppearance>| {
+            // SAFETY: AppKit passes a valid appearance for the time of the call.
+            let dark = is_dark_in(unsafe { appearance.as_ref() });
+            let color = Retained::autorelease_return(self.color(dark));
+            NonNull::new(color).expect("a color")
+        });
+        // SAFETY: the block returns an autoreleased color, as AppKit asks, and holds only a number.
+        unsafe { NSColor::colorWithName_dynamicProvider(None, &provider) }
     }
 }
 
@@ -194,9 +215,13 @@ pub(crate) fn lamp(side: f64) -> Retained<NSImage> {
 
 /// Whether what is being drawn now is drawn on something dark.
 pub(crate) fn is_dark() -> bool {
+    is_dark_in(&NSAppearance::currentDrawingAppearance())
+}
+
+fn is_dark_in(appearance: &NSAppearance) -> bool {
     // SAFETY: immutable constants.
     let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
-    NSAppearance::currentDrawingAppearance()
+    appearance
         .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names))
         .is_some_and(|best| &*best == names[1])
 }

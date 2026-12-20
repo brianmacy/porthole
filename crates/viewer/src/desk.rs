@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Error, Result};
 use mac_sys::{
     app,
-    devices::{Choice, Contents, Devices, Item},
+    devices::{Choice, Contents, Devices, Item, Standing},
     input, keyboard, login_item, preferences,
     settings::{
         self, Button, Control, Group, Id, Mark, Page, Pane, Row, Settings as SettingsWindow,
@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 use crate::{
     Config,
     known::Known,
-    menu_bar::{self, Mac, Pick},
+    menu_bar::{self, Mac, NoMacs, Pick},
     restart,
     session::{self, Name, Session, Target},
     settings::Settings,
@@ -263,6 +263,7 @@ impl Desk {
                 Some(Pick::Update) => self.choose_update(),
                 None => {}
                 Some(Pick::Host(id)) => self.connect(&id),
+                Some(Pick::Restart(id)) => self.ask_restart(id),
                 Some(Pick::ThisMac) => {
                     self.pane = THIS_MAC;
                     self.open_settings();
@@ -1077,10 +1078,11 @@ impl Desk {
                 .map(|item| Mac {
                     id: item.id,
                     name: item.name,
-                    detail: item.detail,
+                    standing: item.standing,
+                    known: item.known,
                 })
                 .collect()),
-            Contents::Message { title, .. } => Err(title),
+            Contents::Message { .. } => Err(why_no_macs(self.found.as_ref())),
         };
         let this_mac = self
             .config
@@ -1132,24 +1134,22 @@ impl Desk {
         };
         let items = tailnet.hosts.iter().map(|host| {
             let known = self.known.key(&host.id).is_some();
-            let detail = if self.sessions.contains_key(&host.id) {
-                "Open"
+            let standing = if self.sessions.contains_key(&host.id) {
+                Standing::Open
             } else if self.meeting.contains(&host.id) {
-                "Connecting…"
+                Standing::Connecting
             } else if !host.online {
-                "Offline"
+                Standing::Offline
             } else if known {
-                "Ready"
+                Standing::Ready
             } else {
-                "New"
+                Standing::New
             };
             Item {
                 id: host.id.clone(),
                 name: self.name(host).to_owned(),
                 real_name: self.settings.name(&host.id).map(|_| host.name.clone()),
-                detail: detail.to_owned(),
-                online: host.online,
-                ready: detail == "Ready",
+                standing,
                 known,
             }
         });
@@ -1232,6 +1232,27 @@ fn no_macs(
                 false,
             )
         }
+    }
+}
+
+/// The same for the menu, which has less room.
+fn why_no_macs(found: Option<&Result<Option<Tailnet>>>) -> NoMacs {
+    let (title, detail) = match found {
+        None => ("Looking for your Macs…", None),
+        Some(Err(_)) => (
+            "Porthole can’t find your Macs",
+            Some("Open Porthole to see why"),
+        ),
+        Some(Ok(None)) => (
+            "Tailscale isn’t connected",
+            Some("Porthole finds your Macs through it"),
+        ),
+        Some(Ok(Some(_))) => ("No Macs yet", Some("Open Porthole to set up the first one")),
+    };
+    NoMacs {
+        title,
+        detail,
+        wrong: matches!(found, Some(Err(_))),
     }
 }
 

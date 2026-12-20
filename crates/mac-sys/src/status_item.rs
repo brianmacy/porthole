@@ -12,15 +12,24 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSBezierPath, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSImageCacheMode, NSLineCapStyle, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength, NSWindingRule, NSWorkspace,
+    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSBezierPath, NSBitmapImageRep,
+    NSColor, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageCacheMode, NSLineCapStyle,
+    NSMenu, NSMenuDelegate, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSStatusBar, NSStatusItem, NSTextAlignment, NSTextTab, NSVariableStatusItemLength, NSView,
+    NSWindingRule, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGContext;
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSMutableAttributedString, NSObject, NSObjectProtocol, NSRange,
+    NSString, ns_string,
+};
 
-use crate::porthole::{Tint, is_dark};
+use crate::{
+    porthole::{Tint, is_dark},
+    window::{SIGN, label, warning},
+};
 
 /// Width and height of the icon in points, as macOS's own.
 const SIDE: f64 = 18.0;
@@ -100,19 +109,31 @@ impl Bar {
 /// One line of the menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
-    /// Can be chosen if `enabled`. `detail` is a second, smaller line.
+    /// How things stand, at the top. Cannot be chosen.
+    Header {
+        /// In a few words.
+        title: String,
+        /// Below the title, smaller.
+        detail: Option<String>,
+        /// Whether something is wrong.
+        wrong: bool,
+    },
+    /// Does something.
     Item {
         /// Comes back in [`Choice::Picked`].
         key: String,
         /// What it says.
         title: String,
-        /// Below the title, smaller.
+        /// Quieter, at the right end.
         detail: Option<String>,
-        /// Whether it can be chosen.
-        enabled: bool,
     },
-    /// The title of the lines that follow.
-    Heading(String),
+    /// Opens a menu of its own.
+    Submenu {
+        /// What it says.
+        title: String,
+        /// What is in it.
+        lines: Vec<Line>,
+    },
     /// A line between groups.
     Separator,
 }
@@ -358,6 +379,8 @@ impl StatusItem {
             item.setVisible(false);
             let menu = NSMenu::new(main);
             menu.setAutoenablesItems(false);
+            // Nothing is ever ticked, so the titles start at the edge, below the header.
+            menu.setShowsStateColumn(false);
             menu.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
             item.setMenu(Some(&menu));
             if let Some(button) = item.button(main) {
@@ -404,18 +427,37 @@ impl Parts {
         self.menu.removeAllItems();
         let mut keys = self.controller.ivars().keys.borrow_mut();
         keys.clear();
+        self.add(main, &self.menu, lines, &mut keys);
+        // An open menu keeps the height of the lines taken out until it is asked for its size.
+        self.menu.size();
+    }
+
+    fn add(&self, main: MainThreadMarker, menu: &NSMenu, lines: &[Line], keys: &mut Vec<String>) {
+        let edge = detail_edge(lines);
         for line in lines {
             let item = match line {
                 Line::Separator => NSMenuItem::separatorItem(main),
-                Line::Heading(title) => {
-                    NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(title), main)
-                }
-                Line::Item {
-                    key,
+                Line::Header {
                     title,
                     detail,
-                    enabled,
+                    wrong,
                 } => {
+                    let item = NSMenuItem::new(main);
+                    item.setView(Some(&header(main, title, detail.as_deref(), *wrong)));
+                    item.setEnabled(false);
+                    item
+                }
+                Line::Submenu { title, lines } => {
+                    let title = NSString::from_str(title);
+                    let submenu = NSMenu::initWithTitle(NSMenu::alloc(main), &title);
+                    submenu.setAutoenablesItems(false);
+                    self.add(main, &submenu, lines, keys);
+                    let item = NSMenuItem::new(main);
+                    item.setTitle(&title);
+                    item.setSubmenu(Some(&submenu));
+                    item
+                }
+                Line::Item { key, title, detail } => {
                     // SAFETY: Controller implements pick: for a menu item.
                     let item = unsafe {
                         NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -427,16 +469,126 @@ impl Parts {
                     };
                     // SAFETY: the controller lives as long as the menu, in the same Parts.
                     unsafe { item.setTarget(Some(&self.controller)) };
-                    item.setSubtitle(detail.as_deref().map(NSString::from_str).as_deref());
-                    item.setEnabled(*enabled);
+                    if let Some(detail) = detail {
+                        item.setAttributedTitle(Some(&with_detail(title, detail, edge)));
+                    }
                     item.setTag(isize::try_from(keys.len()).unwrap_or(isize::MAX));
                     keys.push(key.clone());
                     item
                 }
             };
-            self.menu.addItem(&item);
+            menu.addItem(&item);
         }
     }
+}
+
+/// Width of the header, which is the least width of the menu.
+const WIDTH: f64 = 280.0;
+/// From the edge of the menu to its text.
+const SIDES: f64 = 14.0;
+/// The least distance between a title and its detail, and the least place of the details' right end.
+const DETAIL_GAP: f64 = 28.0;
+const DETAIL_EDGE: f64 = WIDTH - 2.0 * SIDES;
+
+/// How things stand, in words at full strength. An ordinary line that cannot be chosen would be gray.
+fn header(
+    main: MainThreadMarker,
+    title: &str,
+    detail: Option<&str>,
+    wrong: bool,
+) -> Retained<NSView> {
+    // SAFETY: an immutable constant.
+    let bold = NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold });
+    let mut lines = vec![label(main, title, &bold, &NSColor::labelColor())];
+    if let Some(detail) = detail {
+        let small = NSFont::systemFontOfSize(11.0);
+        let quiet = NSColor::secondaryLabelColor();
+        lines.push(label(main, detail, &small, &quiet));
+    }
+    let view = NSView::new(main);
+    let sign = if wrong { SIGN + 6.0 } else { 0.0 };
+    let mut below = 5.0;
+    // A view counts from the bottom.
+    for (number, line) in lines.iter().enumerate().rev() {
+        let room = WIDTH - 2.0 * SIDES - if number == 0 { sign } else { 0.0 };
+        line.setPreferredMaxLayoutWidth(room);
+        let size = line.sizeThatFits(CGSize::new(room, f64::MAX));
+        // A field draws its text 2 points from its edge.
+        let corner = CGPoint::new(SIDES - 2.0, below);
+        line.setFrame(CGRect::new(corner, CGSize::new(room + 4.0, size.height)));
+        view.addSubview(line);
+        if number == 0 && wrong {
+            let corner = CGPoint::new(
+                SIDES + size.width.min(room) + 4.0,
+                below + (size.height - SIGN) / 2.0,
+            );
+            let sign = warning(main);
+            sign.setFrame(CGRect::new(corner, CGSize::new(SIGN, SIGN)));
+            view.addSubview(&sign);
+        }
+        below += size.height + 1.0;
+    }
+    view.setFrameSize(CGSize::new(WIDTH, below + 4.0));
+    view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    view
+}
+
+/// Where the details of these lines end, in points from where the titles start.
+fn detail_edge(lines: &[Line]) -> f64 {
+    lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Item {
+                title,
+                detail: Some(detail),
+                ..
+            } => Some(plain(title).size().width + DETAIL_GAP + plain(detail).size().width),
+            _ => None,
+        })
+        .fold(DETAIL_EDGE, f64::max)
+        .ceil()
+}
+
+/// `text` as macOS draws the title of a line.
+fn plain(text: &str) -> Retained<NSMutableAttributedString> {
+    let text = NSMutableAttributedString::from_nsstring(&NSString::from_str(text));
+    let all = NSRange::new(0, text.length());
+    // SAFETY: a font under the font's key, for the whole text.
+    unsafe {
+        text.addAttribute_value_range(NSFontAttributeName, &NSFont::menuFontOfSize(0.0), all)
+    };
+    text
+}
+
+/// A title with a quieter `detail` that ends at `edge`.
+fn with_detail(title: &str, detail: &str, edge: f64) -> Retained<NSMutableAttributedString> {
+    let text = plain(&format!("{title}\t{detail}"));
+    let style = NSMutableParagraphStyle::new();
+    // SAFETY: no options.
+    let stop = unsafe {
+        NSTextTab::initWithTextAlignment_location_options(
+            NSTextTab::alloc(),
+            NSTextAlignment::Right,
+            edge,
+            &NSDictionary::new(),
+        )
+    };
+    style.setTabStops(Some(&NSArray::from_retained_slice(&[stop])));
+    let all = NSRange::new(0, text.length());
+    let quiet = NSRange::new(
+        title.encode_utf16().count() + 1,
+        detail.encode_utf16().count(),
+    );
+    // SAFETY: a paragraph style and a color under their keys, within the text.
+    unsafe {
+        text.addAttribute_value_range(NSParagraphStyleAttributeName, &style, all);
+        text.addAttribute_value_range(
+            NSForegroundColorAttributeName,
+            &NSColor::secondaryLabelColor(),
+            quiet,
+        );
+    }
+    text
 }
 
 #[cfg(test)]

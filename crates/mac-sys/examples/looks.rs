@@ -7,7 +7,7 @@ use std::{env, fs, path::PathBuf, process, thread, time::Duration};
 use anyhow::{Context, Result};
 use mac_sys::{
     app,
-    devices::{Contents, Devices, Item},
+    devices::{Contents, Devices, Item, Standing},
     porthole,
     settings::{Button, Control, Group, Mark, Page, Pane, Row, Settings},
     status_item::{self, Bar, Glyph, Look},
@@ -60,33 +60,31 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         thread::sleep(Duration::from_millis(500));
         anyhow::Ok(fs::write(folder.join(name), window.picture()?)?)
     };
-    let item = |name: &str, detail: &str, online| Item {
+    let item = |name: &str, standing| Item {
         id: name.to_owned(),
         name: name.to_owned(),
         real_name: None,
-        detail: detail.to_owned(),
-        online,
-        ready: detail == "Ready",
-        known: online,
+        standing,
+        known: matches!(standing, Standing::Open | Standing::Ready),
     };
     let one = Item {
         real_name: Some("basement-mini".to_owned()),
-        ..item("Basement mini", "Ready", true)
+        ..item("Basement mini", Standing::Ready)
     };
     window.show(Contents::Items(vec![one.clone()]));
     save("one.png")?;
     // For the README.
     window.show(Contents::Items(vec![
         one.clone(),
-        item("office-studio", "New", true),
-        item("garage-mini", "Offline", false),
+        item("office-studio", Standing::New),
+        item("garage-mini", Standing::Offline),
     ]));
     save("readme.png")?;
     window.show(Contents::Items(vec![
         one,
-        item("office-mac-studio-with-a-long-name", "New", true),
-        item("render-node", "Connecting…", true),
-        item("garage-mini", "Offline", false),
+        item("office-mac-studio-with-a-long-name", Standing::New),
+        item("render-node", Standing::Connecting),
+        item("garage-mini", Standing::Offline),
     ]));
     save("several.png")?;
     window.show(Contents::Message {

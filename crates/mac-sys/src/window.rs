@@ -20,8 +20,8 @@ use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBox, NSBoxType, NSColor, NSCursor, NSDragOperation,
     NSDraggingDestination, NSDraggingInfo, NSEvent, NSEventMask, NSEventType, NSFont,
-    NSFontWeightSemibold, NSPasteboardTypeFileURL, NSTextAlignment, NSTextField, NSTitlePosition,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSFontWeightSemibold, NSImage, NSImageView, NSPasteboardTypeFileURL, NSTextAlignment,
+    NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics as cg;
@@ -40,7 +40,8 @@ use crate::{
     clipboard,
     cursor::Image,
     drag::{self, Offer, Promise},
-    keyboard, porthole,
+    keyboard,
+    porthole::{self, Tint},
 };
 
 /// Blue, green, red, unused: the order in which the host captures.
@@ -532,6 +533,20 @@ pub(crate) fn label(
     label
 }
 
+/// Width and height of [`warning`].
+pub(crate) const SIGN: f64 = 15.0;
+
+/// The sign that something is wrong, beside words that say what.
+pub(crate) fn warning(main: MainThreadMarker) -> Retained<NSImageView> {
+    let sign = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        ns_string!("exclamationmark.triangle"),
+        Some(ns_string!("Problem")),
+    );
+    let view = NSImageView::imageViewWithImage(&sign.unwrap_or_default(), main);
+    view.setContentTintColor(Some(&Tint::Alert.adaptive()));
+    view
+}
+
 /// What the user can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answers<'a> {
@@ -583,7 +598,8 @@ pub(crate) fn to_front(main: MainThreadMarker, window: &NSWindow) {
 
 /// `answer` gets whether the user chose the first button.
 pub(crate) fn show_alert(alert: &NSAlert, window: &NSWindow, answer: impl FnOnce(bool) + 'static) {
-    window.makeKeyAndOrderFront(None);
+    // It may be about a Mac chosen in the menu bar, while the app is behind others.
+    to_front(alert.mtm(), window);
     let answer = Cell::new(Some(answer));
     let done = RcBlock::new(move |button| {
         if let Some(answer) = answer.take() {
