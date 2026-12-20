@@ -24,7 +24,9 @@ use objc2_foundation::{
 
 use crate::{
     porthole,
-    window::{Question, SIGN, ask, filled, label, new_window, picture, to_front, warning},
+    window::{
+        Question, SIGN, ask, ask_text, filled, label, new_window, picture, to_front, warning,
+    },
 };
 
 const WIDTH: f64 = 520.0;
@@ -428,9 +430,17 @@ impl Settings {
         run_on_main(|main| ask(main, &self.0.get(main).window, &question, answer));
     }
 
-    /// What the window looks like, as a PNG. Needs no permission.
+    /// Asks for one line of text. `answer` gets it only if the user chose the first button.
+    pub fn ask_text(&self, question: Question<'_>, answer: impl FnOnce(String) + Send + 'static) {
+        run_on_main(|main| ask_text(main, &self.0.get(main).window, &question, "", answer));
+    }
+
+    /// What the window looks like, or the question on it, as a PNG. Needs no permission.
     pub fn picture(&self) -> Result<Vec<u8>> {
-        run_on_main(|main| picture(&self.0.get(main).window))
+        run_on_main(|main| {
+            let window = &self.0.get(main).window;
+            picture(window.attachedSheet().as_deref().unwrap_or(window))
+        })
     }
 }
 

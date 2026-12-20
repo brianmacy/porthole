@@ -14,9 +14,10 @@ tailnet:
 keys: keys                          # the host's own key, which rdd makes when it first starts
 devices:
   file: keys/devices.yaml           # written by rdd; remove a device's lines to forget it
-  # A new device of an allowed user sees the login page or the lock screen, and is remembered once its user has logged in.
-  # With `false`, only remembered devices get that far.
-  allow_new: true
+  # The first device of an allowed user sees the login page or the lock screen, and is remembered once its user has logged
+  # in. Each new one after it shows a code of its own, and gets that far only if root has written the code into this file.
+  let_in: let-in
+  let_in_minutes: 15                # a code works for so long, and only until its device is remembered
   # So often may new devices end the session of another one in so many minutes. Remembered devices always may.
   new_take_overs: 3
   new_take_over_minutes: 10

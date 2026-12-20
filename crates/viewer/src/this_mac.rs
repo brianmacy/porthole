@@ -10,6 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use host::{Choices, Phase, Status};
 use mac_sys::settings::{Button, Control, Group, Id, Mark, Row};
+use mux::Code;
 use serde::Deserialize;
 use tokio::process::Command;
 
@@ -24,6 +25,7 @@ pub const APPLY: Id = 15;
 pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
 pub const PORT_MAPPING: Id = 18;
+pub const LET_IN: Id = 19;
 
 /// Below the settings while there is nothing to apply.
 const UNCHANGED: &str = "Changes here need an administrator’s password.";
@@ -40,6 +42,8 @@ pub struct Config {
     build: PathBuf,
     choices: PathBuf,
     status: PathBuf,
+    /// For the code of a new device.
+    let_in: PathBuf,
 }
 
 /// What this Mac does at the moment.
@@ -63,6 +67,19 @@ struct Draft {
     ssh: bool,
     block_restarts: bool,
     port_mapping: bool,
+}
+
+/// Writes the code of a new device where only root can, for the service.
+pub async fn let_in(config: &Config, code: &Code) -> Result<bool> {
+    let prompt = "Porthole wants to let a new device connect to this Mac.";
+    as_root(&let_in_command(&config.let_in, code)?, prompt).await
+}
+
+fn let_in_command(file: &Path, code: &Code) -> Result<String> {
+    let file = file.to_str().context("the file has a strange name")?;
+    let (code, file) = (quoted(&code.to_string()), quoted(file));
+    // The service, which is another user, has to read it.
+    Ok(format!("umask 022\nprintf '%s\\n' {code} > {file}"))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +259,10 @@ impl ThisMac {
 
     pub fn is_updating(&self) -> bool {
         self.busy == Some(UPDATE)
+    }
+
+    pub fn is_letting_in(&self) -> bool {
+        self.busy == Some(LET_IN)
     }
 
     pub fn status(&self) -> Option<Status> {
@@ -465,8 +486,8 @@ impl ThisMac {
         };
         let name = &self.now.choices.name;
         match status.map(|status| (&status.phase, status)) {
-            Some((Phase::Ready(_), status)) => vec![
-                match &status.visitor {
+            Some((Phase::Ready(_), status)) => [
+                Some(match &status.visitor {
                     Some(visitor) => row(Mark::Good, "Connected", visitor.clone(), Control::None),
                     None => row(
                         Mark::Good,
@@ -474,8 +495,8 @@ impl ThisMac {
                         format!("Your other Macs show it as {name}."),
                         Control::None,
                     ),
-                },
-                Row {
+                }),
+                Some(Row {
                     mark: None,
                     title: "Code of This Mac".to_owned(),
                     note:
@@ -485,8 +506,24 @@ impl ThisMac {
                         name: "Code of This Mac".to_owned(),
                         text: status.code.clone(),
                     },
-                },
-            ],
+                }),
+                // One from before would not look at the code, and lets everybody in.
+                (!self.now.outdated).then(|| Row {
+                    mark: None,
+                    title: "New Devices".to_owned(),
+                    note: "After the first device, each new one shows a code of its own when it connects. Enter it here to \
+                           let that device in."
+                        .to_owned(),
+                    control: Control::Button(Button {
+                        id: LET_IN,
+                        title: "Enter Code…".to_owned(),
+                        enabled: self.busy.is_none(),
+                    }),
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             Some((Phase::SignIn(_), _)) => vec![row(
                 Mark::Waiting,
                 "Not signed in to Tailscale",
@@ -765,6 +802,44 @@ mod tests {
         assert_eq!(button(&mac, UPDATE), None);
         mac.set_users("alice@example.com".into());
         assert!(button(&mac, APPLY).unwrap().1);
+    }
+
+    #[test]
+    fn only_a_service_that_knows_codes_gets_one() {
+        let status = Status {
+            code: "ABCD".into(),
+            phase: Phase::Ready([100, 64, 0, 1].into()),
+            visitor: None,
+        };
+        let offers = |mac: &ThisMac| {
+            let rows = mac.groups(Some(&status)).into_iter().flat_map(|it| it.rows);
+            let mut buttons = rows.filter_map(|row| match row.control {
+                Control::Button(button) if button.id == LET_IN => Some(button.enabled),
+                _ => None,
+            });
+            buttons.next()
+        };
+        let mut mac = this_mac(true, false, choices());
+        assert_eq!(offers(&mac), Some(true));
+        mac.set_busy(Some(APPLY));
+        assert_eq!(offers(&mac), Some(false));
+        assert_eq!(offers(&this_mac(true, true, choices())), None);
+    }
+
+    /// As this user, because only the password differs.
+    #[tokio::test]
+    async fn the_code_arrives_where_the_service_reads_it() {
+        let file = env::temp_dir().join(format!("viewer-{}-it's \"in\"", process::id()));
+        for _ in 0..2 {
+            let code = Code::random().unwrap();
+            let command = let_in_command(&file, &code).unwrap();
+            output("/bin/sh", &["-c", &command]).await.unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert_eq!(Code::parse(&text), Some(code));
+        }
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        fs::remove_file(file).unwrap();
     }
 
     #[test]

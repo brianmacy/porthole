@@ -38,7 +38,7 @@ You need to see its screen once, for about five minutes. Attach a monitor, or us
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/this-mac-dark.png">
-  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it is the code of this Mac. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
+  <img src="docs/images/this-mac-light.png" width="520" alt="Porthole's settings, page This Mac. Allow Connections to This Mac is on. The status is Ready, and below it are the code of this Mac and a button to enter the code of a new device. Then come the people who can connect, Allow Tailscale SSH, and Ask the Router for a Direct Connection.">
 </picture>
 
 1. Open Porthole and click **Let Others Connect to This Mac…**.
@@ -63,6 +63,9 @@ goes on working. You can take the monitor away, and leave FileVault and automati
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
 3. Log in with your password for that Mac.
+
+Another Mac later shows a code of its own when it connects. Enter that on the other Mac under **Settings → This Mac → Enter Code…**.
+[More about adding a device](docs/user-guide.md#adding-another-device).
 
 ## Use
 

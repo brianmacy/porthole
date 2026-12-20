@@ -9,7 +9,10 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, ensure};
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::{
+    digest::{SHA256, digest},
+    rand,
+};
 use quinn::Connection;
 use rcgen::{CertificateParams, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
@@ -33,6 +36,55 @@ impl Side {
             Self::Viewer => "viewer",
         };
         format!("{name}.{extension}")
+    }
+}
+
+/// For people. Without letters and digits that look alike.
+const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Five bits for each letter, in groups of four.
+fn letters(bytes: &[u8]) -> String {
+    let bits = bytes
+        .iter()
+        .fold(0_u128, |bits, byte| bits << 8 | u128::from(*byte));
+    let count = bytes.len() * 8 / 5;
+    let letter = |i: usize| char::from(LETTERS[(bits >> (5 * (count - 1 - i))) as usize & 31]);
+    let group = |start: usize| (start..start + 4).map(letter).collect::<String>();
+    (0..count)
+        .step_by(4)
+        .map(group)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A random code for letting in one device once. Somebody reads it there and types it on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Code(String);
+
+impl Code {
+    /// How many letters people type.
+    const LENGTH: usize = 8;
+
+    /// One that nobody can foresee.
+    pub fn random() -> Result<Self> {
+        let mut bytes = [0; Self::LENGTH * 5 / 8];
+        rand::fill(&mut bytes)?;
+        Ok(Self(letters(&bytes)))
+    }
+
+    /// Reads what somebody has typed, in capital or small letters, with or without the space. `None` if it is no code.
+    pub fn parse(text: &str) -> Option<Self> {
+        let typed = text.chars().filter(|c| !c.is_whitespace() && *c != '-');
+        let typed: String = typed.map(|c| c.to_ascii_uppercase()).collect();
+        let is_code =
+            typed.len() == Self::LENGTH && typed.bytes().all(|byte| LETTERS.contains(&byte));
+        is_code.then(|| Self(format!("{} {}", &typed[..4], &typed[4..])))
+    }
+}
+
+impl Display for Code {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -61,14 +113,7 @@ impl Identity {
 
     /// The first 80 bits, for people to compare. Finding another key with the same ones is out of reach.
     pub fn code(&self) -> String {
-        // Without letters and digits that look alike.
-        const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let bits = self.0[..10]
-            .iter()
-            .fold(0_u128, |bits, byte| bits << 8 | u128::from(*byte));
-        let letter = |i: u32| char::from(LETTERS[(bits >> (75 - 5 * i)) as usize & 31]);
-        let group = |i: u32| (4 * i..4 * i + 4).map(letter).collect::<String>();
-        [0, 1, 2, 3].map(group).join(" ")
+        letters(&self.0[..10])
     }
 }
 
@@ -169,6 +214,26 @@ mod tests {
         assert_eq!(Identity::try_from(text.clone()).unwrap(), identity);
         for bad in ["", &text[1..], &text.replace('0', "g"), &"é".repeat(32)] {
             assert!(Identity::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn codes_are_never_the_same_and_survive_typing() {
+        let code = Code::random().unwrap();
+        assert_ne!(code, Code::random().unwrap());
+        let text = code.to_string();
+        assert_eq!(text.len(), 9);
+        let small = text.to_lowercase();
+        for typed in [
+            &text,
+            &small.replace(' ', ""),
+            &small.replace(' ', "-"),
+            &format!(" {text}\n"),
+        ] {
+            assert_eq!(Code::parse(typed), Some(code.clone()), "{typed:?}");
+        }
+        for bad in ["", "ABCD", "ABCD EFG1", "ABCD EFGHJ", "ABCD ÉÉ", "'; rm -r"] {
+            assert_eq!(Code::parse(bad), None, "{bad:?}");
         }
     }
 

@@ -466,23 +466,18 @@ mod tests {
     impl Daemon {
         /// `console` belongs to whoever is on the screen, by default us.
         fn start(test: &str, console: Option<&str>) -> Self {
-            Self::with_devices(test, console, true)
-        }
-
-        fn with_devices(test: &str, console: Option<&str>, allow_new: bool) -> Self {
             let who: WhoIs = Box::new(|_| Box::pin(async { Ok(Some(alice())) }));
-            Self::with_who(test, console, allow_new, who)
+            Self::with_who(test, console, who)
         }
 
-        fn with_who(test: &str, console: Option<&str>, allow_new: bool, who: WhoIs) -> Self {
+        fn with_who(test: &str, console: Option<&str>, who: WhoIs) -> Self {
             let folder = std::env::temp_dir().join(format!("rdd-{}-{test}", std::process::id()));
             let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/daemon.yaml");
             let transport = mux::load::<crate::Config>(example.as_ref())
                 .unwrap()
                 .transport;
             let keys = Keys::open(&folder, Side::Host).unwrap();
-            let file = folder.join("devices.yaml");
-            let devices = Devices::load(devices::tests::config(file, allow_new)).unwrap();
+            let devices = Devices::load(devices::tests::config(&folder)).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
             let socket = folder.join("agent.sock");
             let agents = agent::listen(&agent::Config {
@@ -648,7 +643,7 @@ mod tests {
             ("nobody", nobody, "not on the host's list"),
             ("fails", fails, "no netmap"),
         ] {
-            let daemon = Daemon::with_who(test, None, true, who);
+            let daemon = Daemon::with_who(test, None, who);
             let _agent = daemon.agent().await;
             let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
             let goodbye = timeout(PATIENCE, mux::read(&mut receive)).await.unwrap();
@@ -672,7 +667,7 @@ mod tests {
                 Box::pin(async move { Ok(Some(Visitor { login, name })) })
             }
         });
-        let daemon = Daemon::with_who("users", None, true, who);
+        let daemon = Daemon::with_who("users", None, who);
         let guarded = async || {
             let mut agent = daemon.agent().await;
             let (connection, _send, mut receive) = daemon.viewer(VERSION).await;
@@ -696,7 +691,14 @@ mod tests {
         };
         assert!(guarded().await);
         assert!(!guarded().await);
+        // Not the first any more, so somebody has to let them in.
         *login.lock().unwrap() = "bob@example.com";
+        let (_connection, _send, mut receive) = daemon.viewer(VERSION).await;
+        let ToViewer::Goodbye { reason } = mux::read(&mut receive).await.unwrap() else {
+            panic!("let in");
+        };
+        let code = reason.split("enter ").nth(1).unwrap();
+        fs::write(daemon.folder.join("let-in"), &code[..9]).unwrap();
         assert!(guarded().await);
     }
 
@@ -982,9 +984,6 @@ mod tests {
         assert!(reason.contains("agent is not running"), "{reason}");
         let reason = goodbye(&daemon, VERSION + 1).await;
         assert!(reason.contains("version"), "{reason}");
-        let daemon = Daemon::with_devices("closed", None, false);
-        let reason = goodbye(&daemon, VERSION).await;
-        assert!(reason.contains("not paired"), "{reason}");
     }
 
     #[test]

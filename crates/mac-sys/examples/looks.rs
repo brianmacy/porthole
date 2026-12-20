@@ -337,6 +337,12 @@ fn settings(folder: &Path) -> Result<()> {
                                 text: "K7QM 4XRB 9TGD H2WN".to_owned(),
                             },
                         ),
+                        row(
+                            "New Devices",
+                            "After the first device, each new one shows a code of its own when it connects. Enter it here \
+                             to let that device in.",
+                            Control::Button(button("Enter Code…", true)),
+                        ),
                     ],
                 ),
                 group(

@@ -284,23 +284,7 @@ async fn run(
                 window.set_title(&format!("{name}: not connected"));
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
-                let (title, text, button) = match next {
-                    Next::Retry => (
-                        format!("{name} isn’t connected"),
-                        format!("{} Porthole keeps trying.", reason(&e, lasted.is_some())),
-                        None,
-                    ),
-                    Next::Replaced => (
-                        format!("{name} is in use in another window"),
-                        "Another Porthole has connected, maybe on another Mac.".to_owned(),
-                        Some("Use It Here"),
-                    ),
-                    Next::GiveUp => (
-                        format!("The connection to {name} keeps breaking"),
-                        "Porthole stopped trying. Check the network of both Macs.".to_owned(),
-                        Some("Try Again"),
-                    ),
-                };
+                let (title, text, button) = ended(next, &e, &name, lasted.is_some());
                 window.set_message(Some(Message {
                     is_cut_off: true,
                     title: &title,
@@ -350,6 +334,36 @@ fn reason(error: &anyhow::Error, was_connected: bool) -> String {
     format!("{}{}.", first.collect::<String>(), letters.as_str())
 }
 
+/// What the window says after a connection has ended: a title, a text, and the button that goes on.
+fn ended(
+    next: Next,
+    error: &anyhow::Error,
+    name: &str,
+    was_connected: bool,
+) -> (String, String, Option<&'static str>) {
+    let not_connected = format!("{name} isn’t connected");
+    let reason = reason(error, was_connected);
+    match next {
+        Next::Retry => (
+            not_connected,
+            format!("{reason} Porthole keeps trying."),
+            None,
+        ),
+        Next::Replaced => (
+            format!("{name} is in use in another window"),
+            "Another Porthole has connected, maybe on another Mac.".to_owned(),
+            Some("Use It Here"),
+        ),
+        // The network is fine, and the host has said what to do.
+        Next::GiveUp if error.is::<Goodbye>() => (not_connected, reason, Some("Try Again")),
+        Next::GiveUp => (
+            format!("The connection to {name} keeps breaking"),
+            "Porthole stopped trying. Check the network of both Macs.".to_owned(),
+            Some("Try Again"),
+        ),
+    }
+}
+
 /// Closes the connection, unless the host has done that. Closing it again would replace the host's reason with ours.
 fn finish(connection: &Connection) {
     if connection.close_reason().is_none() {
@@ -369,7 +383,7 @@ fn closed_with(connection: Option<&Connection>, code: u8) -> bool {
 }
 
 /// What to do after a connection has ended.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     Retry,
     /// Only if the user wants it. Otherwise two viewers would replace each other forever.
@@ -977,6 +991,20 @@ mod tests {
         let other = anyhow!("timed out");
         assert_eq!(reason(&other, true), "The connection was lost.");
         assert_eq!(reason(&other, false), "It does not answer.");
+    }
+
+    #[test]
+    fn what_the_host_says_stays_until_the_user_tries_again() {
+        let refused = anyhow::Error::from(Goodbye("Enter ABCD 2345.".to_owned()));
+        let (_, text, button) = ended(Next::Retry, &refused, "mini", true);
+        assert_eq!(text, "Enter ABCD 2345. Porthole keeps trying.");
+        assert_eq!(button, None);
+        let (title, text, button) = ended(Next::GiveUp, &refused, "mini", true);
+        assert_eq!(title, "mini isn’t connected");
+        assert_eq!(text, "Enter ABCD 2345.");
+        assert_eq!(button, Some("Try Again"));
+        let (title, _, _) = ended(Next::GiveUp, &anyhow!("timed out"), "mini", true);
+        assert_eq!(title, "The connection to mini keeps breaking");
     }
 
     #[tokio::test]

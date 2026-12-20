@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-pub use keys::{Identity, Keys, Side};
+pub use keys::{Code, Identity, Keys, Side};
 use proto::{HEADER, Message, header};
 use serde::{Serialize, de::DeserializeOwned};
 pub use session::{

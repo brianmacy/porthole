@@ -770,6 +770,29 @@ pub(crate) fn ask(
     });
 }
 
+/// How wide the field of [`ask_text`] is.
+const FIELD: f64 = 230.0;
+
+/// Asks for one line of text, which is `value` at first. `answer` gets it only if the user chose the first button.
+pub(crate) fn ask_text(
+    main: MainThreadMarker,
+    window: &NSWindow,
+    question: &Question<'_>,
+    value: &str,
+    answer: impl FnOnce(String) + 'static,
+) {
+    let alert = alert(main, question);
+    let field = NSTextField::textFieldWithString(&NSString::from_str(value), main);
+    field.setFrameSize(CGSize::new(FIELD, field.fittingSize().height));
+    alert.setAccessoryView(Some(&field));
+    alert.window().setInitialFirstResponder(Some(&field));
+    show_alert(&alert, window, move |first| {
+        if first {
+            answer(field.stringValue().to_string());
+        }
+    });
+}
+
 /// Copies text for the user, such as for a report.
 pub(crate) fn copy_text(text: &str) {
     if let Err(e) = Clipboard::general().copy(text, false) {
