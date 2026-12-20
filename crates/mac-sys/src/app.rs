@@ -201,7 +201,7 @@ fn is_login_launch() -> bool {
         .is_some_and(|properties| properties.enumCodeValue() == AT_LOGIN)
 }
 
-/// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only.
+/// Shows the app in the Dock and the app switcher, or keeps it in the menu bar only. A window that opens does the first itself.
 pub fn set_in_dock(on: bool) {
     run_on_main(|main| {
         let app = NSApplication::sharedApplication(main);
@@ -212,9 +212,6 @@ pub fn set_in_dock(on: bool) {
         };
         if app.activationPolicy() != policy {
             app.setActivationPolicy(policy);
-            if on {
-                app.activate();
-            }
         }
     });
 }

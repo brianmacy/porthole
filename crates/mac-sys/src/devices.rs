@@ -11,12 +11,12 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSAttributedStringAttachmentConveniences,
-    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSButton, NSCellImagePosition,
-    NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
-    NSTextAttachment, NSTextField, NSView, NSWindow, NSWindowDelegate,
+    NSAccessibility, NSAttributedStringAttachmentConveniences, NSAttributedStringNSStringDrawing,
+    NSAutoresizingMaskOptions, NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName,
+    NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageView,
+    NSLineBreakMode, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSScrollView, NSTextAlignment, NSTextAttachment, NSTextField, NSView, NSWindow,
+    NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -26,7 +26,7 @@ use objc2_foundation::{
 
 use crate::{
     porthole,
-    window::{Answers, alert, label, new_window, picture, show_alert},
+    window::{Answers, alert, label, new_window, picture, show_alert, to_front},
 };
 
 const PICTURE: f64 = 120.0;
@@ -239,10 +239,7 @@ impl Devices {
 
     /// Opens it again after it was closed, or puts it in front.
     pub fn bring_back(&self) {
-        run_on_main(|main| {
-            self.0.get(main).window.makeKeyAndOrderFront(None);
-            NSApplication::sharedApplication(main).activate();
-        });
+        run_on_main(|main| to_front(main, &self.0.get(main).window));
     }
 
     /// Tells the user something, or asks a question. `answer` gets whether the user chose the first of two buttons.

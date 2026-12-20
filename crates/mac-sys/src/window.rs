@@ -36,6 +36,7 @@ use objc2_quartz_core::{
 };
 
 use crate::{
+    app::set_in_dock,
     clipboard,
     cursor::Image,
     drag::{self, Offer, Promise},
@@ -355,7 +356,7 @@ impl Window {
 
     /// Puts it in front of the others.
     pub fn show(&self) {
-        run_on_main(|main| self.0.get(main).window.makeKeyAndOrderFront(None));
+        run_on_main(|main| to_front(main, &self.0.get(main).window));
     }
 }
 
@@ -416,8 +417,7 @@ impl Parts {
         window.setContentMinSize(CGSize::new(320.0, 200.0));
         let monitor = watch_input(main, &window, &view, handler)?;
         window.center();
-        window.makeKeyAndOrderFront(None);
-        NSApplication::sharedApplication(main).activate();
+        to_front(main, &window);
         let parts = Self {
             window,
             contents: view,
@@ -566,6 +566,19 @@ pub(crate) fn alert(
         second.setKeyEquivalent(ns_string!("\u{1b}"));
     }
     alert
+}
+
+/// Opens `window` in front of every other app's, or puts it there, and gives it the keyboard.
+pub(crate) fn to_front(main: MainThreadMarker, window: &NSWindow) {
+    // In this order. An app that gets its Dock icon after its window is in front goes behind the others again, and macOS
+    // refuses to bring an app to the front that has a Dock icon and no window on the screen.
+    set_in_dock(true);
+    if window.isMiniaturized() {
+        window.deminiaturize(None);
+    }
+    window.orderFrontRegardless();
+    window.makeKeyWindow();
+    NSApplication::sharedApplication(main).activate();
 }
 
 /// `answer` gets whether the user chose the first button.

@@ -11,18 +11,18 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSBox, NSButton, NSColor, NSControl, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSFont,
-    NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSResponder, NSSwitch, NSTextField,
-    NSTextFieldDelegate, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
-    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
+    NSAccessibility, NSBox, NSButton, NSColor, NSControl, NSControlSize, NSControlStateValueOff,
+    NSControlStateValueOn, NSControlTextEditingDelegate, NSFont, NSFontWeightRegular,
+    NSFontWeightSemibold, NSImage, NSResponder, NSSwitch, NSTextField, NSTextFieldDelegate,
+    NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask, NSWindowToolbarStyle,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSObject, NSObjectProtocol, NSRange, NSString, ns_string,
 };
 
-use crate::window::{Answers, alert, filled, label, new_window, picture, show_alert};
+use crate::window::{Answers, alert, filled, label, new_window, picture, show_alert, to_front};
 
 const WIDTH: f64 = 520.0;
 const MARGIN: f64 = 20.0;
@@ -408,12 +408,11 @@ impl Settings {
             if is_new {
                 window.center();
             }
-            window.makeKeyAndOrderFront(None);
+            to_front(main, window);
             if is_new {
                 // Otherwise a text field has it, with everything selected, and any key would replace that.
                 window.makeFirstResponder(None);
             }
-            NSApplication::sharedApplication(main).activate();
         });
     }
 
