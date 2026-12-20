@@ -2970,8 +2970,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-client"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "serde_json",
  "taillight-core",
@@ -2981,8 +2981,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-core"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "ipnet",
  "serde",
@@ -2994,8 +2994,8 @@ dependencies = [
 
 [[package]]
 name = "taillight-mac-sys"
-version = "0.1.0"
-source = "git+https://github.com/brianmacy/taillight?tag=client-0.1.0#ce0a7795ca31f81166530049c37f6e949e91f529"
+version = "0.1.1"
+source = "git+https://github.com/brianmacy/taillight?tag=v0.1.1#8365963692fba0882b2a204ff896309d99267be8"
 dependencies = [
  "block2",
  "cc",
@@ -3004,6 +3004,8 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-network-extension",
  "objc2-service-management",
