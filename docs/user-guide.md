@@ -32,24 +32,24 @@ the screen when another user logs in.
 
 ### Adding a device
 
-Each device has to be let in once with a code from the other Mac, the first one too:
+Each new device has to be let in once with a code from the other Mac, the first one too:
 
-1. Connect from the new device. Its window asks for a code.
-2. On the other Mac, open **Porthole → Settings… → This Mac**, click **Create Code…** beside **New Devices**, and type an
-   administrator's password. You can do that at that Mac or through another device that is already connected.
-3. Enter the code on the new device, click **Connect**, and log in.
+1. Connect from the new device. Its window says that the other Mac does not know it yet.
+2. Check your user name on the other Mac, and click **Get Code**. Terminal opens and asks for your password there. This needs
+   **Allow Tailscale SSH** on the other Mac, and a user who is an administrator.
+3. Porthole takes the code from there and connects. Then log in.
 
-The code lets in one device, once, and stops working after 15 minutes. A new code ends the one before.
+**Without SSH,** open **Porthole → Settings… → This Mac** on the other Mac, click **Create Code…** beside **New Devices**, and type an
+administrator's password. You can do that at that Mac or through another device that is already connected. Then click **Enter a
+Code…** on the new device.
 
-You need not go to the other Mac for that. If **Allow Tailscale SSH** is on there, get a code from any device on your tailnet, as an
-administrator of that Mac:
+The code lets in one device, once, and stops working after 15 minutes. A new code ends the one before. This also makes one:
 
 ```bash
 ssh -t YOU@HOST /Library/RemoteDesktop/new-code.sh
 ```
 
-Devices that connected to Porthole 0.1.5 or older never needed a code. They need one once after the other Mac is updated, so make
-sure before the update that you can reach it over SSH or at its own screen.
+Devices from which somebody has logged in with Porthole 0.1.5 or older stay paired and need no code.
 
 ## The menu bar icon
 
@@ -257,7 +257,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
 | **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
 | **Somebody unlocked that Mac without the password from here** | Somebody unlocked it at its own screen, or with Touch ID or a watch, while you were looking at the lock screen. Connect again and log in. |
-| **Enter a code here to connect to NAME** | Create a code on the other Mac, and enter it on yours, see [adding a device](#adding-a-device). |
+| **NAME doesn’t know this Mac yet** | It needs a code once. Click **Get a Code…**, see [adding a device](#adding-a-device). |
 | **Somebody else uses that Mac, and new devices have interrupted them too often** | Your device is new there and has ended the session of another one three times. Wait ten minutes, or close the other session. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |

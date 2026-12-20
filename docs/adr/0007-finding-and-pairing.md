@@ -43,7 +43,8 @@ end somebody's session.
 
 - An administrator makes a code on the host, such as `ABCD 2345`, with **Create Code…** under **Settings → This Mac** or with
   `/Library/RemoteDesktop/new-code.sh`, over SSH too. So nobody has to go to a Mac without a screen.
-- The new device asks for the code. Then it gets to the login page or the lock screen, and is remembered after the login as before.
+- The new device asks for the code, or gets it itself: it runs `new-code.sh` over SSH in Terminal, where the user types their password
+  for the host, and reads the code from what the host says. Porthole does not see the password. Then it gets to the login page or the lock screen, and is remembered after the login as before.
 - The code works once, for 15 minutes (`devices.new_code_minutes`). Its file, `devices.new_code`, which only the service and root can
   read, is deleted before the device gets in. The device then has as long again to log in. A new code replaces the one before, and
   a device that the host has forgotten needs another one.
@@ -56,7 +57,9 @@ end somebody's session.
   compare the [host's code](#decision) first.
 - A host asks for a code by closing the connection with a code of its own (`NEEDS_CODE`), so the protocol's version stays the same, and
   newer viewers still connect to older hosts. Viewers up to 0.1.5 cannot enter a code and show that they have to be updated.
-- Devices that 0.1.5 or older remembered, which means without a user, need a code once.
+- Devices that 0.1.5 or older remembered, which means without a user, stay paired: somebody has logged in to macOS from them, and
+  asking for a code would lock people out of a Mac without a screen when it is updated. Each belongs to whoever logs in from it
+  next. Going back to 0.1.5 does not work with the new file.
 
 The host's own code stays the same for all devices. It belongs to the host's key, which paired devices check: with another key for each
 pairing, they would all warn of an impersonator.

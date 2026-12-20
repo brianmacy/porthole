@@ -34,9 +34,9 @@ use crate::{
     Config,
     known::Known,
     menu_bar::{self, Mac, NoMacs, Pick},
-    restart,
-    session::{self, Name, Session, Target},
+    session::{self, Codes, Name, Session, Target},
     settings::Settings,
+    ssh::{self, CodeGetter},
     tailnet::{self, Host, Tailnet},
     this_mac::{self, Change, ThisMac},
     updates::{self, Failure, State, Switch, Trust, Version, Way},
@@ -82,6 +82,8 @@ pub enum Event {
     Named(String, String),
     /// The user wants to compare the code of the host with this id again.
     Forget(String),
+    /// The user has this name on the host with this id.
+    User(String, String),
     /// The user wants to restart the host with this id, as this user of it.
     Restart(String, String),
     /// Which key a host has.
@@ -323,6 +325,11 @@ impl Desk {
             Event::Confirmed(change) => self.make(change),
             Event::NewCode(result) => self.show_code(result),
             Event::Changed(result) => self.changed(result),
+            Event::User(id, user) => {
+                if let Err(e) = self.settings.set_user(id, user) {
+                    self.tell("The user name could not be saved", TRY_AGAIN, &e);
+                }
+            }
             Event::Choice(Choice::Closed) => self.window_open = false,
             // Also for an alert about a Mac chosen in the menu bar.
             Event::Choice(Choice::Shown) => self.window_open = true,
@@ -866,8 +873,8 @@ impl Desk {
         let host = self
             .host(&id)
             .context("it is not on the tailnet any more")?;
-        let script = restart::script(user, host, &self.config.restart)?;
-        restart::open(&self.data.join("restart.command"), &script)?;
+        let script = ssh::script(user, host, &self.config.restart)?;
+        ssh::open(&self.data.join("restart.command"), &script)?;
         info!(name = host.name, "restarting");
         self.settings.set_user(id, user.to_owned())
     }
@@ -937,13 +944,29 @@ impl Desk {
     fn start(&mut self, host: Host, key: Identity) {
         info!(name = host.name, "connecting");
         let name = Name::new(self.name(&host).to_owned());
+        let own = env::var("USER").unwrap_or_default();
+        let user = self.settings.user(&host.id).unwrap_or(&own).to_owned();
+        let getter = CodeGetter {
+            host: host.clone(),
+            program: self.config.new_code.clone(),
+            folder: self.data.clone(),
+        };
         let Host { id, address, .. } = host;
+        let remember = {
+            let (send, id) = (self.send.clone(), id.clone());
+            // Nobody listens only while the program ends.
+            move |user| drop(send.send(Event::User(id.clone(), user)))
+        };
         let tailnet = self.config.tailnet.clone();
         let target = Target {
             name,
             address,
             key,
-            new_code: self.config.new_code.clone(),
+            codes: Codes {
+                getter,
+                user,
+                remember: Box::new(remember),
+            },
             tailnet,
         };
         let size = self.config.window.into();

@@ -30,7 +30,10 @@ use tokio::{
 };
 use tracing::{debug, enabled, info, warn};
 
-use crate::tailnet::{self, Way};
+use crate::{
+    ssh::CodeGetter,
+    tailnet::{self, Way},
+};
 
 /// For the first answer of a host.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -82,10 +85,18 @@ pub struct Target {
     pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
-    /// The program there that makes a code for a new device, over SSH.
-    pub new_code: String,
+    pub codes: Codes,
     /// The Tailscale apps to ask how the host is reached.
     pub tailnet: tailnet::Config,
+}
+
+/// How to get a code for this Mac there.
+pub struct Codes {
+    pub getter: CodeGetter,
+    /// The user's name there, as far as it is known.
+    pub user: String,
+    /// Takes the name that worked.
+    pub remember: Box<dyn Fn(String) + Send + Sync>,
 }
 
 /// This Mac's clipboard, for a host.
@@ -219,7 +230,7 @@ pub async fn meet(address: SocketAddr, keys: &Keys, transport: &Transport) -> Re
 }
 
 async fn run(
-    target: Target,
+    mut target: Target,
     (endpoint, key): (Endpoint, Identity),
     (window, painter): (Arc<Window>, Painter),
     sharing: Sharing,
@@ -289,10 +300,9 @@ async fn run(
                 window.set_title(&format!("{name}: not connected"));
                 if closed_with(connected.get(), mux::NEEDS_CODE) {
                     let was_wrong = code.is_some();
-                    let command = format!("ssh -t YOU@{} {}", target.address.ip(), target.new_code);
-                    code =
-                        ask_for_code(&window, &name, &command, was_wrong, &mut events, &mut input)
-                            .await;
+                    let codes = &mut target.codes;
+                    code = ask_for_code(&window, &name, codes, was_wrong, &mut events, &mut input)
+                        .await;
                     if code.is_none() {
                         break;
                     }
@@ -434,48 +444,110 @@ impl Failures {
     }
 }
 
-/// Asks for a code that the user gets on the host, or with `command` over SSH. Returns `None` if they close the window.
+/// Gets a code from the host over SSH, or asks for one that the user has got there. Returns `None` if they close the window.
 async fn ask_for_code(
     window: &Window,
     name: &str,
-    command: &str,
+    codes: &mut Codes,
     was_wrong: bool,
     events: &mut watch::Receiver<Change>,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Option<Code> {
-    let title = format!("Enter a code here to connect to {name}");
-    let how = format!(
-        "Get a code there, and enter it here, on this Mac. It works once.\n\nIn Porthole on {name}, click Create Code… under \
-         Settings → This Mac. If you can’t see its screen, run this in Terminal here, with your user name there:\n\n{command}"
-    );
-    let text = match was_wrong {
-        true => format!("That code is wrong, already used or too old. {how}"),
-        false => format!("This Mac is new to {name}. {how}"),
-    };
-    window.set_message(Some(Message {
-        is_cut_off: true,
-        title: &title,
-        text: &text,
-        button: Some("Enter Code…"),
-    }));
-    let mut ask = format!("Enter the code from {name}");
+    let mut problem = was_wrong.then(|| "That code is wrong, already used or too old.".to_owned());
     loop {
-        let (send, typed) = oneshot::channel();
-        let question = Question::new(&ask, &text, Answers::Usual("Connect", "Cancel"));
-        // Nobody listens only after the window was closed.
-        window.ask_text(question, move |text| drop(send.send(text)));
-        let typed = tokio::select! {
-            typed = typed => typed,
-            _ = events.wait_for(|it| *it == Change::Closed) => return None,
-        };
-        match typed.as_deref().map(Code::parse) {
-            Ok(Some(code)) => return Some(code),
-            Ok(None) => {
-                "A code has eight letters and digits, such as ABCD 2345".clone_into(&mut ask)
+        window.set_message(Some(Message {
+            is_cut_off: true,
+            title: &format!("{name} doesn’t know this Mac yet"),
+            text: "It needs a code once.",
+            button: Some("Get a Code…"),
+        }));
+        let wrong = problem.take().map(|it| it + "\n\n").unwrap_or_default();
+        let text = format!(
+            "{wrong}{name} lets in a new Mac with a code that works once. Porthole can get it: Terminal opens and asks for \
+             your password there. This needs Allow Tailscale SSH on {name}, and a user who is an administrator.\n\n\
+             Your user name on {name}:"
+        );
+        let title = format!("Get a code from {name}?");
+        let question = Question::new(&title, &text, Answers::Usual("Get Code", "Enter a Code…"));
+        let Some(user) = typed(window, question, &codes.user, events).await? else {
+            match enter_code(window, name, events).await? {
+                Some(code) => return Some(code),
+                None if pressed(events, input).await => continue,
+                None => return None,
             }
-            Err(_) if !pressed(events, input).await => return None,
-            Err(_) => {}
+        };
+        let user = user.trim();
+        if let Err(e) = codes.getter.open(user) {
+            warn!("{e:#}");
+            problem = Some(format!("{e:#}."));
+            continue;
         }
+        window.set_message(Some(Message {
+            is_cut_off: true,
+            title: &format!("Waiting for a code from {name}…"),
+            text: "Type your password there in Terminal. Nothing shows while you type.",
+            button: Some("Try Again"),
+        }));
+        let code = tokio::select! {
+            code = codes.getter.code() => code,
+            again = pressed(events, input) => match again {
+                true => continue,
+                false => return None,
+            },
+        };
+        match code {
+            Ok(code) => {
+                codes.user = user.to_owned();
+                (codes.remember)(codes.user.clone());
+                // Terminal is in front now.
+                window.show();
+                return Some(code);
+            }
+            Err(e) => {
+                warn!("{e:#}");
+                problem = Some("Porthole could not read the code.".to_owned());
+            }
+        }
+    }
+}
+
+/// Lets the user type a code. The inner value is `None` if they cancel, and the outer one if they close the window.
+async fn enter_code(
+    window: &Window,
+    name: &str,
+    events: &mut watch::Receiver<Change>,
+) -> Option<Option<Code>> {
+    let title = format!("Enter the code from {name}");
+    let mut hint = "";
+    loop {
+        let text = format!(
+            "{hint}To get one, open Porthole on {name} and click Create Code… under Settings → This Mac. Then enter it here, on \
+             this Mac."
+        );
+        let question = Question::new(&title, &text, Answers::Usual("Connect", "Cancel"));
+        let Some(text) = typed(window, question, "", events).await? else {
+            return Some(None);
+        };
+        match Code::parse(&text) {
+            Some(code) => return Some(Some(code)),
+            None => hint = "A code has eight letters and digits, such as ABCD 2345.\n\n",
+        }
+    }
+}
+
+/// What the user typed, or `None` if they chose the second button. The outer value is `None` if they close the window.
+async fn typed(
+    window: &Window,
+    question: Question<'_>,
+    value: &str,
+    events: &mut watch::Receiver<Change>,
+) -> Option<Option<String>> {
+    let (send, typed) = oneshot::channel();
+    // Nobody listens only after the window was closed.
+    window.ask_text(question, value, move |text| drop(send.send(text)));
+    tokio::select! {
+        typed = typed => Some(typed.ok()),
+        _ = events.wait_for(|it| *it == Change::Closed) => None,
     }
 }
 

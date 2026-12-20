@@ -56,15 +56,15 @@ impl Config {
 struct Device {
     /// Where it was on the tailnet when its user logged in.
     address: IpAddr,
-    /// Its user's login name on the tailnet. Versions up to 0.1.5 did not keep it, and did not ask for a code either. Such a
-    /// device is as good as new.
+    /// Its user's login name on the tailnet. Versions up to 0.1.5 did not keep it. Such a device still counts, or nobody
+    /// could reach a Mac without a screen after the update. It belongs to whoever logs in from it next.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<String>,
 }
 
 impl Device {
     fn is_of(&self, user: &str) -> bool {
-        self.user.as_deref() == Some(user)
+        self.user.as_deref().is_none_or(|it| it == user)
     }
 }
 
@@ -336,11 +336,13 @@ pub mod tests {
     fn a_device_is_known_only_with_the_user_who_logged_in_from_it() {
         let folder = Folder::new("users-of-devices");
         let device = device("7");
-        // As versions up to 0.1.5 wrote it, without a code.
+        // As versions up to 0.1.5 wrote it.
         let old = format!("{device}:\n  address: 100.64.0.1\n");
         fs::write(folder.0.join("devices.yaml"), old).unwrap();
         let devices = folder.load().unwrap();
-        assert!(!gets_in(&devices, device, ALICE, None));
+        assert!(gets_in(&devices, device, ALICE, None));
+        assert!(!gets_in(&devices, self::device("8"), ALICE, None));
+        // Now it is hers.
         devices.pair(device, ALICE, ADDRESS).unwrap();
         for devices in [devices, folder.load().unwrap()] {
             assert!(gets_in(&devices, device, ALICE, None));

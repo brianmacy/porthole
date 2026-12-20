@@ -62,9 +62,10 @@ goes on working. Once you have connected, you can take the monitor away, and lea
 
 1. Open Porthole. It finds the other Mac by itself. From now on it opens at login and waits in the menu bar.
 2. Connect to it, and compare the code with the one from step 7. If they are the same, click **Codes Match**. You do this only once.
-3. Your Mac then asks for a code that works once. On the other Mac, click **Create Code…** under **Settings → This Mac**. With SSH you
-   need not go there: `ssh -t YOU@HOST /Library/RemoteDesktop/new-code.sh`.
-4. Enter the code on your Mac, and log in with your password for the other Mac.
+3. The other Mac lets in a new one with a code that works once. If **Allow Tailscale SSH** is on there, click **Get Code**, and type
+   your password for that Mac in Terminal. If not, click **Create Code…** there under **Settings → This Mac**, and **Enter a Code…**
+   on your Mac.
+4. Log in with your password for the other Mac.
 
 Each device that you add later needs a code too. [More about adding a device](docs/user-guide.md#adding-a-device).
 
