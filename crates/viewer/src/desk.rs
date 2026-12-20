@@ -1149,6 +1149,7 @@ impl Desk {
                 real_name: self.settings.name(&host.id).map(|_| host.name.clone()),
                 detail: detail.to_owned(),
                 online: host.online,
+                ready: detail == "Ready",
                 known,
             }
         });

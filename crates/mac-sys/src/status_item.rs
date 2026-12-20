@@ -12,41 +12,43 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSBezierPath, NSBitmapImageRep, NSColor, NSCompositingOperation, NSDeviceRGBColorSpace,
-    NSGraphicsContext, NSImage, NSLineCapStyle, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
-    NSStatusItem, NSVariableStatusItemLength,
+    NSBezierPath, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
+    NSImageCacheMode, NSLineCapStyle, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength, NSWindingRule, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGContext;
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
+
+use crate::porthole::{Tint, is_dark};
 
 /// Width and height of the icon in points, as macOS's own.
 const SIDE: f64 = 18.0;
 const CENTER: f64 = SIDE / 2.0;
 /// The middle of the porthole's rim, which is thick and solid, unlike Spotlight's thin glass with a handle.
-const RING: f64 = 6.6;
-const RING_WIDTH: f64 = 3.6;
-/// Cut out of the rim, evenly around it, none straight up, down or sideways.
+const RING: f64 = 6.9;
+const RING_WIDTH: f64 = 3.0;
+/// Cut out of the rim, evenly around it, none straight up, down or sideways. Only on a Retina screen: on others they blur.
 const RIVETS: usize = 8;
-const RIVET_RADIUS: f64 = 0.8;
-const WAVE_WIDTH: f64 = 1.3;
-/// Slightly more than the rim leaves inside, so that no gap shows.
-const GLASS: f64 = 4.9;
+const RIVET_RADIUS: f64 = 0.75;
+const WAVE_WIDTH: f64 = 1.8;
+const GLASS: f64 = 4.8;
 /// Up and to the right in the window, as in the app's icon. Much smaller than the badge, and inside the rim while the badge is outside.
-const MOON: (f64, f64) = (10.7, 7.1);
-const MOON_RADIUS: f64 = 1.2;
+const SUN: (f64, f64) = (11.0, 6.9);
+const SUN_RADIUS: f64 = 1.25;
 const BADGE: (f64, f64) = (15.0, 3.0);
 const BADGE_RADIUS: f64 = 2.2;
 /// Around the badge, so that it stands apart from the rim.
 const BADGE_GAP: f64 = 3.5;
 /// How much of the icon shows while the service cannot be reached.
-const FAINT: f64 = 0.45;
+const FAINT: f64 = 0.6;
 
 /// What is behind the glass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
-    /// A wave and the moon: as usual.
+    /// A wave and the sun: as usual.
     Ring,
-    /// The glass is filled: somebody is connected.
+    /// The glass is filled, sky over sea: somebody is connected.
     Connected,
     /// A closed cover, faint: the service cannot be reached.
     Closed,
@@ -59,6 +61,40 @@ pub struct Look {
     pub glyph: Glyph,
     /// A dot at the top right: an update is ready.
     pub badge: bool,
+}
+
+impl Look {
+    /// What VoiceOver says.
+    fn spoken(self) -> String {
+        let state = match self.glyph {
+            Glyph::Ring => "",
+            Glyph::Connected => ", somebody is connected",
+            Glyph::Closed => ", not running",
+        };
+        let update = if self.badge { ", update ready" } else { "" };
+        format!("Porthole{state}{update}")
+    }
+}
+
+/// What the icon is drawn for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bar {
+    /// A light menu bar.
+    Light,
+    /// A dark menu bar.
+    Dark,
+    /// Any: macOS colors the icon like its own. For Increase Contrast and Differentiate Without Color.
+    Plain,
+}
+
+impl Bar {
+    fn color(self, tint: Tint) -> Retained<NSColor> {
+        match self {
+            Bar::Light => tint.color(false),
+            Bar::Dark => tint.color(true),
+            Bar::Plain => NSColor::blackColor(),
+        }
+    }
 }
 
 /// One line of the menu.
@@ -112,14 +148,27 @@ fn stroke(path: &NSBezierPath, width: f64) {
     path.stroke();
 }
 
-/// Draws `paths` as holes in what is drawn already.
-fn cut(paths: impl FnOnce()) {
-    if let Some(context) = NSGraphicsContext::currentContext() {
-        let before = context.compositingOperation();
-        context.setCompositingOperation(NSCompositingOperation::Clear);
-        paths();
-        context.setCompositingOperation(before);
+/// Draws with `holes` left clear. Nothing is erased, because the menu bar itself may be below.
+fn without(holes: &[Retained<NSBezierPath>], draw: impl FnOnce()) {
+    NSGraphicsContext::saveGraphicsState_class();
+    for hole in holes {
+        let all = CGRect::new(CGPoint::ZERO, CGSize::new(SIDE, SIDE));
+        let outside = NSBezierPath::bezierPathWithRect(all);
+        outside.appendBezierPath(hole);
+        outside.setWindingRule(NSWindingRule::EvenOdd);
+        outside.addClip();
     }
+    draw();
+    NSGraphicsContext::restoreGraphicsState_class();
+}
+
+/// Whether a point has at least two pixels where it is drawn now.
+fn is_fine() -> bool {
+    NSGraphicsContext::currentContext().is_some_and(|context| {
+        let points = CGSize::new(1.0, 1.0);
+        let pixels = CGContext::convert_size_to_device_space(Some(&context.CGContext()), points);
+        pixels.width.abs() > 1.5
+    })
 }
 
 /// Where the rivets are: between the straight directions, so the rim stays whole at the top, bottom and sides.
@@ -131,79 +180,100 @@ fn rivets() -> impl Iterator<Item = (f64, f64)> {
 }
 
 /// Draws into the current graphics context, in units of [`SIDE`] with y going down.
-fn draw(look: Look) {
-    let alpha = if look.glyph == Glyph::Closed {
-        FAINT
-    } else {
-        1.0
-    };
-    NSColor::colorWithWhite_alpha(0.0, alpha).set();
-    stroke(&circle(CENTER, CENTER, RING), RING_WIDTH);
-    cut(|| {
-        for (x, y) in rivets() {
-            circle(x, y, RIVET_RADIUS).fill();
-        }
-    });
-    match look.glyph {
-        Glyph::Ring => {
-            let wave = NSBezierPath::bezierPath();
-            let (left, middle, right) = (5.6, 9.0, 12.4);
-            let level = 9.5;
-            wave.moveToPoint(CGPoint::new(left, level));
-            let up = CGPoint::new((left + middle) / 2.0, level - 2.0);
-            quadratic(
-                &wave,
-                CGPoint::new(left, level),
-                up,
-                CGPoint::new(middle, level),
-            );
-            let down = CGPoint::new((middle + right) / 2.0, level + 2.0);
-            quadratic(
-                &wave,
-                CGPoint::new(middle, level),
-                down,
-                CGPoint::new(right, level),
-            );
-            stroke(&wave, WAVE_WIDTH);
-            circle(MOON.0, MOON.1, MOON_RADIUS).fill();
-        }
-        Glyph::Connected => {
-            circle(CENTER, CENTER, GLASS).fill();
-            cut(|| circle(MOON.0, MOON.1, MOON_RADIUS).fill());
-        }
-        Glyph::Closed => {
-            for (y, inset) in [(8.0, 6.0), (10.2, 6.0)] {
-                let bar = NSBezierPath::bezierPath();
-                bar.moveToPoint(CGPoint::new(inset, y));
-                bar.lineToPoint(CGPoint::new(SIDE - inset, y));
-                stroke(&bar, 1.3);
-            }
-        }
-    }
+fn draw(look: Look, bar: Bar) {
+    let badge = look.badge.then(|| circle(BADGE.0, BADGE.1, BADGE_GAP));
+    without(badge.as_slice(), || draw_porthole(look.glyph, bar));
     if look.badge {
-        cut(|| circle(BADGE.0, BADGE.1, BADGE_GAP).fill());
-        NSColor::blackColor().set();
+        bar.color(Tint::Ink).setFill();
         circle(BADGE.0, BADGE.1, BADGE_RADIUS).fill();
     }
 }
 
-/// The icon for the menu bar, which macOS colors as its own.
+fn draw_porthole(glyph: Glyph, bar: Bar) {
+    let mut ink = bar.color(Tint::Ink);
+    if glyph == Glyph::Closed {
+        ink = ink.colorWithAlphaComponent(FAINT);
+    }
+    ink.set();
+    let rivets: Vec<_> = if is_fine() {
+        rivets().map(|(x, y)| circle(x, y, RIVET_RADIUS)).collect()
+    } else {
+        Vec::new()
+    };
+    without(&rivets, || {
+        stroke(&circle(CENTER, CENTER, RING), RING_WIDTH);
+    });
+    match glyph {
+        Glyph::Ring => {
+            circle(SUN.0, SUN.1, SUN_RADIUS).fill();
+            bar.color(Tint::Blue).setStroke();
+            stroke(&wave(5.4, 12.6, 10.0, 1.1), WAVE_WIDTH);
+        }
+        Glyph::Connected => {
+            NSGraphicsContext::saveGraphicsState_class();
+            let glass = circle(CENTER, CENTER, GLASS);
+            glass.addClip();
+            bar.color(Tint::Blue).setFill();
+            glass.fill();
+            let sea = wave(4.0, 14.0, 10.2, 0.65);
+            sea.lineToPoint(CGPoint::new(14.0, 14.0));
+            sea.lineToPoint(CGPoint::new(4.0, 14.0));
+            bar.color(Tint::Yellow).setFill();
+            sea.fill();
+            NSGraphicsContext::restoreGraphicsState_class();
+        }
+        Glyph::Closed => {
+            for y in [7.5, 10.5] {
+                let rib = NSBezierPath::bezierPath();
+                rib.moveToPoint(CGPoint::new(6.2, y));
+                rib.lineToPoint(CGPoint::new(SIDE - 6.2, y));
+                stroke(&rib, 1.3);
+            }
+        }
+    }
+}
+
+/// One wave around `level`, `height` up and then as much down.
+fn wave(left: f64, right: f64, level: f64, height: f64) -> Retained<NSBezierPath> {
+    let path = NSBezierPath::bezierPath();
+    let middle = (left + right) / 2.0;
+    path.moveToPoint(CGPoint::new(left, level));
+    for (from, to, by) in [(left, middle, -2.0), (middle, right, 2.0)] {
+        quadratic(
+            &path,
+            CGPoint::new(from, level),
+            CGPoint::new((from + to) / 2.0, level + by * height),
+            CGPoint::new(to, level),
+        );
+    }
+    path
+}
+
+/// The icon for the menu bar. It follows the color of the bar it is in, which differs between two screens.
 fn image(look: Look) -> Retained<NSImage> {
-    let handler = RcBlock::new(move |area: CGRect| {
-        let transform = objc2_foundation::NSAffineTransform::transform();
-        transform.scaleBy(area.size.width / SIDE);
-        objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*transform);
-        draw(look);
+    let workspace = NSWorkspace::sharedWorkspace();
+    let plain = workspace.accessibilityDisplayShouldIncreaseContrast()
+        || workspace.accessibilityDisplayShouldDifferentiateWithoutColor();
+    let handler = RcBlock::new(move |_: CGRect| {
+        let bar = match (plain, is_dark()) {
+            (true, _) => Bar::Plain,
+            (false, true) => Bar::Dark,
+            (false, false) => Bar::Light,
+        };
+        draw(look, bar);
         Bool::YES
     });
     let image =
         NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(SIDE, SIDE), true, &handler);
-    image.setTemplate(true);
+    // Drawn anew each time, or it would keep the color of the first bar.
+    image.setCacheMode(NSImageCacheMode::Never);
+    image.setTemplate(plain);
+    image.setAccessibilityDescription(Some(&NSString::from_str(&look.spoken())));
     image
 }
 
-/// The icon as a PNG with `side` pixels, black on clear.
-pub fn glyph_png(look: Look, side: usize) -> Result<Vec<u8>> {
+/// The icon as a PNG with `side` pixels, on clear.
+pub fn glyph_png(look: Look, bar: Bar, side: usize) -> Result<Vec<u8>> {
     let pixels = isize::try_from(side)?;
     // SAFETY: without planes AppKit allocates them itself, and the numbers fit together.
     let bitmap = unsafe {
@@ -221,7 +291,7 @@ pub fn glyph_png(look: Look, side: usize) -> Result<Vec<u8>> {
     transform.translateXBy_yBy(0.0, side as f64);
     transform.scaleXBy_yBy(side as f64 / SIDE, -(side as f64) / SIDE);
     objc2_app_kit::NSAffineTransformNSAppKitAdditions::concat(&*transform);
-    draw(look);
+    draw(look, bar);
     NSGraphicsContext::restoreGraphicsState_class();
     crate::porthole::png(&bitmap)
 }
@@ -375,56 +445,124 @@ mod tests {
 
     use super::*;
 
-    /// How opaque each pixel is, row by row from the top.
-    fn alpha(look: Look, side: usize) -> Vec<Vec<u8>> {
-        let png = glyph_png(look, side).unwrap();
-        let bitmap = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png)).unwrap();
-        (0..side)
-            .map(|y| {
-                (0..side)
-                    .map(|x| {
-                        let color = bitmap.colorAtX_y(x as isize, y as isize).unwrap();
-                        (color.alphaComponent() * 255.0).round() as u8
-                    })
-                    .collect()
-            })
-            .collect()
+    type Pixels = Retained<NSBitmapImageRep>;
+
+    fn drawn(glyph: Glyph, badge: bool, bar: Bar, side: usize) -> Pixels {
+        let png = glyph_png(Look { glyph, badge }, bar, side).unwrap();
+        NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png)).unwrap()
     }
+
+    /// Red, green, blue and opacity at `x`, `y` in points.
+    fn at(pixels: &Pixels, x: f64, y: f64) -> [u8; 4] {
+        let scale = pixels.pixelsWide() as f64 / SIDE;
+        let color = pixels
+            .colorAtX_y((x * scale) as isize, (y * scale) as isize)
+            .unwrap();
+        [
+            color.redComponent(),
+            color.greenComponent(),
+            color.blueComponent(),
+            color.alphaComponent(),
+        ]
+        .map(|part| (part * 255.0).round() as u8)
+    }
+
+    fn alpha(pixels: &Pixels, x: f64, y: f64) -> u8 {
+        at(pixels, x, y)[3]
+    }
+
+    /// Whether the pixel has the color of `tint`, as far as a bitmap keeps it.
+    fn is(pixels: &Pixels, (x, y): (f64, f64), tint: Tint, dark: bool) -> bool {
+        let wanted = tint.color(dark);
+        let wanted = [
+            wanted.redComponent(),
+            wanted.greenComponent(),
+            wanted.blueComponent(),
+            1.0,
+        ]
+        .map(|part| (part * 255.0).round() as u8);
+        at(pixels, x, y)
+            .iter()
+            .zip(wanted)
+            .all(|(found, wanted)| found.abs_diff(wanted) < 12)
+    }
+
+    const RIM: (f64, f64) = (CENTER, CENTER + RING);
+    const SKY: (f64, f64) = (CENTER, 6.0);
+    const SEA: (f64, f64) = (CENTER, 12.5);
 
     #[test]
     fn the_glyph_shows_its_state() {
-        // Twice the size, as on a Retina screen: a point is two pixels.
-        let side = 36;
-        let at =
-            |pixels: &Vec<Vec<u8>>, x: f64, y: f64| pixels[(y * 2.0) as usize][(x * 2.0) as usize];
-        let look = |glyph, badge| alpha(Look { glyph, badge }, side);
-        let ring = look(Glyph::Ring, false);
-        let connected = look(Glyph::Connected, false);
-        let closed = look(Glyph::Closed, false);
-        let badged = look(Glyph::Ring, true);
-        // The rim at the bottom, which the badge does not touch, and a rivet cut out of it at the bottom left.
+        // Four pixels to a point.
+        let side = 72;
+        // The rivet at the bottom left, which the badge does not touch.
         let rivet = rivets().nth(2).unwrap();
         assert!(rivet.0 < CENTER && rivet.1 > CENTER);
-        for pixels in [&ring, &connected, &badged] {
-            assert!(at(pixels, CENTER, CENTER + RING) > 200);
-            assert!(at(pixels, rivet.0, rivet.1) < 50);
+        for (bar, dark) in [(Bar::Light, false), (Bar::Dark, true)] {
+            let ring = drawn(Glyph::Ring, false, bar, side);
+            let connected = drawn(Glyph::Connected, false, bar, side);
+            let badged = drawn(Glyph::Ring, true, bar, side);
+            for pixels in [&ring, &connected, &badged] {
+                assert!(is(pixels, RIM, Tint::Ink, dark));
+                assert!(alpha(pixels, rivet.0, rivet.1) < 50);
+            }
+            // A blue wave and the sun in clear glass.
+            for pixels in [&ring, &badged] {
+                assert!(is(pixels, (CENTER, 10.0), Tint::Blue, dark));
+                assert!(is(pixels, SUN, Tint::Ink, dark));
+                assert!(alpha(pixels, SKY.0, SKY.1) < 50);
+            }
+            // Blue over yellow only while somebody is connected.
+            assert!(is(&connected, SKY, Tint::Blue, dark));
+            assert!(is(&connected, SEA, Tint::Yellow, dark));
+            // The dot only with an update, outside the rim, with a gap around it.
+            let dot = (BADGE.0 + 1.2, BADGE.1 - 1.2);
+            assert!(is(&badged, dot, Tint::Ink, dark));
+            assert!(alpha(&ring, dot.0, dot.1) < 50);
+            let gap = (13.1, 4.9);
+            assert!(is(&ring, gap, Tint::Ink, dark));
+            assert!(alpha(&badged, gap.0, gap.1) < 50);
         }
-        // The moon: a dot in the window, cut out of it while the glass is filled, and gone behind the closed cover.
-        let moon = |pixels: &Vec<Vec<u8>>| at(pixels, MOON.0, MOON.1);
-        assert!(moon(&ring) > 200 && moon(&badged) > 200);
-        assert!(moon(&connected) < 50 && moon(&closed) < 50);
-        // The glass is filled only while somebody is connected.
-        assert!(at(&connected, CENTER, CENTER - 2.0) > 200);
-        assert!(at(&ring, CENTER, CENTER - 2.0) < 50);
-        // The dot only with an update, with a gap around it.
-        // Inside the dot, but outside the rim.
-        let (x, y) = (BADGE.0 + 1.0, BADGE.1 - 1.0);
-        assert!(at(&badged, x, y) > 200 && at(&ring, x, y) < 50);
-        // On the rim, in the middle of the gap, and not on a rivet.
-        let (x, y) = (12.9, 5.1);
-        assert!(at(&ring, x, y) > 200 && at(&badged, x, y) < 50);
-        // Closed is faint everywhere.
-        let most = closed.iter().flatten().max().unwrap();
-        assert!(*most > 50 && *most < 140, "{most}");
+    }
+
+    #[test]
+    fn closed_is_faint_and_without_color() {
+        let closed = drawn(Glyph::Closed, false, Bar::Light, 72);
+        for (x, y) in [RIM, (CENTER, 7.5), (CENTER, 10.5)] {
+            let opaque = alpha(&closed, x, y);
+            assert!((145..=160).contains(&opaque), "{opaque}");
+        }
+        assert!(alpha(&closed, CENTER, CENTER) < 50);
+    }
+
+    #[test]
+    fn plain_is_black_in_every_state() {
+        for glyph in [Glyph::Ring, Glyph::Connected, Glyph::Closed] {
+            let pixels = drawn(glyph, true, Bar::Plain, 72);
+            for x in 0..18 {
+                for y in 0..18 {
+                    let [red, green, blue, opaque] =
+                        at(&pixels, f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    assert!(opaque < 50 || red.max(green).max(blue) < 12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_ordinary_screen_gets_no_rivets() {
+        let rivet = rivets().nth(2).unwrap();
+        assert!(alpha(&drawn(Glyph::Ring, false, Bar::Light, 18), rivet.0, rivet.1) > 150);
+    }
+
+    #[test]
+    fn voiceover_hears_the_state() {
+        let spoken = |glyph, badge| Look { glyph, badge }.spoken();
+        assert_eq!(spoken(Glyph::Ring, false), "Porthole");
+        assert_eq!(
+            spoken(Glyph::Connected, true),
+            "Porthole, somebody is connected, update ready"
+        );
+        assert_eq!(spoken(Glyph::Closed, false), "Porthole, not running");
     }
 }

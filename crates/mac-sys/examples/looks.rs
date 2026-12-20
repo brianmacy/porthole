@@ -1,5 +1,6 @@
 //! Writes what the device window, the icon and the menu bar icon look like into a folder, for reviewing the design:
-//! `cargo run -p mac-sys --example looks -- FOLDER`. Add `-NSRequiresAquaSystemAppearance YES` for light mode.
+//! `cargo run -p mac-sys --example looks -- FOLDER`. Add `--icons` for the icons only, without
+//! opening any window, and `-NSRequiresAquaSystemAppearance YES` for light mode.
 
 use std::{env, fs, path::PathBuf, process, thread, time::Duration};
 
@@ -9,7 +10,7 @@ use mac_sys::{
     devices::{Contents, Devices, Item},
     porthole,
     settings::{Button, Control, Group, Mark, Page, Pane, Row, Settings},
-    status_item::{self, Glyph, Look},
+    status_item::{self, Bar, Glyph, Look},
     window::Window,
 };
 
@@ -22,12 +23,21 @@ fn main() -> Result<()> {
         ("closed", Glyph::Closed),
     ] {
         for badge in [false, true] {
-            let file = format!("menu-bar-{name}{}.png", if badge { "-update" } else { "" });
-            fs::write(
-                folder.join(file),
-                status_item::glyph_png(Look { glyph, badge }, 72)?,
-            )?;
+            for (bar, on) in [
+                (Bar::Light, "light"),
+                (Bar::Dark, "dark"),
+                (Bar::Plain, "plain"),
+            ] {
+                let update = if badge { "-update" } else { "" };
+                fs::write(
+                    folder.join(format!("menu-bar-{name}{update}-{on}.png")),
+                    status_item::glyph_png(Look { glyph, badge }, bar, 72)?,
+                )?;
+            }
         }
+    }
+    if env::args().any(|arg| arg == "--icons") {
+        return Ok(());
     }
     app::run(
         |_| {},
@@ -56,6 +66,7 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         real_name: None,
         detail: detail.to_owned(),
         online,
+        ready: detail == "Ready",
         known: online,
     };
     let one = Item {

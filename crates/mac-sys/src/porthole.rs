@@ -1,4 +1,4 @@
-//! Draws a porthole: the sea behind brass, or a steel cover when nobody is there. Also the app's icon, and the picture behind
+//! Draws a porthole: the sea behind yellow brass, or a steel cover when nobody is there. Also the app's icon, and the picture behind
 //! the disk image's window.
 
 use std::{f64::consts::TAU, ptr::null_mut};
@@ -26,33 +26,41 @@ const FLANGE: f64 = 59.0;
 const GLASS: f64 = 43.0;
 const BOLTS: u32 = 8;
 
-const BRASS: u32 = 0xb5_8a_42;
-const BRASS_LIGHT: u32 = 0xe3_c4_86;
-const BRASS_DARK: u32 = 0x7a_59_22;
+/// The blue and the yellow of the owner's design system, on light and on dark.
+const BLUE: u32 = 0x00_57_b7;
+const BLUE_ON_DARK: u32 = 0x43_89_dd;
+const YELLOW: u32 = 0xff_d7_00;
+const YELLOW_ON_DARK: u32 = 0xfb_de_4a;
+/// The edge of a small yellow thing.
+const YELLOW_LINE: u32 = 0xb3_86_00;
+const YELLOW_LINE_ON_DARK: u32 = 0xbf_92_00;
+const INK: u32 = 0x1d_1d_1f;
+const INK_ON_DARK: u32 = 0xf5_f5_f7;
+const BRASS_LIGHT: u32 = 0xff_f3_b0;
+const BRASS_DARK: u32 = 0x8f_6a_00;
 const STEEL: u32 = 0x8b_95_9c;
 const STEEL_LIGHT: u32 = 0xb9_c2_c8;
 const STEEL_DARK: u32 = 0x5a_64_6b;
-const HULL: u32 = 0x1d_3f_5c;
 
-/// What is behind the glass.
+/// The brass, and what is behind the glass.
 struct Sea {
+    brass: u32,
     sky: u32,
-    light: u32,
     far: u32,
     near: u32,
 }
 
 const DAY: Sea = Sea {
-    sky: 0xc4_e1_ea,
-    light: 0xff_f3_d0,
-    far: 0x4d_98_b8,
-    near: 0x1f_66_8c,
+    brass: YELLOW,
+    sky: BLUE_ON_DARK,
+    far: BLUE,
+    near: YELLOW,
 };
 const NIGHT: Sea = Sea {
-    sky: 0x16_24_47,
-    light: 0xe8_e6_d8,
-    far: 0x1d_46_6b,
-    near: 0x0f_2c_4a,
+    brass: YELLOW_ON_DARK,
+    sky: 0x0a_2a_5e,
+    far: BLUE_ON_DARK,
+    near: YELLOW_ON_DARK,
 };
 
 fn fill(shade: u32, path: &NSBezierPath) {
@@ -96,13 +104,21 @@ fn waves(
 
 /// Draws into the current graphics context, with y going down. `phase` from 0 to 1 moves the waves.
 fn draw(open: bool, dark: bool, phase: f64) {
+    let sea = if dark { NIGHT } else { DAY };
     let (metal, light, shade) = if open {
-        (BRASS, BRASS_LIGHT, BRASS_DARK)
+        (sea.brass, BRASS_LIGHT, BRASS_DARK)
     } else {
         (STEEL, STEEL_LIGHT, STEEL_DARK)
     };
     fill(shade, &circle(CENTER, CENTER + 1.0, FLANGE));
-    fill(metal, &circle(CENTER, CENTER, FLANGE - 0.5));
+    let flange = circle(CENTER, CENTER, FLANGE - 0.5);
+    fill(metal, &flange);
+    if open {
+        // Yellow needs an edge on a light window.
+        color(shade).setStroke();
+        flange.setLineWidth(1.5);
+        flange.stroke();
+    }
     for bolt in 0..BOLTS {
         let angle = TAU * (f64::from(bolt) + 0.5) / f64::from(BOLTS);
         let radius = (FLANGE + GLASS) / 2.0 + 1.0;
@@ -116,9 +132,8 @@ fn draw(open: bool, dark: bool, phase: f64) {
     NSGraphicsContext::saveGraphicsState_class();
     glass.addClip();
     if open {
-        let sea = if dark { NIGHT } else { DAY };
         fill(sea.sky, &glass);
-        fill(sea.light, &circle(CENTER + 15.0, CENTER - 17.0, 7.5));
+        fill(YELLOW, &circle(CENTER + 15.0, CENTER - 17.0, 8.0));
         fill(sea.far, &wave(CENTER + 4.0, 1.8, phase + 0.35));
         fill(sea.near, &wave(CENTER + 15.0, 3.2, phase));
     } else {
@@ -137,7 +152,47 @@ fn draw(open: bool, dark: bool, phase: f64) {
     NSGraphicsContext::restoreGraphicsState_class();
 }
 
-fn is_dark() -> bool {
+/// A color of the menu bar icon and of small signs: the light one or the dark one, whatever they are drawn on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Tint {
+    Ink,
+    Blue,
+    Yellow,
+    YellowLine,
+}
+
+impl Tint {
+    pub(crate) fn color(self, dark: bool) -> Retained<NSColor> {
+        color(match (self, dark) {
+            (Tint::Ink, false) => INK,
+            (Tint::Ink, true) => INK_ON_DARK,
+            (Tint::Blue, false) => BLUE,
+            (Tint::Blue, true) => BLUE_ON_DARK,
+            (Tint::Yellow, false) => YELLOW,
+            (Tint::Yellow, true) => YELLOW_ON_DARK,
+            (Tint::YellowLine, false) => YELLOW_LINE,
+            (Tint::YellowLine, true) => YELLOW_LINE_ON_DARK,
+        })
+    }
+}
+
+/// The light beside "Ready", `side` points wide.
+pub(crate) fn lamp(side: f64) -> Retained<NSImage> {
+    let handler = RcBlock::new(move |_: CGRect| {
+        let dark = is_dark();
+        let lamp = circle(side / 2.0, side / 2.0, side / 2.0 - 0.5);
+        Tint::Yellow.color(dark).setFill();
+        lamp.fill();
+        Tint::YellowLine.color(dark).setStroke();
+        lamp.setLineWidth(1.0);
+        lamp.stroke();
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(side, side), true, &handler)
+}
+
+/// Whether what is being drawn now is drawn on something dark.
+pub(crate) fn is_dark() -> bool {
     // SAFETY: immutable constants.
     let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
     NSAppearance::currentDrawingAppearance()
@@ -193,11 +248,11 @@ pub fn icon(side: usize) -> Result<Vec<u8>> {
         let unit = pixels / 1024.0;
         let corner = CGPoint::new(100.0 * unit, 100.0 * unit);
         let hull = CGRect::new(corner, CGSize::new(824.0 * unit, 824.0 * unit));
-        let radius = 185.0 * unit;
+        let radius = 189.5 * unit;
         let shape = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(hull, radius, radius);
-        fill(HULL, &shape);
+        fill(BLUE, &shape);
         let transform = objc2_foundation::NSAffineTransform::transform();
-        let width = 640.0 * unit;
+        let width = 659.0 * unit;
         // Bitmaps have y going up.
         let edge = (pixels - width) / 2.0;
         transform.translateXBy_yBy(edge, pixels - edge);
@@ -226,9 +281,10 @@ pub struct Window {
 
 /// Height of the band of hull at the top of the disk image's window.
 const BAND: f64 = 96.0;
-const RIVET: u32 = 0x2c_52_72;
-/// Between the far and the near sea, so that black names in light mode and white ones in dark mode can both be read.
-const SEA: u32 = 0x2f_7f_a3;
+const RIVET: u32 = 0x3a_7b_c8;
+/// Neither light nor dark, so that black names in light mode and white ones in dark mode can both be read.
+const SEA: u32 = 0x3a_7b_c8;
+const FAR_SEA: u32 = 0x1d_69_c0;
 
 /// The picture behind the disk image's window as a PNG, `scale` pixels to the point: a heading on the hull, and an arrow over
 /// the sea from the app to the Applications folder. Finder writes the icons' names in black or white, so neither may be lost.
@@ -245,15 +301,15 @@ pub fn window_background(window: &Window, scale: usize) -> Result<Vec<u8>> {
             &NSBezierPath::bezierPathWithRect(CGRect::new(CGPoint::ZERO, size)),
         );
         fill(
-            DAY.far,
+            FAR_SEA,
             &waves((0.0, width), 0.0, up(height - 62.0), 4.0, 170.0, 0.2),
         );
         fill(
-            DAY.near,
+            BLUE,
             &waves((0.0, width), 0.0, up(height - 34.0), 5.0, 230.0, 0.65),
         );
         let band = CGRect::new(CGPoint::new(0.0, up(BAND)), CGSize::new(width, BAND));
-        fill(HULL, &NSBezierPath::bezierPathWithRect(band));
+        fill(BLUE, &NSBezierPath::bezierPathWithRect(band));
         let mut x = 16.0;
         while x < width {
             for y in [10.0, BAND - 10.0] {
@@ -303,7 +359,7 @@ fn arrow(from: f64, to: f64, y: f64) {
     path.lineToPoint(CGPoint::new(to - 22.0, y - 17.0));
     path.setLineCapStyle(NSLineCapStyle::Round);
     path.setLineJoinStyle(NSLineJoinStyle::Round);
-    for (shade, width) in [(BRASS_DARK, 12.0), (DAY.light, 7.0)] {
+    for (shade, width) in [(BRASS_DARK, 12.0), (YELLOW, 7.0)] {
         color(shade).setStroke();
         path.setLineWidth(width);
         path.stroke();
@@ -370,7 +426,7 @@ mod tests {
             );
             let scale = scale as f64;
             assert!(
-                has(&picture, scale, (4.0, 48.0), HULL),
+                has(&picture, scale, (4.0, 48.0), BLUE),
                 "the band at the top"
             );
             assert!(
@@ -378,11 +434,11 @@ mod tests {
                 "where the names are"
             );
             assert!(
-                has(&picture, scale, (320.0, 220.0), DAY.light),
+                has(&picture, scale, (320.0, 220.0), YELLOW),
                 "the arrow, between the icons"
             );
             assert!(
-                has(&picture, scale, (320.0, 396.0), DAY.near),
+                has(&picture, scale, (320.0, 396.0), BLUE),
                 "the sea at the bottom"
             );
         }

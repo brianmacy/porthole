@@ -11,11 +11,12 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions,
-    NSButton, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode,
-    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView,
-    NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate,
+    NSAccessibility, NSApplication, NSAttributedStringAttachmentConveniences,
+    NSAttributedStringNSStringDrawing, NSAutoresizingMaskOptions, NSButton, NSCellImagePosition,
+    NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSImage, NSImageView, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
+    NSTextAttachment, NSTextField, NSView, NSWindow, NSWindowDelegate,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -38,6 +39,8 @@ const MARGIN: f64 = 20.0;
 /// Width of a field for text.
 const FIELD: f64 = 230.0;
 const PENCIL: f64 = 20.0;
+/// Width of the light beside "Ready".
+const LAMP: f64 = 9.0;
 
 /// One Mac.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct Item {
     pub detail: String,
     /// Whether anybody is there.
     pub online: bool,
+    /// Whether one click connects: its state gets a light.
+    pub ready: bool,
     /// Whether it can be restarted and forgotten.
     pub known: bool,
 }
@@ -286,9 +291,13 @@ impl Devices {
     }
 }
 
-/// Centered lines, all but the first one quieter. Leaves room for the pencil next to the first one, and says how big that
+/// Centered lines, all but the first one quieter, with a light before the line `lit`. Leaves room for the pencil next to the first one, and says how big that
 /// one is.
-fn caption(name: &str, details: &str) -> (Retained<NSAttributedString>, CGSize) {
+fn caption(
+    name: &str,
+    details: &[&str],
+    lit: Option<usize>,
+) -> (Retained<NSAttributedString>, CGSize) {
     let style = NSMutableParagraphStyle::new();
     style.setAlignment(NSTextAlignment::Center);
     style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -321,8 +330,29 @@ fn caption(name: &str, details: &str) -> (Retained<NSAttributedString>, CGSize) 
     style.setFirstLineHeadIndent(0.0);
     style.setTailIndent(0.0);
     let small = NSFont::systemFontOfSize(12.0);
-    both.appendAttributedString(&line(details, &small, &NSColor::secondaryLabelColor()));
+    let quiet = NSColor::secondaryLabelColor();
+    for (number, detail) in details.iter().enumerate() {
+        if number > 0 {
+            both.appendAttributedString(&line("\n", &small, &quiet));
+        }
+        if lit == Some(number) {
+            // The paragraph's style comes from its first character, so that one is not the light.
+            both.appendAttributedString(&line("\u{200b}", &small, &quiet));
+            both.appendAttributedString(&lamp(&small));
+            both.appendAttributedString(&line(" ", &small, &quiet));
+        }
+        both.appendAttributedString(&line(detail, &small, &quiet));
+    }
     (Retained::into_super(both), size)
+}
+
+/// A light as high as the small letters of `font`.
+fn lamp(font: &NSFont) -> Retained<NSAttributedString> {
+    let attachment = NSTextAttachment::new();
+    attachment.setImage(Some(&porthole::lamp(LAMP)));
+    let up = (font.capHeight() - LAMP) / 2.0;
+    attachment.setBounds(CGRect::new(CGPoint::new(0.0, up), CGSize::new(LAMP, LAMP)));
+    NSAttributedString::attributedStringWithAttachment(&attachment)
 }
 
 impl Parts {
@@ -415,9 +445,11 @@ impl Parts {
         button.setImagePosition(NSCellImagePosition::ImageAbove);
         let details = [item.real_name.as_deref(), Some(&item.detail)];
         let details = details.into_iter().flatten().collect::<Vec<_>>();
+        let lit = item.ready.then(|| details.len() - 1);
         // All names at the same height.
-        let blank = if item.real_name.is_none() { "\n " } else { "" };
-        let (text, name) = caption(&item.name, &format!("{}{blank}", details.join("\n")));
+        let blank = item.real_name.is_none().then_some(" ");
+        let lines: Vec<_> = details.iter().copied().chain(blank).collect();
+        let (text, name) = caption(&item.name, &lines, lit);
         button.setAttributedTitle(&text);
         let spoken = format!("{}, {}", item.name, details.join(", "));
         button.setAccessibilityLabel(Some(&NSString::from_str(&spoken)));
