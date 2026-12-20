@@ -308,6 +308,8 @@ impl Desk {
                 self.looked = true;
                 self.signal_updates();
                 self.show_settings();
+                // An update may have waited for this.
+                self.install_by_itself();
             }
             // It does not matter to whoever only wants to connect.
             Event::Looked(Err(e)) if !self.settings_open => {
@@ -731,7 +733,9 @@ impl Desk {
                 }
                 (UPDATES, _) => {
                     let (check, install) = self.update_switches();
-                    page.groups = updates::groups(&self.update, updates::running(), check, install);
+                    let service = self.service_update().is_some();
+                    page.groups =
+                        updates::groups(&self.update, updates::running(), service, check, install);
                 }
                 _ => {}
             }
@@ -1060,11 +1064,18 @@ impl Desk {
             return;
         };
         let wanted = self.update_switches().1.on;
-        let needs_nothing = this_mac::app().is_ok_and(|app| updates::way(&app) == Ok(Way::Swap));
+        let can_swap = this_mac::app().is_ok_and(|app| updates::way(&app) == Ok(Way::Swap));
+        // The service needs the password, and somebody may be connected.
+        let needs_nothing = can_swap && self.looked && self.service_update().is_none();
         if wanted && self.sessions.is_empty() && needs_nothing {
             info!(%version, "installing by itself");
             self.install(version);
         }
+    }
+
+    /// What updates this Mac's service together with the app. `None` if it has no service.
+    fn service_update(&self) -> Option<Change> {
+        self.this_mac.as_ref().and_then(ThisMac::update_with_app)
     }
 
     /// From the app's menu or the menu bar: install a ready update, or look for one.
@@ -1082,7 +1093,12 @@ impl Desk {
             // Nobody listens only while the program ends.
             return drop(self.send.send(Event::Install(version)));
         }
-        let text = "Your windows to other Macs close, and Porthole opens again.";
+        let text = if self.service_update().is_some() {
+            "Your windows to other Macs close, and Porthole opens again. Whoever is connected to this Mac is cut off for a \
+             few seconds."
+        } else {
+            "Your windows to other Macs close, and Porthole opens again."
+        };
         let answers = Answers::Usual("Update and Relaunch", "Cancel");
         let send = self.send.clone();
         let answer = move |yes| {
@@ -1116,8 +1132,9 @@ impl Desk {
         };
         let (trust, send) = (self.trust.clone(), self.send.clone());
         let staged = updates::staged(&self.config.updates, &self.downloads, version);
+        let service = self.service_update();
         tokio::spawn(async move {
-            let result = install(way, &trust, &staged, &app, version).await;
+            let result = install(way, &trust, &staged, &app, version, service).await;
             // Nobody listens only while the program ends.
             let _ = send.send(Event::Installed(version, result));
         });
@@ -1143,6 +1160,8 @@ impl Desk {
             Ok(false) => self.updated(State::Ready(version)),
             Err(e) => {
                 self.updated(State::Failed(Failure::Update));
+                // The service may have the new version already.
+                self.look_at_this_mac();
                 self.tell_in_settings(
                     "Porthole could not be updated",
                     "Choose Check Now in Settings → Updates to try again.",
@@ -1363,25 +1382,47 @@ fn message(
     }
 }
 
-/// Puts the checked app of `version` in the place of `app`. Returns whether the user went through with it.
+/// Puts the checked app of `version` in the place of `app`, and before that updates the service with it, if this Mac has one.
+/// So there is one password for both, and nothing changes without it. Returns whether the user went through with it.
 async fn install(
     way: Way,
     trust: &Trust,
     staged: &Path,
     app: &Path,
     version: Version,
+    service: Option<Change>,
 ) -> Result<bool> {
-    match way {
-        Way::Swap => updates::swap(trust, staged, app, version)
-            .await
-            .map(|()| true),
+    let service = match service {
+        Some(change) => Some(change.root_command(staged).await?),
+        None => None,
+    };
+    let prompt = if service.is_some() {
+        format!(
+            "Porthole wants to update itself and its service to version {version}. Whoever is connected to this Mac is cut \
+             off for a few seconds."
+        )
+    } else {
+        format!("Porthole wants to update itself to version {version}.")
+    };
+    let command = match way {
+        Way::Swap => service,
         Way::AsRoot => {
-            let command = updates::root_command(trust, staged, app, version)?;
-            let prompt = format!("Porthole wants to update itself to version {version}.");
-            let done = crate::admin::as_root(&command, &prompt).await?;
-            Ok(done.is_some())
+            let app = updates::root_command(trust, staged, app, version)?;
+            Some(match service {
+                Some(service) => updates::one_after_the_other(&service, &app),
+                None => app,
+            })
         }
+    };
+    if let Some(command) = command
+        && crate::admin::as_root(&command, &prompt).await?.is_none()
+    {
+        return Ok(false);
     }
+    if way == Way::Swap {
+        updates::swap(trust, staged, app, version).await?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

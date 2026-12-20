@@ -13,7 +13,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-pub use install::{Way, relaunch, root_command, swap, way};
+pub use install::{Way, one_after_the_other, relaunch, root_command, swap, way};
 use mac_sys::{
     dates,
     settings::{Button, Control, Group, Id, Mark, Row},
@@ -337,8 +337,14 @@ pub async fn start(
     last(folder, running).unwrap_or(State::Idle)
 }
 
-/// What Settings → Updates shows.
-pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -> Vec<Group> {
+/// What Settings → Updates shows. `service` is whether an update also updates this Mac's service.
+pub fn groups(
+    state: &State,
+    running: Version,
+    service: bool,
+    check: Switch,
+    install: Switch,
+) -> Vec<Group> {
     let row = |mark, title: &str, note: &str, control| Row {
         mark,
         title: title.to_owned(),
@@ -370,7 +376,12 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
             None,
             &format!("Porthole {version} is ready"),
             &format!(
-                "{yours} Updating closes your windows to other Macs, and Porthole opens again."
+                "{yours} Updating closes your windows to other Macs, and Porthole opens again.{}",
+                if service {
+                    " It also updates the service, which cuts off whoever is connected to this Mac for a few seconds."
+                } else {
+                    ""
+                }
             ),
             button(INSTALL, "Update and Relaunch", true),
         ),
@@ -431,7 +442,7 @@ pub fn groups(state: &State, running: Version, check: Switch, install: Switch) -
                 AUTO_INSTALL,
                 "Install Updates Automatically",
                 "Porthole closes and opens again. Only while no window to another Mac is open, and if no password is \
-                 needed.",
+                 needed, as on a Mac that allows connections.",
                 install,
             ),
         ]));
@@ -450,7 +461,7 @@ pub(crate) mod tests {
 
     fn rows(state: &State, check: Switch, install: Switch) -> Vec<Row> {
         let running = "0.1.1".parse().unwrap();
-        groups(state, running, check, install)
+        groups(state, running, false, check, install)
             .into_iter()
             .flat_map(|group| group.rows)
             .collect()
@@ -532,6 +543,17 @@ pub(crate) mod tests {
             [(INSTALL, "Update and Relaunch".to_owned(), true)]
         );
         assert_eq!(ready[0].title, "Porthole 0.1.2 is ready");
+        assert!(!ready[0].note.contains("service"));
+        let (state, running) = (
+            State::Ready("0.1.2".parse().unwrap()),
+            "0.1.1".parse().unwrap(),
+        );
+        let with_service = groups(&state, running, true, usual, usual);
+        assert!(
+            with_service[0].rows[0]
+                .note
+                .contains("also updates the service")
+        );
         let checking = rows(&State::Checking, usual, usual);
         assert_eq!(
             buttons(&checking),

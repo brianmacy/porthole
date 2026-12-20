@@ -181,9 +181,13 @@ When an update is ready, the Porthole icon in the menu bar has a dot, and its me
 icon in the Dock, while it is there, has a badge, and **Settings → Updates** shows it. Click **Update and Relaunch**: windows to other Macs close, and Porthole opens again as the new version. If
 your user may not change the Applications folder, macOS asks for an administrator's password first. Porthole never sees it.
 
-On a Mac that others connect to, the new app brings a new version of the service too. Click **Update Service…** under **Settings →
-This Mac** when it suits you. It never happens by itself, because it cuts off whoever is connected for a few seconds. On a Mac
-without a screen, click it while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is signed the same way.
+On a Mac that others connect to, **Update and Relaunch** updates the service too, so macOS asks for an administrator's password once.
+It never happens by itself there, because it cuts off whoever is connected for a few seconds. On a Mac without a screen, click it
+while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
+signed the same way.
+
+If the app and the service have different versions, **Settings → This Mac** shows **Update Service…**. That happens when you replace
+the app by hand, and once more when you update from Porthole 0.1.5 or older.
 
 To check yourself, choose **Check for Updates…** in the Porthole menu, or click **Check Now** under **Settings → Updates**. When
 nothing is new, the page says **Porthole is up to date** with the time of the check, such as *Last checked today
@@ -195,7 +199,7 @@ checks for the first time.
 | Switch | At first | What it does |
 |---|---|---|
 | **Check for Updates Automatically** | on | Off: Porthole asks GitHub only when you choose **Check for Updates…** in the Porthole menu or the menu bar icon. |
-| **Install Updates Automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. |
+| **Install Updates Automatically** | off | On: a ready update is installed without asking, but only while no window to another Mac is open and no password is needed. A Mac that allows connections always needs one. |
 
 GitHub sees your Mac's address when Porthole asks it, as for any download. Nothing listens for connections.
 

@@ -271,6 +271,12 @@ impl ThisMac {
         can_update.then(|| Change::Update(choices.clone()))
     }
 
+    /// What brings the service to another version of the app, which is being installed. `None` if this Mac has no service.
+    pub fn update_with_app(&self) -> Option<Change> {
+        let choices = &self.now.choices;
+        (self.now.on && choices.check().is_ok()).then(|| Change::Update(choices.clone()))
+    }
+
     /// What has to be done for the user's wishes. `None` if everything is as they want it.
     pub fn change(&self) -> Result<Option<Change>> {
         let Draft {
@@ -626,10 +632,14 @@ impl Change {
 
     /// Asks for an administrator's password and makes the change. Returns whether the user wanted to go on.
     pub async fn make(self) -> Result<bool> {
-        let app = app()?;
-        let requirement = requirement(&format!("+{}", process::id())).await?;
-        let command = self.command(&app, &requirement, PRIVATE)?;
+        let command = self.root_command(&app()?).await?;
         Ok(as_root(&command, self.prompt()).await?.is_some())
+    }
+
+    /// What makes the change as root with the scripts in `app`, which must have the same signature as this program.
+    pub async fn root_command(&self, app: &Path) -> Result<String> {
+        let requirement = requirement(&format!("+{}", process::id())).await?;
+        self.command(app, &requirement, PRIVATE)
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check.
@@ -759,7 +769,11 @@ mod tests {
 
     #[test]
     fn an_update_is_not_a_change_of_settings() {
-        assert_eq!(button(&this_mac(true, false, choices()), UPDATE), None);
+        let current = this_mac(true, false, choices());
+        assert_eq!(button(&current, UPDATE), None);
+        // But the next version of the app brings one.
+        assert_eq!(current.update_with_app(), Some(Change::Update(choices())));
+        assert_eq!(this_mac(false, false, choices()).update_with_app(), None);
         let mut mac = this_mac(true, true, choices());
         let buttons = |mac: &ThisMac| {
             let is_enabled = |which| button(mac, which).unwrap().1;
@@ -767,6 +781,7 @@ mod tests {
         };
         assert_eq!(buttons(&mac), (true, false));
         assert_eq!(mac.update(), Some(Change::Update(choices())));
+        assert_eq!(mac.update_with_app(), mac.update());
         // The update would throw the new settings away. Applying them updates too.
         mac.switch(SSH, false, None);
         assert_eq!(buttons(&mac), (false, true));
