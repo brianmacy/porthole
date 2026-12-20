@@ -133,8 +133,6 @@ pub enum Contents {
         details: String,
         /// Buttons that do it, side by side, with what comes back in [`Choice::Act`].
         buttons: Vec<(isize, String)>,
-        /// Whether the first button is the usual answer: it is blue, and Return presses it.
-        usual: bool,
     },
 }
 
@@ -463,8 +461,7 @@ impl Parts {
                 text,
                 details,
                 buttons,
-                usual,
-            } => self.message(main, *porthole, (title, text, details), buttons, *usual),
+            } => self.message(main, *porthole, (title, text, details), buttons),
         };
         self.body.addSubview(&view);
         self.shown.replace(Some(contents));
@@ -742,7 +739,6 @@ impl Parts {
         porthole: Option<bool>,
         (title, text, details): (&str, &str, &str),
         buttons: &[(isize, String)],
-        usual: bool,
     ) -> Retained<NSView> {
         let mut parts: Vec<(Retained<NSView>, f64)> = Vec::new();
         if let Some(open) = porthole {
@@ -775,13 +771,9 @@ impl Parts {
             self.controller.ivars().details.replace(details.to_owned());
             row.push(self.button(main, "Copy Details", sel!(copyDetails:)));
         }
-        for (i, (id, title)) in buttons.iter().enumerate() {
+        for (id, title) in buttons {
             let button = self.button(main, title, sel!(act:));
             button.setTag(*id);
-            if usual && i == 0 {
-                button.setKeyEquivalent(ns_string!("\r"));
-                button.sizeToFit();
-            }
             row.push(button);
         }
         if !row.is_empty() {

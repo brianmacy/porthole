@@ -60,9 +60,8 @@ const THIS_MAC: Id = 4;
 const SHARE_CLIPBOARD: Id = 5;
 const UPDATES: Id = 6;
 const OPEN_AT_LOGIN: Id = 7;
-/// Buttons of the main window.
-const OPEN_TAILSCALE: Id = 1;
-const SET_UP: Id = 2;
+/// The button of the main window.
+const SET_UP: Id = 1;
 const SHORTCUTS: &str = "Send macOS Shortcuts";
 /// After a change to this Mac that did not work.
 const LOOK_AGAIN: &str = "Look at This Mac in Settings, then try again.";
@@ -348,17 +347,10 @@ impl Desk {
                     self.tell("The Mac was not restarted", &format!("{e:#}."), &e);
                 }
             }
-            Event::Choice(Choice::Act(SET_UP)) => {
+            // SET_UP, the only button there is.
+            Event::Choice(Choice::Act(_)) => {
                 self.pane = THIS_MAC;
                 self.open_settings();
-            }
-            Event::Choice(Choice::Act(_)) => {
-                if let Err(e) = app::open("tailscale://") {
-                    warn!("{e:#}");
-                    let text = "Install it from the App Store or from tailscale.com, and sign in.";
-                    let question = Question::new("Tailscale did not open", text, Answers::Ok);
-                    self.window.ask(question, |_| {});
-                }
             }
             Event::Found(mut found) => {
                 self.searching = false;
@@ -1263,9 +1255,7 @@ impl Desk {
         let tailnet = match &self.found {
             Some(Ok(Some(tailnet))) if !tailnet.hosts.is_empty() => tailnet,
             found => {
-                // Whoever only has Taillight can't open it.
-                let has_tailscale = self.config.tailnet.tailscale.iter().any(|it| it.exists());
-                return no_macs(found.as_ref(), can_set_up, has_tailscale);
+                return no_macs(found.as_ref(), can_set_up);
             }
         };
         let items = tailnet.hosts.iter().map(|host| {
@@ -1294,17 +1284,13 @@ impl Desk {
 }
 
 /// Why the list shows no Mac, from what Tailscale said: nothing yet, an error, nothing because it is not connected, or no
-/// Mac that runs Porthole. `has_tailscale` says whether Tailscale's own app is there to be opened.
-fn no_macs(
-    found: Option<&Result<Option<Tailnet>>>,
-    can_set_up: bool,
-    has_tailscale: bool,
-) -> Contents {
+/// Mac that runs Porthole.
+fn no_macs(found: Option<&Result<Option<Tailnet>>>, can_set_up: bool) -> Contents {
     // Whoever opens the app on the Mac that they want to reach looks for this.
     let set_up = (SET_UP, "Let Others Connect to This Mac…");
     let set_up = if can_set_up { &[set_up][..] } else { &[] };
     match found {
-        None => message(None, "Looking for your Macs…", "", "", &[], false),
+        None => message(None, "Looking for your Macs…", "", "", &[]),
         Some(Err(e)) => {
             let app = if cfg!(feature = "taillight") {
                 "The Tailscale app or Taillight"
@@ -1319,29 +1305,16 @@ fn no_macs(
                 ),
                 &format!("{e:#}"),
                 set_up,
-                false,
             )
         }
         Some(Ok(None)) => {
-            let next = if has_tailscale {
-                "Connect it, and they appear here by themselves."
-            } else if cfg!(feature = "taillight") {
-                "Connect the Tailscale app or Taillight on this Mac, or install one of them."
+            let app = if cfg!(feature = "taillight") {
+                "Tailscale or Taillight"
             } else {
-                "Connect the Tailscale app on this Mac, or install it from tailscale.com."
+                "Tailscale"
             };
-            let text = &format!("Porthole finds your other Macs through it. {next}");
-            let open = (OPEN_TAILSCALE, "Open Tailscale");
-            let open = if has_tailscale { &[open][..] } else { &[] };
-            let buttons = [open, set_up].concat();
-            message(
-                Some(false),
-                "Tailscale isn’t connected",
-                text,
-                "",
-                &buttons,
-                has_tailscale,
-            )
+            let text = format!("Porthole can’t find Macs to connect to without {app} connected.");
+            message(Some(false), "No Macs to show", &text, "", set_up)
         }
         Some(Ok(Some(tailnet))) => {
             let mut text = "On the Mac you want to reach, open Porthole, choose Settings → This Mac, and allow \
@@ -1351,14 +1324,7 @@ fn no_macs(
                 let names = tailnet.others.join(", ");
                 text += &format!("\n\nYour Macs without Porthole: {names}.");
             }
-            message(
-                Some(true),
-                "Set up your first Mac",
-                &text,
-                "",
-                set_up,
-                false,
-            )
+            message(Some(true), "Set up your first Mac", &text, "", set_up)
         }
     }
 }
@@ -1372,8 +1338,8 @@ fn why_no_macs(found: Option<&Result<Option<Tailnet>>>) -> NoMacs {
             Some("Open Porthole to see why"),
         ),
         Some(Ok(None)) => (
-            "Tailscale isn’t connected",
-            Some("Porthole finds your Macs through it"),
+            "No Macs to show",
+            Some("Can’t find any without Tailscale connected"),
         ),
         Some(Ok(Some(_))) => ("No Macs yet", Some("Open Porthole to set up the first one")),
     };
@@ -1391,7 +1357,6 @@ fn message(
     text: &str,
     details: &str,
     buttons: &[(Id, &str)],
-    usual: bool,
 ) -> Contents {
     Contents::Message {
         porthole,
@@ -1402,7 +1367,6 @@ fn message(
             .iter()
             .map(|&(id, title)| (id, title.to_owned()))
             .collect(),
-        usual,
     }
 }
 
@@ -1453,14 +1417,13 @@ async fn install(
 mod tests {
     use super::*;
 
-    fn parts(contents: Contents) -> (Option<bool>, String, String, String, Vec<isize>, bool) {
+    fn parts(contents: Contents) -> (Option<bool>, String, String, String, Vec<isize>) {
         let Contents::Message {
             porthole,
             title,
             text,
             details,
             buttons,
-            usual,
         } = contents
         else {
             panic!("a message, not Macs: {contents:?}");
@@ -1471,15 +1434,13 @@ mod tests {
             text,
             details,
             buttons.into_iter().map(|(id, _)| id).collect(),
-            usual,
         )
     }
 
     #[test]
     fn an_error_from_tailscale_is_only_for_copying() {
         let e = anyhow::anyhow!("Tailscale: /usr/local/bin/tailscale: No such file or directory");
-        let (porthole, title, text, details, buttons, usual) =
-            parts(no_macs(Some(&Err(e)), true, true));
+        let (porthole, title, text, details, buttons) = parts(no_macs(Some(&Err(e)), true));
         assert_eq!(porthole, Some(false));
         assert_eq!(title, "Porthole can’t find your Macs");
         assert!(!text.contains("/usr/local"), "{text}");
@@ -1488,26 +1449,15 @@ mod tests {
             "Tailscale: /usr/local/bin/tailscale: No such file or directory"
         );
         assert_eq!(buttons, [SET_UP]);
-        assert!(!usual);
     }
 
     #[test]
-    fn opening_tailscale_is_the_usual_answer_when_it_is_not_connected() {
-        let (_, title, text, details, buttons, usual) =
-            parts(no_macs(Some(&Ok(None)), false, true));
-        assert!(text.contains("Connect it"), "{text}");
-        assert_eq!(title, "Tailscale isn’t connected");
+    fn without_a_tailnet_it_only_says_why() {
+        let (_, title, text, details, buttons) = parts(no_macs(Some(&Ok(None)), false));
+        assert_eq!(title, "No Macs to show");
+        assert!(text.contains("without Tailscale"), "{text}");
         assert!(details.is_empty());
-        assert_eq!(buttons, [OPEN_TAILSCALE]);
-        assert!(usual);
-    }
-
-    #[test]
-    fn a_missing_tailscale_is_not_offered() {
-        let (_, _, text, _, buttons, usual) = parts(no_macs(Some(&Ok(None)), true, false));
-        assert!(text.contains("install"), "{text}");
-        assert_eq!(buttons, [SET_UP]);
-        assert!(!usual);
+        assert!(buttons.is_empty());
     }
 
     #[test]
@@ -1516,7 +1466,7 @@ mod tests {
             others: vec!["mini".to_owned(), "studio".to_owned()],
             ..Tailnet::default()
         };
-        let (porthole, title, text, ..) = parts(no_macs(Some(&Ok(Some(tailnet))), false, true));
+        let (porthole, title, text, ..) = parts(no_macs(Some(&Ok(Some(tailnet))), false));
         assert_eq!(porthole, Some(true));
         assert_eq!(title, "Set up your first Mac");
         assert!(
@@ -1527,7 +1477,7 @@ mod tests {
 
     #[test]
     fn nothing_to_press_while_looking() {
-        let (porthole, title, .., buttons, _) = parts(no_macs(None, true, true));
+        let (porthole, title, .., buttons) = parts(no_macs(None, true));
         assert_eq!((porthole, title.as_str()), (None, "Looking for your Macs…"));
         assert!(buttons.is_empty());
     }
