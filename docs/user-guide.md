@@ -257,7 +257,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
 | **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
 | **Somebody unlocked that Mac without the password from here** | Somebody unlocked it at its own screen, or with Touch ID or a watch, while you were looking at the lock screen. Connect again and log in. |
-| **NAME needs a code from you** | Create one on the other Mac, see [adding a device](#adding-a-device). |
+| **Enter a code here to connect to NAME** | Create a code on the other Mac, and enter it on yours, see [adding a device](#adding-a-device). |
 | **Somebody else uses that Mac, and new devices have interrupted them too often** | Your device is new there and has ended the session of another one three times. Wait ten minutes, or close the other session. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
 | You see a black or empty picture, or typing does nothing | **Porthole Host** is not allowed under **Screen & System Audio Recording** and **Accessibility** on the other Mac, see [setting up](../README.md#on-the-mac-you-want-to-reach). |

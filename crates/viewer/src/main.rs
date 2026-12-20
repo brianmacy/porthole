@@ -42,6 +42,8 @@ struct Config {
     this_mac: this_mac::Config,
     /// The program on a host that restarts it, over SSH.
     restart: String,
+    /// The program on a host that makes a code for a new device, over SSH.
+    new_code: String,
     updates: updates::Config,
 }
 

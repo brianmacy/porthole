@@ -943,6 +943,7 @@ impl Desk {
             name,
             address,
             key,
+            new_code: self.config.new_code.clone(),
             tailnet,
         };
         let size = self.config.window.into();

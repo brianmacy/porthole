@@ -82,6 +82,8 @@ pub struct Target {
     pub name: Name,
     pub address: SocketAddr,
     pub key: Identity,
+    /// The program there that makes a code for a new device, over SSH.
+    pub new_code: String,
     /// The Tailscale apps to ask how the host is reached.
     pub tailnet: tailnet::Config,
 }
@@ -287,7 +289,10 @@ async fn run(
                 window.set_title(&format!("{name}: not connected"));
                 if closed_with(connected.get(), mux::NEEDS_CODE) {
                     let was_wrong = code.is_some();
-                    code = ask_for_code(&window, &name, was_wrong, &mut events, &mut input).await;
+                    let command = format!("ssh -t YOU@{} {}", target.address.ip(), target.new_code);
+                    code =
+                        ask_for_code(&window, &name, &command, was_wrong, &mut events, &mut input)
+                            .await;
                     if code.is_none() {
                         break;
                     }
@@ -429,21 +434,23 @@ impl Failures {
     }
 }
 
-/// Asks for a code that the user gets on the host. Returns `None` if they close the window.
+/// Asks for a code that the user gets on the host, or with `command` over SSH. Returns `None` if they close the window.
 async fn ask_for_code(
     window: &Window,
     name: &str,
+    command: &str,
     was_wrong: bool,
     events: &mut watch::Receiver<Change>,
     input: &mut mpsc::UnboundedReceiver<Event>,
 ) -> Option<Code> {
-    let title = format!("{name} needs a code from you");
+    let title = format!("Enter a code here to connect to {name}");
     let how = format!(
-        "On {name}, open Porthole and click Create Code… under Settings → This Mac. The code works once."
+        "Get a code there, and enter it here, on this Mac. It works once.\n\nIn Porthole on {name}, click Create Code… under \
+         Settings → This Mac. If you can’t see its screen, run this in Terminal here, with your user name there:\n\n{command}"
     );
     let text = match was_wrong {
         true => format!("That code is wrong, already used or too old. {how}"),
-        false => format!("This Mac is new to it. {how}"),
+        false => format!("This Mac is new to {name}. {how}"),
     };
     window.set_message(Some(Message {
         is_cut_off: true,
