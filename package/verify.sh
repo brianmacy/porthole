@@ -44,7 +44,8 @@ case "$MODE $FILE" in
         xcrun stapler validate "$FILE"
         # What people will get: the app as they will find it after opening the image.
         MOUNT=$(mktemp -d)
-        trap 'hdiutil detach -quiet "$MOUNT" && rmdir "$MOUNT"' EXIT
+        # Gatekeeper may still be reading the image: then only -force detaches it.
+        trap '{ hdiutil detach -quiet "$MOUNT" || hdiutil detach -quiet -force "$MOUNT"; } && rmdir "$MOUNT"' EXIT
         hdiutil attach -quiet -readonly -nobrowse -mountpoint "$MOUNT" "$FILE"
         notarized_app "$MOUNT/$VIEWER_NAME.app"
         ;;

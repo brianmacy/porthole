@@ -92,12 +92,20 @@ pub async fn join(
 
     info!(auth_key = auth_key.is_some(), "joining the tailnet");
     let device = Arc::new(Device::new(&settings, auth_key).await?);
-    if let AuthState::NotAuthorized(link) = device.is_authorized().await? {
-        info!("somebody has to sign in");
-        sign_in(link.into());
-        // The node has an address only once it has joined.
-        device.ipv4_addr().await?;
+    match device.is_authorized().await? {
+        AuthState::Authorized => {}
+        AuthState::NotAuthorized(link) => {
+            info!("somebody has to sign in");
+            sign_in(link.into());
+        }
+        AuthState::NeedsApproval => {
+            warn!(
+                "an admin of the tailnet has to approve this device in Tailscale's admin console"
+            );
+        }
     }
+    // The node has an address only once it has joined.
+    device.ipv4_addr().await?;
     info!("joined");
     Ok(Tailnet {
         device,
