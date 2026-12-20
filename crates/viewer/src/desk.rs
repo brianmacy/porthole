@@ -1151,6 +1151,19 @@ impl Desk {
     }
 }
 
+/// The beginning of an app's message, which can be pages long: the window has room for a few lines.
+fn shortened(message: &str) -> String {
+    const LINES: usize = 3;
+    const CHARS: usize = 240;
+    let lines: Vec<_> = message.trim_end().lines().take(LINES).collect();
+    let start: String = lines.join("\n").chars().take(CHARS).collect();
+    if start.len() < message.trim_end().len() {
+        start + "…"
+    } else {
+        start
+    }
+}
+
 /// Why the list shows no Mac, from what Tailscale said: nothing yet, an error, nothing because it is not connected, or no
 /// Mac that runs Porthole.
 fn no_macs(found: Option<&Result<Option<Tailnet>>>, can_set_up: bool) -> Contents {
@@ -1160,10 +1173,17 @@ fn no_macs(found: Option<&Result<Option<Tailnet>>>, can_set_up: bool) -> Content
     match found {
         None => message(None, "Looking for your Macs…", "", "", &[], false),
         Some(Err(e)) => {
-            let text = "Porthole finds your other Macs through Tailscale on this Mac. Check that Tailscale is \
-                        installed and connected.";
-            let title = "Porthole can’t reach Tailscale";
-            message(Some(false), title, text, &format!("{e:#}."), set_up, false)
+            let text = "Porthole finds your other Macs through your Tailscale app, which has a problem. Check that the \
+                        app is running.";
+            let title = "Porthole can’t find your Macs";
+            message(
+                Some(false),
+                title,
+                text,
+                &shortened(&format!("{e:#}.")),
+                set_up,
+                false,
+            )
         }
         Some(Ok(None)) => {
             let text = "Porthole finds your other Macs through Tailscale. Open Tailscale and connect it, or install \
@@ -1271,7 +1291,7 @@ mod tests {
         let e = anyhow::anyhow!("Tailscale: /usr/local/bin/tailscale: No such file or directory");
         let (porthole, title, text, details, buttons, usual) = parts(no_macs(Some(&Err(e)), true));
         assert_eq!(porthole, Some(false));
-        assert_eq!(title, "Porthole can’t reach Tailscale");
+        assert_eq!(title, "Porthole can’t find your Macs");
         assert!(!text.contains("/usr/local"), "{text}");
         assert_eq!(
             details,
@@ -1279,6 +1299,17 @@ mod tests {
         );
         assert_eq!(buttons, [SET_UP]);
         assert!(!usual);
+    }
+
+    #[test]
+    fn a_long_error_leaves_room_for_the_rest() {
+        let details = |message: String| {
+            let error = Err(anyhow::anyhow!(message));
+            parts(no_macs(Some(&error), true)).3
+        };
+        let usage = details("usage: tailscale [flags]\n".repeat(50));
+        assert_eq!(usage.lines().count(), 3);
+        assert_eq!(details("x".repeat(5000)).chars().count(), 241);
     }
 
     #[test]

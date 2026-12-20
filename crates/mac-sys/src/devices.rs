@@ -29,6 +29,8 @@ use crate::{
 };
 
 const PICTURE: f64 = 120.0;
+/// The widest a message gets. It fits the narrowest window, as it keeps its width when the window changes.
+const MESSAGE_WIDTH: f64 = 336.0;
 /// Above a message: smaller than a Mac's, so that it is not taken for one.
 const MESSAGE_PICTURE: f64 = 72.0;
 const TILE: CGSize = CGSize::new(168.0, 188.0);
@@ -515,7 +517,7 @@ impl Parts {
         usual: bool,
     ) -> Retained<NSView> {
         let bounds = self.body.bounds();
-        let width = (bounds.size.width - 2.0 * MARGIN).min(380.0);
+        let width = (bounds.size.width - 2.0 * MARGIN).min(MESSAGE_WIDTH);
         let mut parts: Vec<(Retained<NSView>, f64)> = Vec::new();
         if let Some(open) = porthole {
             let image = porthole::image(open, "message", MESSAGE_PICTURE);

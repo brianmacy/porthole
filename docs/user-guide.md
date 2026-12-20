@@ -215,7 +215,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | What you see | What to do |
 |---|---|
 | **Tailscale isn’t connected** | Open your Tailscale app and connect it, or install one from tailscale.com. **Open Tailscale** starts it. |
-| **Porthole can’t reach Tailscale** | The small text under it says what went wrong. Often Tailscale is not installed, not signed in or not running. |
+| **Porthole can’t find your Macs** | The small text under it says which app has a problem, and what. Often the app is not running. |
 | **Set up your first Mac** | The list is empty. On the other Mac, allow connections in **Porthole → Settings… → This Mac**, and wait a few seconds. Both Macs must be on the same tailnet. |
 | A Mac is **Offline** | It is off, asleep, or has no internet. |
 | **NAME doesn't answer** | Check that it is switched on and on Tailscale. Your Tailscale user must be on its list, and your Tailscale app must be 1.106 or newer. |

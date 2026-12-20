@@ -103,9 +103,9 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     save("tailscale.png")?;
     window.show(Contents::Message {
         porthole: Some(false),
-        title: "Porthole can’t reach Tailscale".to_owned(),
-        text: "Porthole finds your other Macs through Tailscale on this Mac. Check that Tailscale is installed and \
-               connected."
+        title: "Porthole can’t find your Macs".to_owned(),
+        text: "Porthole finds your other Macs through your Tailscale app, which has a problem. Check that the app \
+               is running."
             .to_owned(),
         details: "Tailscale: /usr/local/bin/tailscale: line 2: /Applications/Tailscale.app/Contents/MacOS/tailscale: \
                   No such file or directory."
@@ -142,15 +142,15 @@ fn draw(folder: &std::path::Path) -> Result<()> {
         "Keyboard",
         vec![
             row(
-                "Send Command-Space and Command-Tab to the remote Mac",
-                "They stay on this Mac.",
+                "Send macOS shortcuts",
+                "Command-Space, Command-Tab and others stay on this Mac.",
                 switch(true),
             ),
             Row {
                 mark: Some(Mark::Attention),
                 ..row(
                     "macOS does not allow this yet",
-                    "Turn on Porthole under Accessibility.",
+                    "Turn on Porthole under Privacy & Security → Accessibility.",
                     Control::Button(button("Open System Settings…", true)),
                 )
             },
@@ -159,8 +159,8 @@ fn draw(folder: &std::path::Path) -> Result<()> {
     let clipboard = group(
         "",
         vec![row(
-            "Share the clipboard with the remote Mac",
-            "What you copy on one Mac can be pasted on the other: text, pictures and files.",
+            "Share the clipboard",
+            "Copy on one Mac and paste on the other: text, pictures and files.",
             switch(true),
         )],
     );
