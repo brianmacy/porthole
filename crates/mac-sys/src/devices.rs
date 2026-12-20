@@ -586,8 +586,9 @@ impl Parts {
             CGPoint::ZERO,
             CGSize::new(ONLY_PICTURE, ONLY_PICTURE),
         ));
-        // The button beside it does the same.
-        picture.setAccessibilityElement(false);
+        // The button beside it does the same, so keys skip the picture. VoiceOver still finds it.
+        let spoken = format!("{}, {}", item.name, item.standing.word());
+        picture.setAccessibilityLabel(Some(&NSString::from_str(&spoken)));
         picture.setRefusesFirstResponder(true);
         // SAFETY: an immutable constant.
         let bold = NSFont::systemFontOfSize_weight(22.0, unsafe { NSFontWeightSemibold });
