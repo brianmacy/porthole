@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 use objc2_foundation::{NSError, NSString};
+use zeroize::Zeroizing;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -55,11 +56,11 @@ pub struct Typing {
 
 impl Typing {
     /// What pressing the key with this code types. `modifiers` are the bits of `NSEventModifierFlags`. Nothing for keys
-    /// such as Return, Delete or the arrows.
-    pub fn key(&mut self, code: u16, modifiers: u64) -> Result<String> {
+    /// such as Return, Delete or the arrows. It may be part of a password, so every copy of it is wiped.
+    pub fn key(&mut self, code: u16, modifiers: u64) -> Result<Zeroizing<String>> {
         let _only = INPUT_SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
         let layout = Layout::current()?;
-        let mut text = [0_u16; 8];
+        let mut text = Zeroizing::new([0_u16; 8]);
         let mut length = 0;
         // SAFETY: the layout's bytes live as long as `layout`, and the other pointers are to locals, with room in `text`
         // for as many characters as are asked for.
@@ -79,8 +80,15 @@ impl Typing {
         };
         ensure!(status == 0, "could not tell what a key types: {status}");
         let text = text.get(..length).context("too much text for a key")?;
-        let text = String::from_utf16(text)?;
-        Ok(text.chars().filter(|it| !it.is_control()).collect())
+        // Room for the most that many UTF-16 units can be in UTF-8, so that it is never moved.
+        let mut typed = Zeroizing::new(String::with_capacity(3 * text.len()));
+        for character in char::decode_utf16(text.iter().copied()) {
+            let character = character?;
+            if !character.is_control() {
+                typed.push(character);
+            }
+        }
+        Ok(typed)
     }
 }
 
@@ -229,9 +237,9 @@ mod tests {
         let mut typing = Typing::default();
         let small = typing.key(A, 0).unwrap();
         assert_eq!(small.chars().count(), 1, "{small:?}");
-        assert_eq!(typing.key(A, SHIFT).unwrap(), small.to_uppercase());
-        assert_eq!(typing.key(RETURN, 0).unwrap(), "");
-        assert_eq!(typing.key(LEFT, 0).unwrap(), "");
+        assert_eq!(*typing.key(A, SHIFT).unwrap(), small.to_uppercase());
+        assert_eq!(typing.key(RETURN, 0).unwrap().as_str(), "");
+        assert_eq!(typing.key(LEFT, 0).unwrap().as_str(), "");
     }
 
     #[test]
@@ -239,7 +247,7 @@ mod tests {
         let mut typing = Typing::default();
         // On U.S. and many other layouts, Option-E begins an accent.
         if typing.key(E, OPTION).unwrap().is_empty() {
-            assert_eq!(typing.key(E, 0).unwrap(), "é");
+            assert_eq!(typing.key(E, 0).unwrap().as_str(), "é");
         }
     }
 

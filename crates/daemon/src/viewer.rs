@@ -275,11 +275,21 @@ async fn pictures(
     let Ok(agent) = timeout(AGENT_PATIENCE, host.agents.next()).await else {
         bail!("the agent is not running on the host");
     };
-    let at_login_page = agent.peer_cred()?.uid() == 0;
+    // Whose desktop this agent shows: root's agents show the login page.
+    let on_screen = agent.peer_cred()?.uid();
+    let at_login_page = on_screen == 0;
+    let guarded = {
+        let mut guest = host.guest();
+        // Whoever logs in from here has to have typed the password here, whatever came before.
+        if at_login_page {
+            guest.log_out(number);
+        }
+        guest.is_guarded(on_screen)
+    };
     let (mut from_agent, mut to_agent) = agent.into_split();
     let start = ToAgent::Start {
         size,
-        guarded: host.guest().is_guarded(),
+        guarded,
         lock_after: host.lock_after,
         visitor: visitor.clone(),
     };
@@ -327,7 +337,7 @@ async fn pictures(
                 // made sure of that.
                 FromAgent::Open if at_login_page => {}
                 FromAgent::Open => {
-                    host.guest().log_in(number);
+                    host.guest().log_in(number, on_screen);
                     let address = connection.remote_address().ip();
                     host.devices.pair(who.device, &who.user, address)?;
                 }
@@ -426,7 +436,7 @@ async fn pictures(
         if let Some(line) = recent(line) {
             let checked = spawn_blocking(move || password::verify(user, line.expose())).await?;
             match checked {
-                Ok(true) => host.guest().log_in(number),
+                Ok(true) => host.guest().log_in(number, user),
                 Ok(false) => info!("somebody logged in at the Mac itself"),
                 Err(e) => warn!("could not check who logged in: {e:#}"),
             }

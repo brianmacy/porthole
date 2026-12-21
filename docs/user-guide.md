@@ -188,6 +188,9 @@ It never happens by itself there, because it cuts off whoever is connected for a
 while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
 signed the same way.
 
+The first version after 0.1.6 forgets devices that Porthole 0.1.5 or older remembered. They need a code from that Mac again, so on
+a Mac without a screen, make sure you can get one, over SSH or from a device that connected with 0.1.6.
+
 If the app and the service have different versions, **Settings → This Mac** shows **Update Service…**. That happens when you replace
 the app by hand, and once more when you update from Porthole 0.1.5 or older.
 
@@ -240,7 +243,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   has signed. The login page is still protected by the password.
 - **Only your own login counts.** The other Mac checks that what you typed at its login page or lock screen is the password of
   the user who logs in, and then forgets it. If somebody logs in or unlocks at the Mac itself while a device is watching, the
-  session ends and the device is not remembered. So type the password: a password edited with the arrow keys does not count.
+  session ends and the device is not remembered, and your keys and clicks never reach their desktop. So type the password: a
+  password edited with the arrow keys does not count. What you type there is wiped from Porthole's memory once it is checked.
 - **Other programs cannot pose as Porthole.** The service talks only to its own agent, which it knows by its signature. So no
   other program on that Mac can show you a false login page, or ask for what you have copied.
 - **SSH rules that trust this Mac itself.** SSH on the other Mac sees everybody on your list as coming from `::1`. Do not use that

@@ -1617,6 +1617,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -1707,6 +1708,7 @@ dependencies = [
  "serde-saphyr",
  "tokio",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
