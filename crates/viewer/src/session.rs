@@ -250,11 +250,14 @@ async fn run(
             is_cut_off: false,
             title: &format!("Connecting to {name}…"),
             text: "",
+            working: true,
             button: None,
         }));
     };
     connecting(&target.name.get());
     let mut code = None;
+    // Tries again in a row, after the last connection that worked.
+    let mut retries = 0_u32;
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -299,6 +302,7 @@ async fn run(
                         is_cut_off: false,
                         title: &format!("Logged in to {name}"),
                         text: "Opening the desktop…",
+                        working: true,
                         button: None,
                     }));
                     continue;
@@ -317,13 +321,22 @@ async fn run(
                 }
                 let lasted = since.get().map(Instant::elapsed);
                 let next = failures.next(lasted, is_replaced(connected.get()));
-                let (title, text, button) = ended(next, &e, &name, lasted.is_some());
-                window.set_message(Some(Message {
-                    is_cut_off: true,
-                    title: &title,
-                    text: &text,
-                    button,
-                }));
+                if lasted.is_some_and(|lasted| lasted >= STABLE) {
+                    retries = 0;
+                }
+                if is_quiet(next, retries) {
+                    connecting(&name);
+                } else {
+                    let (title, text, button) = ended(next, &e, &name, lasted.is_some());
+                    window.set_message(Some(Message {
+                        is_cut_off: true,
+                        title: &title,
+                        text: &text,
+                        working: next == Next::Retry,
+                        button,
+                    }));
+                }
+                retries = if next == Next::Retry { retries + 1 } else { 0 };
                 if next == Next::Retry {
                     sleep(RETRY).await;
                 } else if pressed(&mut events, &mut input).await {
@@ -425,6 +438,12 @@ enum Next {
     GiveUp,
 }
 
+/// Whether to say only that Porthole connects, after `retries` in a row. Once is often only a moment's trouble, which needs
+/// no words.
+fn is_quiet(next: Next, retries: u32) -> bool {
+    next == Next::Retry && retries == 0
+}
+
 /// Connections in a row that ended soon.
 #[derive(Default)]
 struct Failures(u32);
@@ -465,6 +484,7 @@ async fn ask_for_code(
             is_cut_off: true,
             title: &format!("{name} doesn’t know this Mac yet"),
             text: "It needs a code once.",
+            working: false,
             button: Some("Get a Code…"),
         }));
         let wrong = problem.take().map(|it| it + "\n\n").unwrap_or_default();
@@ -492,6 +512,7 @@ async fn ask_for_code(
             is_cut_off: true,
             title: &format!("Waiting for a code from {name}…"),
             text: "Type your password there in Terminal. Nothing shows while you type.",
+            working: true,
             button: Some("Try Again"),
         }));
         let code = tokio::select! {
@@ -1138,6 +1159,14 @@ mod tests {
         let other = anyhow!("timed out");
         assert_eq!(reason(&other, true), "The connection was lost.");
         assert_eq!(reason(&other, false), "It does not answer.");
+    }
+
+    #[test]
+    fn a_single_failure_says_nothing() {
+        assert!(is_quiet(Next::Retry, 0));
+        assert!(!is_quiet(Next::Retry, 1));
+        assert!(!is_quiet(Next::GiveUp, 0));
+        assert!(!is_quiet(Next::Replaced, 0));
     }
 
     #[test]

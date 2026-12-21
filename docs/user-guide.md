@@ -238,8 +238,9 @@ says so under **Settings → Updates**. Move the app to Applications first.
 - **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
 - **What it does not check.** If your tailnet uses *Tailnet Lock*, the other Mac does not check it, and accepts devices that nobody
   has signed. The login page is still protected by the password.
-- **Only your own login counts.** If somebody logs in or unlocks at the Mac itself while a device is watching, the session ends and
-  the device is not remembered. macOS does not say who typed, so this fails if you pressed Return or clicked in the 30 s before.
+- **Only your own login counts.** The other Mac checks that what you typed at its login page or lock screen is the password of
+  the user who logs in, and then forgets it. If somebody logs in or unlocks at the Mac itself while a device is watching, the
+  session ends and the device is not remembered. So type the password: a password edited with the arrow keys does not count.
 - **Other programs cannot pose as Porthole.** The service talks only to its own agent, which it knows by its signature. So no
   other program on that Mac can show you a false login page, or ask for what you have copied.
 - **SSH rules that trust `127.0.0.1`.** SSH on the other Mac sees everybody on your list as coming from there. Do not use that address

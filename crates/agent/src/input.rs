@@ -1,13 +1,16 @@
 //! Plays back what the viewer's user does.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 use anyhow::Result;
 use mac_sys::{
     display,
     input::{self, Mouse},
+    password::Typing,
 };
-use proto::{Input, Size};
+use proto::{Input, Secret, Size, UNLOCKS_WITHIN};
+use tracing::warn;
+use zeroize::Zeroizing;
 
 /// Remembers what is pressed, so that nothing stays pressed when the viewer goes away.
 pub struct Player {
@@ -109,6 +112,81 @@ impl Player {
     }
 }
 
+/// What the viewer's user types while the desktop is hidden, as text: it may be the password that unlocks it. See ADR 0002.
+#[derive(Default)]
+pub struct Typed {
+    held: Held,
+    typing: Typing,
+    /// What they type now. Never longer than [`Secret::MAX`], so that it stays where it is in memory and is wiped there.
+    line: Zeroizing<String>,
+    /// What they ended last, with Return or a click, and when.
+    ended: Option<(Instant, Secret)>,
+}
+
+impl Typed {
+    /// Follows what the user does. Returns what they have just ended, if anything.
+    pub fn input(&mut self, input: Input) -> Option<Secret> {
+        const RETURN: u16 = 36;
+        const TAB: u16 = 48;
+        const DELETE: u16 = 51;
+        const ESCAPE: u16 = 53;
+        const ENTER: u16 = 76;
+        match input {
+            Input::Key { code, down, .. } => {
+                self.held.key(code, down);
+                if !down {
+                    return None;
+                }
+                match code {
+                    RETURN | ENTER => {
+                        let ended = self.end();
+                        self.line.clear();
+                        return Some(ended);
+                    }
+                    // Another field, or an empty one.
+                    TAB | ESCAPE => self.line.clear(),
+                    DELETE => {
+                        self.line.pop();
+                    }
+                    _ => match self.typing.key(code, self.held.modifiers()) {
+                        Ok(text) if self.line.len() + text.len() <= Secret::MAX => {
+                            self.line.push_str(&text);
+                        }
+                        Ok(_) => self.line.clear(),
+                        Err(e) => {
+                            // A password that is checked then is wrong, and the viewer's user hears why.
+                            warn!("could not tell what was typed: {e:#}");
+                            self.line.clear();
+                        }
+                    },
+                }
+                None
+            }
+            // Such as the arrow next to the password. The field keeps what is in it if it was not that.
+            Input::Button { down: true, .. } if !self.line.is_empty() => Some(self.end()),
+            Input::Button { .. } | Input::Pointer { .. } | Input::Scroll { .. } => None,
+            Input::Release => {
+                self.held = Held::default();
+                None
+            }
+        }
+    }
+
+    /// What the user ended just now, if they did: maybe the password that has unlocked the screen.
+    pub fn just_ended(&self) -> Option<&Secret> {
+        let (at, text) = self.ended.as_ref()?;
+        (at.elapsed() < UNLOCKS_WITHIN).then_some(text)
+    }
+
+    fn end(&mut self) -> Secret {
+        let mut text = String::with_capacity(Secret::MAX);
+        text.push_str(&self.line);
+        let text = Secret::new(text);
+        self.ended = Some((Instant::now(), text.clone()));
+        text
+    }
+}
+
 #[derive(Debug, Default)]
 struct Held {
     keys: BTreeSet<u16>,
@@ -154,6 +232,63 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key(typed: &mut Typed, code: u16) -> Option<Secret> {
+        let pressed = typed.input(Input::Key {
+            code,
+            down: true,
+            repeated: false,
+        });
+        let released = typed.input(Input::Key {
+            code,
+            down: false,
+            repeated: false,
+        });
+        assert!(released.is_none());
+        pressed
+    }
+
+    #[test]
+    fn only_the_last_line_counts() {
+        const A: u16 = 0;
+        const S: u16 = 1;
+        const RETURN: u16 = 36;
+        const DELETE: u16 = 51;
+        const SHIFT: u16 = 56;
+        let mut typed = Typed::default();
+        assert!(typed.just_ended().is_none());
+        for code in [S, A, RETURN, A, S, DELETE] {
+            key(&mut typed, code);
+        }
+        typed.input(Input::Key {
+            code: SHIFT,
+            down: true,
+            repeated: false,
+        });
+        key(&mut typed, S);
+        let ended = key(&mut typed, RETURN).unwrap();
+        // Whatever the layout makes of these keys.
+        let mut typing = Typing::default();
+        let a = typing.key(A, 0).unwrap();
+        let big_s = typing.key(S, 1 << 17 | 0x02).unwrap();
+        assert_eq!(ended.expose(), format!("{a}{big_s}"));
+        assert_eq!(typed.just_ended(), Some(&ended));
+        // A click after that changes nothing, but one after typing ends that.
+        let click = Input::Button {
+            button: 0,
+            down: true,
+            clicks: 1,
+        };
+        assert!(typed.input(click).is_none());
+        assert_eq!(typed.just_ended(), Some(&ended));
+        typed.input(Input::Key {
+            code: SHIFT,
+            down: false,
+            repeated: false,
+        });
+        key(&mut typed, A);
+        assert_eq!(typed.input(click).unwrap().expose(), a);
+    }
 
     #[test]
     fn modifiers_last_as_long_as_their_keys() {

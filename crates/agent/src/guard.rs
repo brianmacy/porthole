@@ -11,7 +11,6 @@ use mac_sys::{
     capture::{Capture, Content, Event},
     session::{self, State},
 };
-use proto::UNLOCKS_WITHIN;
 use tokio::{
     sync::watch,
     task::spawn_blocking,
@@ -63,12 +62,6 @@ pub async fn unlocked() -> Result<()> {
     }
     info!("unlocked");
     Ok(())
-}
-
-/// Whether the viewer's own user unlocked the screen just now, and not somebody at the Mac, as far as that can be known: they
-/// ended a password at `submitted`.
-pub fn is_by_viewer(submitted: Option<Instant>) -> bool {
-    submitted.is_some_and(|at| at.elapsed() < UNLOCKS_WITHIN)
 }
 
 /// Whether a new session has to start at the lock screen, although the daemon says that its user has logged in. This side has
@@ -126,17 +119,4 @@ pub async fn lock(seat: &Seat) -> Result<()> {
         .map_err(|e| anyhow!(e))??;
     info!("locked");
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_password_from_the_viewer_counts() {
-        assert!(!is_by_viewer(None));
-        assert!(is_by_viewer(Some(Instant::now())));
-        let long_ago = Instant::now().checked_sub(UNLOCKS_WITHIN);
-        assert!(!is_by_viewer(Some(long_ago.unwrap())));
-    }
 }

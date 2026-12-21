@@ -547,7 +547,7 @@ impl Parts {
             let corner = CGPoint::new((TILE.width + width) / 2.0, middle - MORE / 2.0);
             more.setFrame(CGRect::new(corner, CGSize::new(MORE, MORE)));
             if item.standing == Standing::Connecting {
-                let spinner = spinner(main);
+                let spinner = spinner(main, NSControlSize::Mini);
                 let word = NSString::from_str(item.standing.word());
                 // SAFETY: no attributes, so none has a wrong type.
                 let word = unsafe { word.sizeWithAttributes(None) }.width;
@@ -636,7 +636,7 @@ impl Parts {
             line.setFrameOrigin(CGPoint::new(left, top));
             block.addSubview(line);
             if number == 1 && item.standing == Standing::Connecting {
-                let spinner = spinner(main);
+                let spinner = spinner(main, NSControlSize::Mini);
                 // SAFETY: no attributes, so none has a wrong type.
                 let word = line.attributedStringValue().size().width;
                 let lift = (line.frame().size.height - spinner.frame().size.height) / 2.0;
@@ -830,11 +830,14 @@ fn side_by_side(main: MainThreadMarker, buttons: &[Retained<NSButton>]) -> Retai
     row
 }
 
-/// A small one that turns. The words beside it say what goes on.
-fn spinner(main: MainThreadMarker) -> Retained<NSProgressIndicator> {
+/// One that turns. The words beside it say what goes on.
+pub(crate) fn spinner(
+    main: MainThreadMarker,
+    size: NSControlSize,
+) -> Retained<NSProgressIndicator> {
     let spinner = NSProgressIndicator::new(main);
     spinner.setStyle(NSProgressIndicatorStyle::Spinning);
-    spinner.setControlSize(NSControlSize::Mini);
+    spinner.setControlSize(size);
     spinner.sizeToFit();
     spinner.setAccessibilityElement(false);
     // SAFETY: the argument is only the sender.
