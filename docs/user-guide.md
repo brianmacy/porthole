@@ -243,8 +243,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   session ends and the device is not remembered. So type the password: a password edited with the arrow keys does not count.
 - **Other programs cannot pose as Porthole.** The service talks only to its own agent, which it knows by its signature. So no
   other program on that Mac can show you a false login page, or ask for what you have copied.
-- **SSH rules that trust `127.0.0.1`.** SSH on the other Mac sees everybody on your list as coming from there. Do not use that address
-  in `Match Address` or `from=`.
+- **SSH rules that trust this Mac itself.** SSH on the other Mac sees everybody on your list as coming from `::1`. Do not use that
+  address, or `127.0.0.1`, in `Match Address` or `from=`.
 - **Gaps.** Somebody who sits at the Mac can use its power button.
 
 ## Troubleshooting

@@ -3,13 +3,16 @@
 //! launchd starts it as root for each connection to a Unix socket that only `rdd` may use, with that connection as its
 //! standard input. sshd insists on a connection with an IP address, so this gives it one end of a TCP connection inside
 //! this Mac and passes the bytes on. Nothing ever listens on a port. Who may log in is up to sshd.
+//!
+//! The connection is at `::1` where it can be, so that rules in `sshd_config` or `authorized_keys` that trust only
+//! `127.0.0.1` do not let in everybody on the tailnet. See ADR 0008.
 
 use std::{
     env,
     ffi::OsString,
     future::pending,
     io,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::{fd::AsFd, fd::OwnedFd, unix},
     process::{Child, Command},
     time::Duration,
@@ -60,14 +63,27 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Two ends of a new TCP connection inside this Mac. They connect to each other at the same moment, so neither has to
-/// listen, and nobody else can get in between.
+/// Two ends of a new TCP connection inside this Mac, at `::1` or else at `127.0.0.1`.
 async fn pair() -> Result<(TcpStream, TcpStream)> {
+    match pair_at(Ipv6Addr::LOCALHOST.into()).await {
+        Ok(pair) => Ok(pair),
+        Err(e) => {
+            eprintln!("connecting at 127.0.0.1, as ::1 failed: {e:#}");
+            pair_at(Ipv4Addr::LOCALHOST.into()).await
+        }
+    }
+}
+
+/// They connect to each other at the same moment, so neither has to listen, and nobody else can get in between.
+async fn pair_at(at: IpAddr) -> Result<(TcpStream, TcpStream)> {
     let mut last = None;
     for _ in 0..ATTEMPTS {
         let end = || -> io::Result<_> {
-            let socket = TcpSocket::new_v4()?;
-            socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+            let socket = match at {
+                IpAddr::V4(_) => TcpSocket::new_v4()?,
+                IpAddr::V6(_) => TcpSocket::new_v6()?,
+            };
+            socket.bind(SocketAddr::from((at, 0)))?;
             socket.set_nodelay(true)?;
             let address = socket.local_addr()?;
             Ok((socket, address))
@@ -100,4 +116,25 @@ fn start(
         .stdout(connection)
         .spawn()
         .with_context(|| program.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sshd_does_not_see_127_0_0_1() {
+        let (ours, theirs) = pair().await.unwrap();
+        let client = theirs.peer_addr().unwrap();
+        assert_eq!(client.ip(), Ipv6Addr::LOCALHOST);
+        assert_eq!(ours.local_addr().unwrap(), client);
+    }
+
+    #[tokio::test]
+    async fn either_address_makes_a_pair() {
+        for at in [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] {
+            let (ours, theirs) = pair_at(at).await.unwrap();
+            assert_eq!(theirs.peer_addr().unwrap(), ours.local_addr().unwrap());
+        }
+    }
 }
