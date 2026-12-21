@@ -383,10 +383,7 @@ async fn pictures(
         }
     };
     let pressed = hands.pressed();
-    let gate = Gate {
-        hidden,
-        visible: &visible,
-    };
+    let gate = Gate::new(hidden, &visible);
     let result: Result<End> = tokio::select! {
         result = outgoing => result,
         result = hands.work(&clipboard, &mut acts, &gate) => result.map(|()| End::Stopped),
