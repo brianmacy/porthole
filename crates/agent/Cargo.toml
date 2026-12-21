@@ -17,6 +17,7 @@ rustix.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
+zeroize.workspace = true
 
 [[bin]]
 name = "rd-agent"

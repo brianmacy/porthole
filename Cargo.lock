@@ -36,6 +36,7 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -2318,6 +2319,9 @@ dependencies = [
 [[package]]
 name = "proto"
 version = "0.1.5"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "quinn"

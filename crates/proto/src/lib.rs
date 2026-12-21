@@ -531,6 +531,34 @@ pub enum FromAgent {
         /// For people.
         reason: String,
     },
+    /// At the login page, the viewer's user has ended what they typed with Return or a click. It may be the password of
+    /// whoever logs in next.
+    Typed(Secret),
+}
+
+/// Text that may be a password. Never shown, and wiped from memory when it goes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(zeroize::Zeroizing<String>);
+
+impl Secret {
+    /// The most bytes there may be.
+    pub const MAX: usize = 1024;
+
+    /// Takes `text` over.
+    pub fn new(text: String) -> Self {
+        Self(zeroize::Zeroizing::new(text))
+    }
+
+    /// The text itself.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
 }
 
 /// A message that can be sent in one direction.
@@ -583,6 +611,7 @@ const BULK_DONE: u8 = 24;
 const DRAG: u8 = 25;
 const DRAG_END: u8 = 26;
 const CODE: u8 = 27;
+const TYPED: u8 = 28;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -1116,12 +1145,14 @@ impl Message for FromAgent {
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
             CURSOR => Some(8 + Cursor::MAX_BODY),
+            TYPED => Some(Secret::MAX),
             _ => Clipboard::limit(kind).or_else(|| Bulk::limit(kind)),
         }
     }
 
     fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
         match kind {
+            TYPED => Ok(Self::Typed(Secret::new(text(contents)?))),
             STARTED => {
                 let mut reader = Reader(&contents);
                 let message = Self::Started {
@@ -1151,6 +1182,7 @@ impl Message for FromAgent {
             Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Bulk(bulk) => bulk.encode(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
+            Self::Typed(secret) => Writer::new(TYPED).text(secret.expose()).finish(),
         }
     }
 }
@@ -1321,6 +1353,12 @@ mod tests {
         survives(FromAgent::Failed {
             reason: "no permission".into(),
         });
+        let typed = FromAgent::Typed(Secret::new("hunter2 ü".into()));
+        assert!(
+            !format!("{typed:?}").contains("hunter2"),
+            "a password in the log"
+        );
+        survives(typed);
     }
 
     fn offer(contents: Contents) -> Clipboard {

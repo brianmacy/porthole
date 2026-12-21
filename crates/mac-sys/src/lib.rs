@@ -12,6 +12,7 @@ pub mod drag;
 pub mod input;
 pub mod keyboard;
 pub mod login_item;
+pub mod password;
 pub mod porthole;
 pub mod power;
 pub mod preferences;

@@ -1,7 +1,7 @@
 //! The connection to the daemon. Each one serves a single session.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -15,6 +15,7 @@ use mac_sys::{
     clipboard::Clipboard as Board,
     cursor,
     drag::Carrier,
+    password,
     power::Awake,
     session::{self, State},
 };
@@ -36,7 +37,7 @@ use tracing::{debug, info, warn};
 use crate::{
     guard::{self, Deadline},
     hands::{self, Act, Hands},
-    input::Player,
+    input::{Player, Typed},
     pipeline::Pipeline,
     report::Report,
     screen::Screen,
@@ -227,8 +228,10 @@ async fn show(
     // A sleeping display cannot be captured, and the lock screen lets it sleep after 30 s.
     let _awake = Awake::new("remote desktop viewer")?;
     let guarded = guarded || guard::is_locked(seat).await?;
-    // When the viewer's user last ended what may be a password.
-    let submitted = Cell::new(None);
+    // Whoever logs in there may have typed their password here. The daemon checks it once it knows who that was.
+    let at_login_page = session::state()? == State::LoginPage;
+    // What may be the password, while the desktop is hidden.
+    let typed = RefCell::new(Typed::default());
     let (display, guard) = spawn_blocking({
         let (screen, handler) = (screen.clone(), handler.clone());
         move || -> Result<_> {
@@ -248,8 +251,15 @@ async fn show(
     let capture = async {
         if let Some(guard) = guard {
             guard::unlocked().await?;
+            let ended = typed.borrow().just_ended().cloned();
+            // Taken from here, so that it is not kept for longer.
+            *typed.borrow_mut() = Typed::default();
+            let by_viewer = match ended {
+                Some(text) => spawn_blocking(move || password::verify_own(text.expose())).await??,
+                None => false,
+            };
             ensure!(
-                guard::is_by_viewer(submitted.get()),
+                by_viewer,
                 "Somebody unlocked that Mac without the password from here. Connect again to log in yourself."
             );
             spawn_blocking(move || Capture::stop(guard)).await??;
@@ -264,7 +274,7 @@ async fn show(
     let pictures = pictures(
         size,
         &pipeline,
-        (&mut hands, clipboard, &submitted),
+        (&mut hands, clipboard, (&typed, at_login_page)),
         open,
         from_daemon,
         to_daemon,
@@ -284,7 +294,11 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    (hands, clipboard, submitted): (&mut Hands, &Arc<Clipboard>, &Cell<Option<Instant>>),
+    (hands, clipboard, (typed, at_login_page)): (
+        &mut Hands,
+        &Arc<Clipboard>,
+        (&RefCell<Typed>, bool),
+    ),
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
@@ -298,6 +312,7 @@ async fn pictures(
     let (clipboard, mut copied, mut bulk) = clipboard.connect();
     let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
     let (pointer, mut pointers) = watch::channel(None);
+    let (ended, mut lines) = unbounded_channel();
     let outgoing = async {
         let mut open = Some(open);
         loop {
@@ -328,6 +343,7 @@ async fn pictures(
                 () = clipboard_ready.notified() => FromAgent::ClipboardReady,
                 Some(message) = copied.recv() => FromAgent::Clipboard(message),
                 Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
+                Some(line) = lines.recv() => FromAgent::Typed(line),
             };
             mux::write(to_daemon, &message).await?;
         }
@@ -343,8 +359,13 @@ async fn pictures(
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence } => pipeline.shown(sequence),
                 ToAgent::Input(input) => {
-                    if input.submits() {
-                        submitted.set(Some(Instant::now()));
+                    // Not what the user types on their desktop.
+                    if at_login_page || !visible.get() {
+                        let line = typed.borrow_mut().input(input);
+                        if let Some(line) = line.filter(|_| at_login_page) {
+                            // Nobody listens only when the session has just ended.
+                            let _ = ended.send(line);
+                        }
                     }
                     act(Act::Input(input));
                 }

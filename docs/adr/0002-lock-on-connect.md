@@ -63,11 +63,16 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The agent locks by itself when the time is up, even if the daemon is gone.
 - **Only the agent's clock counts** (since 2026-12-20). If the screen is locked already when a viewer comes back, the agent starts at
   the lock screen, whatever the daemon remembers.
-- **An unlock counts only if it can be the viewer's** (since 2026-12-20): their user pressed Return or Enter, or clicked, in the 30 s
-  before. If somebody unlocks the Mac in another way, such as at its own keyboard or with Touch ID, the session ends without
-  showing the desktop, the device is not remembered, and the screen locks again after `lock_after_seconds`. The same holds for a login
-  at the login page: the next session then starts at the lock screen. macOS does not say who typed, so a viewer who presses Return
-  just before somebody at the Mac unlocks it still gets in.
+- **An unlock counts only if the viewer's user typed the password** (since 2026-12-21). While the desktop is hidden, the agent
+  turns the viewer's keys into text with the Mac's keyboard layout (`UCKeyTranslate`), up to the last Return, Enter or click. When
+  macOS says that the screen is unlocked, the agent checks what was ended in the 30 s before against its user's password with Open
+  Directory. At the login page the agent sends each such line to the daemon, which checks the last one against the user who has
+  logged in. The text is wiped as soon as it is checked or replaced, and is never logged. If the check fails, because somebody
+  unlocked or logged in at the Mac itself, with Touch ID, or after another password typed here, the session ends without showing the
+  desktop, the device is not remembered, and the next session starts at the lock screen. A failed check counts as a failed password
+  attempt in macOS. The arrow keys inside the password are not followed, so a password edited with them fails the check.
+  Before, an unlock counted if the viewer's user had only pressed Return in the 30 s before, so somebody at the Mac could unlock it
+  for them.
 - macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.

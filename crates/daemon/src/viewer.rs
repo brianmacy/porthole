@@ -13,15 +13,16 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use mac_sys::password;
 use mux::Identity;
 use proto::{
-    Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Size, ToAgent, ToViewer, UNLOCKS_WITHIN,
-    VERSION, WITH_CURSOR,
+    Bulk, Clipboard, FromAgent, FromViewer, OLDEST, Secret, Size, ToAgent, ToViewer,
+    UNLOCKS_WITHIN, VERSION, WITH_CURSOR,
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::mpsc::{channel, unbounded_channel},
-    task::JoinSet,
+    task::{JoinSet, spawn_blocking},
     time::timeout,
 };
 use tracing::{debug, info, warn};
@@ -304,8 +305,8 @@ async fn pictures(
         // Others decide when the session ends.
         std::future::pending().await
     };
-    // When the viewer's user last ended what may be a password.
-    let submitted = Mutex::new(None);
+    // What the viewer's user ended last at the login page, and when: maybe the password of whoever logs in.
+    let typed = Mutex::new(None);
     let (tell_agent, mut messages) = channel(WAITING);
     // On its own, so that whatever ends the session never leaves half a message before the last one.
     let mut writer = JoinSet::new();
@@ -355,6 +356,12 @@ async fn pictures(
                     );
                     let _ = waiting_bulk.send(bulk);
                 }
+                FromAgent::Typed(line) if at_login_page => {
+                    *typed.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some((Instant::now(), line));
+                }
+                // Only the login page's agent has a reason to send it.
+                FromAgent::Typed(_) => {}
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
             }
@@ -367,10 +374,6 @@ async fn pictures(
                     tell_agent.send(ToAgent::Shown { sequence }).await?;
                 }
                 FromViewer::Input(input) => {
-                    if input.submits() {
-                        *submitted.lock().unwrap_or_else(PoisonError::into_inner) =
-                            Some(Instant::now());
-                    }
                     tell_agent.send(ToAgent::Input(input)).await?;
                 }
                 FromViewer::Clipboard(clipboard) => {
@@ -412,10 +415,21 @@ async fn pictures(
             debug!("could not tell the agent everything: {e:#}");
         }
     }
-    if result.is_err() && logged_in(at_login_page, host.agents.on_screen()?) {
+    let user = if result.is_err() {
+        host.agents.on_screen()?
+    } else {
+        0
+    };
+    if result.is_err() && logged_in(at_login_page, user) {
+        let line = typed.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Otherwise somebody logged in at the Mac itself, and the next session starts at the lock screen.
-        if by_viewer(*submitted.lock().unwrap_or_else(PoisonError::into_inner)) {
-            host.guest().log_in(number);
+        if let Some(line) = recent(line) {
+            let checked = spawn_blocking(move || password::verify(user, line.expose())).await?;
+            match checked {
+                Ok(true) => host.guest().log_in(number),
+                Ok(false) => info!("somebody logged in at the Mac itself"),
+                Err(e) => warn!("could not check who logged in: {e:#}"),
+            }
         }
         return Err(LoggedIn.into());
     }
@@ -439,9 +453,9 @@ fn logged_in(at_login_page: bool, on_screen: u32) -> bool {
     at_login_page && on_screen != 0
 }
 
-/// Whether a login is the work of a viewer who ended a password at `submitted`, as far as that can be known.
-fn by_viewer(submitted: Option<Instant>) -> bool {
-    submitted.is_some_and(|at| at.elapsed() < UNLOCKS_WITHIN)
+/// What the viewer's user ended just before a login, if they did: maybe the password that logged in.
+fn recent(typed: Option<(Instant, Secret)>) -> Option<Secret> {
+    typed.and_then(|(at, line)| (at.elapsed() < UNLOCKS_WITHIN).then_some(line))
 }
 
 /// What a piece needs while it waits, also if it is very small.
@@ -916,10 +930,12 @@ mod tests {
     }
 
     #[test]
-    fn a_login_at_the_mac_itself_is_not_the_viewers() {
-        assert!(!by_viewer(None));
-        assert!(by_viewer(Some(Instant::now())));
-        assert!(!by_viewer(Instant::now().checked_sub(UNLOCKS_WITHIN)));
+    fn only_what_was_typed_just_before_counts() {
+        let line = || Secret::new("a password".into());
+        assert!(recent(None).is_none());
+        assert_eq!(recent(Some((Instant::now(), line()))), Some(line()));
+        let long_ago = Instant::now().checked_sub(UNLOCKS_WITHIN).unwrap();
+        assert!(recent(Some((long_ago, line()))).is_none());
     }
 
     fn offer(text: bool, files: u16) -> Clipboard {
