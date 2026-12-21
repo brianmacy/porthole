@@ -642,7 +642,8 @@ impl Change {
         self.command(app, &requirement, PRIVATE)
     }
 
-    /// What has to run as root. It works with a copy that nobody can change after the check.
+    /// What has to run as root. It works with a copy that nobody can change after the check, which covers everything in the
+    /// app, nested code included.
     fn command(&self, app: &Path, requirement: &str, private: &str) -> Result<String> {
         let app = quoted(
             app.to_str()
@@ -667,7 +668,7 @@ impl Change {
              new=$(mktemp -d {private})\n\
              trap 'rm -rf \"$new\"' EXIT\n\
              ditto --noqtn {app} \"$new/Porthole.app\"\n\
-             codesign --verify --strict -R {requirement} \"$new/Porthole.app\"\n\
+             codesign --verify --strict --deep -R {requirement} \"$new/Porthole.app\"\n\
              {run}"
         ))
     }
@@ -933,10 +934,31 @@ mod tests {
         let log_word = quoted(log.to_str().unwrap());
         script("install.sh", &format!("cat \"$1\" > {log_word}"));
         script("stop.sh", &format!("echo stopped > {log_word}"));
+        // Nested code, where the app's own signature only records which code it has to be.
+        let helper = app.join("Contents/Library/LoginItems/Helper.app");
+        let helper_program = helper.join("Contents/MacOS/helper");
+        fs::create_dir_all(helper_program.parent().unwrap()).unwrap();
+        output(
+            "/usr/bin/lipo",
+            &[
+                "/usr/bin/true",
+                "-thin",
+                "arm64e",
+                "-output",
+                helper_program.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        let info = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>helper</string>\
+                    <key>CFBundleIdentifier</key><string>test.helper</string></dict></plist>";
+        fs::write(helper.join("Contents/Info.plist"), info).unwrap();
         let path = app.to_str().unwrap();
-        output("/usr/bin/codesign", &["--force", "--sign", "-", path])
-            .await
-            .unwrap();
+        for signed in [helper.to_str().unwrap(), path] {
+            output("/usr/bin/codesign", &["--force", "--sign", "-", signed])
+                .await
+                .unwrap();
+        }
         let requirement = requirement(path).await.unwrap();
         let run = async |change: Change| {
             let private = private.to_str().unwrap();
@@ -953,6 +975,19 @@ mod tests {
         assert_eq!(Choices::load(&copy).unwrap(), nasty);
         run(Change::Off).await.unwrap();
         assert_eq!(fs::read_to_string(&log).unwrap(), "stopped\n");
+
+        // Somebody changes the nested code itself, but not its signature.
+        fs::remove_file(&log).unwrap();
+        let flip = || {
+            let mut program = fs::read(&helper_program).unwrap();
+            program[0x3000] ^= 1;
+            fs::write(&helper_program, program).unwrap();
+        };
+        flip();
+        assert!(run(Change::Off).await.is_err());
+        assert!(!log.exists());
+        flip();
+        run(Change::Off).await.unwrap();
 
         // Somebody changes a script after the app has started.
         fs::remove_file(&log).unwrap();

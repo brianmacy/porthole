@@ -23,7 +23,9 @@
 The app runs one command as root through macOS's `osascript`, which shows the usual password window. That command
 
 1. copies the app into a folder that only root can write,
-2. checks that the copy is signed by whoever signed the running app,
+2. checks that the copy is signed by whoever signed the running app, with `codesign --verify --strict --deep`, so that the code
+   nested in it is checked whole too (since 2026-12-21; before, a nested bundle in a place for code was checked only by which code it
+   had to be, not whether that code was still as it was signed),
 3. runs `install.sh` or `stop.sh` from the copy, with the new `choices.yaml`.
 
 Without the copy, a program of the same user could change the scripts between the check and the start. `install.sh` replaces the
