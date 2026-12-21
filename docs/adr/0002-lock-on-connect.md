@@ -61,6 +61,10 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The daemon remembers that the user has logged in. It forgets this 30 s after losing the viewer (`lock_after_seconds`), or at
   once when the user closes the window. A resized window or short interruption therefore does not lock.
 - The agent locks by itself when the time is up, even if the daemon is gone.
+- **It remembers which macOS user that was** (since 2026-12-21). A session starts without the lock screen only if that user is
+  the one on the screen, and every session that starts at the login page forgets it: whoever logs in next counts only if the
+  password typed here is theirs. Before, it remembered only that somebody had logged in. A device that came back to the login page
+  within the 30 s, after a logout or a switch of users, then got the desktop of whoever logged in at the Mac itself.
 - **Only the agent's clock counts** (since 2026-12-20). If the screen is locked already when a viewer comes back, the agent starts at
   the lock screen, whatever the daemon remembers.
 - **An unlock counts only if the viewer's user typed the password** (since 2026-12-21). While the desktop is hidden, the agent
@@ -78,8 +82,9 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   for them.
 - macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.
 - **Nothing reaches a desktop that somebody else has unlocked** (since 2026-12-21). While the desktop is hidden, the agent looks
-  just before each key, click or move whether the screen is still locked, and drops it if not, after letting go of whatever the
-  viewer's user still held. It lets everything through again only once the check above has passed and the desktop is shown. Before,
+  just before each key, click or move whether the screen is still locked. Once it is not, or macOS cannot say, it drops everything,
+  after letting go of whatever the viewer's user still held, even if the screen is locked again. It lets everything through again
+  only once the check above has passed and the desktop is shown. Before,
   input kept reaching the Mac until the agent had noticed the unlock and checked the password, so somebody who unlocked at the Mac
   itself got the viewer's keys and clicks on their desktop for a moment. Keys typed between Return and the desktop appearing are
   dropped too: nobody can see where they would go.

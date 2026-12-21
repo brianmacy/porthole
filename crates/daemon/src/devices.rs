@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use mux::{Code, Identity};
 use serde::{Deserialize, Serialize};
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,15 +56,15 @@ impl Config {
 struct Device {
     /// Where it was on the tailnet when its user logged in.
     address: IpAddr,
-    /// Its user's login name on the tailnet. Versions up to 0.1.5 did not keep it. Such a device still counts, or nobody
-    /// could reach a Mac without a screen after the update. It belongs to whoever logs in from it next.
+    /// Its user's login name on the tailnet. Versions up to 0.1.5 did not keep it. Since 2026-12-21 such a device is forgotten
+    /// when the service starts, and needs a code again: it would have let in anybody on the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<String>,
 }
 
 impl Device {
     fn is_of(&self, user: &str) -> bool {
-        self.user.as_deref().is_none_or(|it| it == user)
+        self.user.as_deref() == Some(user)
     }
 }
 
@@ -114,11 +114,21 @@ pub struct Devices {
 impl Devices {
     pub fn load(config: Config) -> Result<Self> {
         let known = config.file.try_exists();
-        let paired = if known.with_context(|| config.file.display().to_string())? {
-            mux::load(&config.file)?
-        } else {
-            BTreeMap::new()
-        };
+        let mut paired: BTreeMap<Identity, Device> =
+            if known.with_context(|| config.file.display().to_string())? {
+                mux::load(&config.file)?
+            } else {
+                BTreeMap::new()
+            };
+        let before = paired.len();
+        paired.retain(|_, it| it.user.is_some());
+        if paired.len() < before {
+            mux::save(&config.file, &paired)?;
+            warn!(
+                devices = before - paired.len(),
+                "forgot devices paired by Porthole 0.1.5 or older, which need a code again"
+            );
+        }
         info!(devices = paired.len(), "paired");
         Ok(Self {
             config,
@@ -339,10 +349,15 @@ pub mod tests {
         // As versions up to 0.1.5 wrote it.
         let old = format!("{device}:\n  address: 100.64.0.1\n");
         fs::write(folder.0.join("devices.yaml"), old).unwrap();
+        // Forgotten, and for good.
+        for devices in [folder.load().unwrap(), folder.load().unwrap()] {
+            assert!(!gets_in(&devices, device, ALICE, None));
+            assert!(!gets_in(&devices, device, BOB, None));
+        }
+        let text = fs::read_to_string(folder.0.join("devices.yaml")).unwrap();
+        assert!(!text.contains(&device.to_string()), "{text}");
+        // Once she has logged in from it again, with a code, it is hers.
         let devices = folder.load().unwrap();
-        assert!(gets_in(&devices, device, ALICE, None));
-        assert!(!gets_in(&devices, self::device("8"), ALICE, None));
-        // Now it is hers.
         devices.pair(device, ALICE, ADDRESS).unwrap();
         for devices in [devices, folder.load().unwrap()] {
             assert!(gets_in(&devices, device, ALICE, None));

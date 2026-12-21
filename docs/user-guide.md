@@ -188,6 +188,9 @@ It never happens by itself there, because it cuts off whoever is connected for a
 while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
 signed the same way.
 
+The first version after 0.1.6 forgets devices that Porthole 0.1.5 or older remembered. They need a code from that Mac again, so on
+a Mac without a screen, make sure you can get one, over SSH or from a device that connected with 0.1.6.
+
 If the app and the service have different versions, **Settings → This Mac** shows **Update Service…**. That happens when you replace
 the app by hand, and once more when you update from Porthole 0.1.5 or older.
 
