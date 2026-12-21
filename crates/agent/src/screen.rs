@@ -17,6 +17,9 @@ use tracing::{debug, enabled, info};
 
 /// Without hardware, macOS shows a placeholder that leaves shortly after our display appears.
 const PLACEHOLDER: Duration = Duration::from_secs(1);
+/// macOS refuses a new virtual display for a moment after the one before has gone.
+const CREATE_WITHIN: Duration = Duration::from_secs(5);
+const CREATE_AGAIN: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +38,26 @@ pub struct Screen {
     display: Arc<Mutex<Option<Virtual>>>,
 }
 
+/// Creates the virtual display, and tries again while macOS refuses, so that the viewer does not see that.
+fn create(config: &Config, max: (usize, usize)) -> Result<Virtual> {
+    let started = Instant::now();
+    loop {
+        match Virtual::create(&config.name, max, config.hertz) {
+            Ok(display) => {
+                if started.elapsed() > CREATE_AGAIN {
+                    info!(took = ?started.elapsed(), "macOS created the virtual display after refusing");
+                }
+                return Ok(display);
+            }
+            Err(e) if started.elapsed() < CREATE_WITHIN => {
+                debug!("trying again: {e:#}");
+                thread::sleep(CREATE_AGAIN);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Screen {
     pub fn new(config: Config) -> Self {
         Self {
@@ -51,7 +74,7 @@ impl Screen {
             Some(display) => display,
             none => {
                 let max = (Size::MAX.width(), Size::MAX.height());
-                none.insert(Virtual::create(&self.config.name, max, self.config.hertz)?)
+                none.insert(create(&self.config, max)?)
             }
         };
         display.resize(size.width(), size.height())?;

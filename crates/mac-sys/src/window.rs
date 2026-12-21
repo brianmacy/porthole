@@ -115,6 +115,8 @@ pub struct Message<'a> {
     pub title: &'a str,
     /// What to know about it. May be empty.
     pub text: &'a str,
+    /// Porthole is at work on it, which a spinner shows.
+    pub working: bool,
     /// What the user can do. Comes back as [`Event::Pressed`].
     pub button: Option<&'a str>,
 }
@@ -504,6 +506,13 @@ fn message_box(
             label.setFrameSize(CGSize::new(width, height));
             parts.push((Retained::into_super(Retained::into_super(label)), 5.0));
         }
+    }
+    if message.working {
+        let spinner = crate::devices::spinner(main, objc2_app_kit::NSControlSize::Small);
+        if let Some(last) = parts.last_mut() {
+            last.1 = 12.0;
+        }
+        parts.push((Retained::into_super(spinner), 0.0));
     }
     if let Some(title) = message.button {
         // SAFETY: the contents implement `press:` for a button, and live as long as the window.
