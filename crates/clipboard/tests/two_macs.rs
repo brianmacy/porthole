@@ -23,6 +23,8 @@ use proto::{Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, T
 /// Options for a side.
 const OPEN: &str = "open";
 const SHARES_PRIVATE: &str = "shares private";
+/// The user works in the window of the other side.
+const IN_USE: &str = "in use";
 
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Long enough for something to happen that must not.
@@ -39,13 +41,14 @@ fn main() -> Result<()> {
         && role == "side"
     {
         let has = |option| options.iter().any(|one| one == option);
-        return side(name.clone(), has(OPEN), has(SHARES_PRIVATE));
+        return side(name.clone(), has(OPEN), has(SHARES_PRIVATE), has(IN_USE));
     }
     copied_text_can_be_pasted_on_the_other_mac()?;
     universal_clipboard_does_not_get_in_the_way()?;
     nothing_is_exchanged_before_the_user_has_logged_in()?;
     only_the_text_on_offer_can_be_fetched()?;
     passwords_reach_only_the_host()?;
+    passwords_stay_while_the_user_is_away()?;
     pictures_can_be_pasted_on_the_other_mac()?;
     files_can_be_pasted_on_the_other_mac()?;
     large_things_are_refused_like_text()?;
@@ -154,15 +157,13 @@ async fn drag_both_ways() -> Result<()> {
 }
 
 /// One of the two programs, with its connection as standard input.
-fn side(name: String, open: bool, shares_private: bool) -> Result<()> {
+fn side(name: String, open: bool, shares_private: bool, in_use: bool) -> Result<()> {
     let stream = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     let runtime = tokio::runtime::Runtime::new()?;
+    let clipboard = Clipboard::new(Board::named(&name), shares_private);
+    clipboard.in_use(in_use);
     thread::spawn(move || {
-        let result = runtime.block_on(serve(
-            stream,
-            Clipboard::new(Board::named(&name), shares_private),
-            open,
-        ));
+        let result = runtime.block_on(serve(stream, clipboard, open));
         // The other side is gone, which is how every test ends.
         process::exit(result.is_ok().into());
     });
@@ -380,7 +381,7 @@ fn only_the_text_on_offer_can_be_fetched() -> Result<()> {
 
 fn passwords_reach_only_the_host() -> Result<()> {
     let (viewer, host) = UnixStream::pair()?;
-    let viewer = Side::start("viewer", &[OPEN, SHARES_PRIVATE], viewer)?;
+    let viewer = Side::start("viewer", &[OPEN, SHARES_PRIVATE, IN_USE], viewer)?;
     let host = Side::start("host", &[OPEN], host)?;
     let before = host.board.number()?;
     viewer.board.copy("a password", true)?;
@@ -395,6 +396,26 @@ fn passwords_reach_only_the_host() -> Result<()> {
     // It may be offered before its mark is there, but it never arrives.
     thread::sleep(QUIET);
     ensure!(viewer.paste()?.as_deref() != Some("another password"));
+    Ok(())
+}
+
+fn passwords_stay_while_the_user_is_away() -> Result<()> {
+    let (mut peer, side) = UnixStream::pair()?;
+    let side = Side::start("away", &[OPEN, SHARES_PRIVATE], side)?;
+    side.board.copy("a password", true)?;
+    let number = offer(&mut peer)?;
+    // It may be offered again once its mark is there.
+    thread::sleep(QUIET);
+    send(&mut peer, Message::Fetch { number })?;
+    loop {
+        match receive(&mut peer)? {
+            ToAgent::Clipboard(Message::Offer { .. }) => {}
+            got => {
+                ensure!(got == nothing(number), "the password got out");
+                break;
+            }
+        }
+    }
     Ok(())
 }
 

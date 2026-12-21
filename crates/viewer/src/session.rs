@@ -142,22 +142,28 @@ impl Session {
         let (changes, events) = watch::channel(Change::Resized);
         let (send_input, input) = mpsc::unbounded_channel();
         let in_use = Arc::new(AtomicBool::new(false));
+        // Including passwords: whoever copies one here and goes to the host's window wants to use it there. Only while they
+        // are there, though, so that the host cannot take one that was copied for something else.
+        let clipboard = Clipboard::new(Board::general(), true);
         let handler = {
-            let (changes, in_use) = (changes.clone(), in_use.clone());
+            let (changes, in_use, clipboard) = (changes.clone(), in_use.clone(), clipboard.clone());
             move |event| {
+                let uses = |yes| {
+                    // At once, as the user may paste right after they come back.
+                    clipboard.in_use(yes);
+                    in_use.store(yes, Ordering::Relaxed);
+                };
                 match event {
                     Event::Resized => return change(&changes, Change::Resized),
                     Event::Closed => return change(&changes, Change::Closed),
-                    Event::Entered => in_use.store(true, Ordering::Relaxed),
-                    Event::Left => in_use.store(false, Ordering::Relaxed),
+                    Event::Entered => uses(true),
+                    Event::Left => uses(false),
                     _ => {}
                 }
                 // Nobody listens only after the window was closed.
                 let _ = send_input.send(event);
             }
         };
-        // Including passwords: whoever copies one here and goes to the host's window wants to use it there.
-        let clipboard = Clipboard::new(Board::general(), true);
         let (window, painter) = Window::open(&target.name.get(), size, handler)?;
         let window = Arc::new(window);
         let session = Self {

@@ -118,7 +118,9 @@ folders** that you copy in Finder.
 - **On the other Mac:** copy there, and paste on your own Mac.
 - **Passwords from a password manager** go to the other Mac like any text, so you can copy a password from your own password manager
   and paste it into a login field there. A password copied on the other Mac does not come back to yours. Porthole does not ask
-  first. After a paste, the password stays on the other Mac's clipboard until something else is copied there.
+  first, but the other Mac can have it only while you work in its window: once you have switched to another window for a few
+  seconds, it gets nothing until you come back. After a paste, the password stays on the other Mac's clipboard until something
+  else is copied there.
 - **Not at the login page or the lock screen.** The other Mac's clipboard is closed until you have logged in, so type the macOS
   password there.
 - **Large files take a while.** The app where you paste waits, for at most two minutes, and the title of Porthole's window shows how
