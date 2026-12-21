@@ -1,10 +1,14 @@
 //! The hands of the viewer's user on this Mac: they type, click, and carry files between the Macs. See ADR 0013.
 
-use std::{convert::Infallible, pin::pin, sync::Arc, time::Duration};
+use std::{cell::Cell, convert::Infallible, pin::pin, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use clipboard::{Connection, Dragged};
-use mac_sys::{clipboard::Clipboard as Board, drag::Carrier};
+use mac_sys::{
+    clipboard::Clipboard as Board,
+    drag::Carrier,
+    session::{self, State},
+};
 use proto::{Input, Item};
 use tokio::{
     sync::{mpsc::UnboundedReceiver, watch},
@@ -28,6 +32,27 @@ const STEP: Duration = Duration::from_millis(5);
 const SETTLE: Duration = Duration::from_millis(100);
 /// Folders open when something hovers over them for longer, and then it would be dropped somewhere else.
 const HOVER: Duration = Duration::from_millis(300);
+
+/// Whether what the viewer's user does may reach this Mac. See ADR 0002.
+pub struct Gate<'a> {
+    /// The session began at the lock screen, and shows only that until the viewer's user has unlocked it.
+    pub hidden: bool,
+    /// The viewer's user has unlocked it themself, and sees the desktop.
+    pub visible: &'a Cell<bool>,
+}
+
+impl Gate<'_> {
+    fn is_open(&self) -> Result<bool> {
+        is_open(self.hidden, self.visible.get(), session::state)
+    }
+}
+
+/// While the desktop is hidden, only the lock screen gets the viewer's input. Once somebody has unlocked it at the Mac itself,
+/// nothing more reaches their desktop until the agent knows that it was the viewer's user, who then sees it. The agent looks
+/// just before each input, so that none that waited reaches it either.
+fn is_open(hidden: bool, visible: bool, state: impl FnOnce() -> Result<State>) -> Result<bool> {
+    Ok(!hidden || visible || state()? == State::Locked)
+}
 
 /// What the user does.
 pub enum Act {
@@ -70,8 +95,15 @@ impl Hands {
         &mut self,
         clipboard: &Connection,
         acts: &mut UnboundedReceiver<Act>,
+        gate: &Gate<'_>,
     ) -> Result<()> {
         while let Some(act) = acts.recv().await {
+            // Letting go is always allowed: it only ends what the viewer's user began.
+            if !matches!(act, Act::Input(Input::Release)) && !gate.is_open()? {
+                // Or what they hold would stay held on that desktop.
+                self.release().await?;
+                continue;
+            }
             match act {
                 Act::Drag { number, items } => self.take(clipboard, number, &items).await?,
                 Act::DragEnd if self.player.holds(LEFT) => self.leave().await?,
@@ -283,5 +315,28 @@ pub async fn watch(mut pressed: watch::Receiver<bool>, clipboard: &Connection) -
             // Not again and again for the same drag.
             let _ = pressed.wait_for(|pressed| !*pressed).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::bail;
+
+    use super::*;
+
+    #[test]
+    fn a_hidden_desktop_gets_input_only_while_the_lock_screen_is_up() {
+        let at = |state: State| move || Ok(state);
+        // The viewer's user types their password into the lock screen.
+        assert!(is_open(true, false, at(State::Locked)).unwrap());
+        // Somebody else has unlocked it at the Mac itself, and the agent does not know yet who it was.
+        assert!(!is_open(true, false, at(State::Unlocked)).unwrap());
+        assert!(!is_open(true, false, at(State::LoginPage)).unwrap());
+        // The viewer's user has unlocked it, or it never was hidden: no need to look.
+        let unknown = || bail!("looked");
+        assert!(is_open(true, true, unknown).unwrap());
+        assert!(is_open(false, false, unknown).unwrap());
+        // When nobody can tell, nothing reaches the Mac.
+        assert!(is_open(true, false, unknown).is_err());
     }
 }

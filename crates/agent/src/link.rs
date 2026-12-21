@@ -36,7 +36,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     guard::{self, Deadline},
-    hands::{self, Act, Hands},
+    hands::{self, Act, Gate, Hands},
     input::{Player, Typed},
     pipeline::Pipeline,
     report::Report,
@@ -246,6 +246,8 @@ async fn show(
     })
     .await??;
 
+    // Only the lock screen is shown, and gets what the viewer's user does, until they have unlocked it.
+    let hidden = guard.is_some();
     let (opened, open) = oneshot::channel();
     // Runs until the session ends, and then stops the capture by dropping it.
     let capture = async {
@@ -274,7 +276,7 @@ async fn show(
     let pictures = pictures(
         size,
         &pipeline,
-        (&mut hands, clipboard, (&typed, at_login_page)),
+        (&mut hands, clipboard, (&typed, at_login_page, hidden)),
         open,
         from_daemon,
         to_daemon,
@@ -294,10 +296,10 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    (hands, clipboard, (typed, at_login_page)): (
+    (hands, clipboard, (typed, at_login_page, hidden)): (
         &mut Hands,
         &Arc<Clipboard>,
-        (&RefCell<Typed>, bool),
+        (&RefCell<Typed>, bool, bool),
     ),
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
@@ -381,9 +383,13 @@ async fn pictures(
         }
     };
     let pressed = hands.pressed();
+    let gate = Gate {
+        hidden,
+        visible: &visible,
+    };
     let result: Result<End> = tokio::select! {
         result = outgoing => result,
-        result = hands.work(&clipboard, &mut acts) => result.map(|()| End::Stopped),
+        result = hands.work(&clipboard, &mut acts, &gate) => result.map(|()| End::Stopped),
         never = hands::watch(pressed, &clipboard) => match never {},
         result = incoming => result,
         result = share(&clipboard, &visible, &clipboard_ready) => result,
