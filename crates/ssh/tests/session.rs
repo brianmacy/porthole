@@ -44,6 +44,7 @@ fn the_server_gets_a_connection_with_an_address_and_its_failure_is_reported() {
     let (mut connection, mut child) = run(&["/usr/bin/python3", "-c", script]);
     let mut peer = String::new();
     connection.read_to_string(&mut peer).unwrap();
-    assert!(peer.starts_with("('127.0.0.1', "), "{peer}");
+    // Not 127.0.0.1, which rules in sshd_config may trust.
+    assert!(peer.starts_with("('::1', "), "{peer}");
     assert!(!child.wait().unwrap().success());
 }

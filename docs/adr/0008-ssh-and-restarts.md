@@ -27,7 +27,7 @@ An SSH server in `rdd` would need our own code for logins, terminals, file trans
 macOS's `sshd` has all that, and Apple updates it. Ours is about 100 lines that only pass on bytes, and read none of them.
 
 `sshd` refuses a connection without an IP address: it ended right after the login when it got a Unix socket. So `rd-ssh` gives it one
-end of a TCP connection inside the Mac. The two ends connect to each other at the same moment (a "simultaneous open", RFC 9293), so
+end of a TCP connection inside the Mac, at `::1`, or at `127.0.0.1` if `::1` fails. The two ends connect to each other at the same moment (a "simultaneous open", RFC 9293), so
 **nothing ever listens**, and no other program can connect. 1000 of 1000 tries worked the first time, the slowest in 0.5 ms.
 
 ## What each part could do if broken into
@@ -42,8 +42,11 @@ end of a TCP connection inside the Mac. The two ends connect to each other at th
 
 - SSH is on both tailnet addresses of the Mac, IPv4 and IPv6, because a Mac that looks up its name gets both and may try IPv6
   first. The limit of connections for one device counts each address of it on its own.
-- sshd sees every connection as coming from `127.0.0.1`. The real address and user are in `rdd`'s log. **Rules in `sshd_config` or
-  `authorized_keys` that trust this address (`Match Address`, `from=`) then trust everybody on the list of users.**
+- sshd sees every connection as coming from `::1`, this Mac itself. The real address and user are in `rdd`'s log. **Rules in
+  `sshd_config` or `authorized_keys` that trust `::1` (`Match Address`, `from=`) then trust everybody on the list of users.** Rules
+  that trust only `127.0.0.1` do not, unless `::1` failed, which `rd-ssh` logs. sshd cannot be shown the real address: without an IP
+  address macOS ends the session at its audit step, `fe80::1` on the loopback interface cannot connect without a listening socket,
+  and the device's own address on the loopback interface would change this Mac's network.
 - One device can have 8 connections and all together 20. One whose other side is gone for 3 minutes ends.
 - Removing a user from the list ends their connections, because Apply Settings restarts `rdd`. Removing their device from the tailnet
   ends them too.
