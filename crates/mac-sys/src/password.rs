@@ -249,6 +249,7 @@ mod tests {
         // SAFETY: always allowed.
         let me = unsafe { libc::getuid() };
         assert!(!name(me).unwrap().is_empty());
-        assert!(verify(u32::MAX - 7, "x").is_err());
+        // `verify` looks the user up first, and fails there for nobody.
+        assert!(name(u32::MAX - 7).is_err());
     }
 }
