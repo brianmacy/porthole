@@ -571,6 +571,11 @@ pub trait Message: Sized {
 
     /// The whole message with its header.
     fn encode(&self) -> Vec<u8>;
+
+    /// Whether the message may hold a password, so that whoever sends it wipes what [`Message::encode`] returns.
+    fn is_secret(&self) -> bool {
+        false
+    }
 }
 
 /// Kind and length of the message that follows.
@@ -624,6 +629,13 @@ struct Writer(Vec<u8>);
 impl Writer {
     fn new(kind: u8) -> Self {
         Self(vec![kind, 0, 0, 0, 0])
+    }
+
+    /// With room for `length` bytes after the header from the start.
+    fn sized(kind: u8, length: usize) -> Self {
+        let mut bytes = Vec::with_capacity(HEADER + length);
+        bytes.extend_from_slice(&[kind, 0, 0, 0, 0]);
+        Self(bytes)
     }
 
     fn put(mut self, bytes: &[u8]) -> Self {
@@ -691,6 +703,14 @@ impl Reader<'_> {
 
 fn text(contents: Vec<u8>) -> Result<String, Error> {
     String::from_utf8(contents).map_err(|_| Error::Malformed)
+}
+
+/// Like [`text`], but wipes `contents` if it is no text either.
+fn secret(contents: Vec<u8>) -> Result<Secret, Error> {
+    String::from_utf8(contents).map(Secret::new).map_err(|e| {
+        zeroize::Zeroizing::new(e.into_bytes());
+        Error::Malformed
+    })
 }
 
 impl Update {
@@ -1152,7 +1172,7 @@ impl Message for FromAgent {
 
     fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
         match kind {
-            TYPED => Ok(Self::Typed(Secret::new(text(contents)?))),
+            TYPED => secret(contents).map(Self::Typed),
             STARTED => {
                 let mut reader = Reader(&contents);
                 let message = Self::Started {
@@ -1182,8 +1202,19 @@ impl Message for FromAgent {
             Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Bulk(bulk) => bulk.encode(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
-            Self::Typed(secret) => Writer::new(TYPED).text(secret.expose()).finish(),
+            // All of it, so that the password is never moved and left behind.
+            Self::Typed(secret) => {
+                let text = secret.expose();
+                let end = text.floor_char_boundary(Secret::MAX);
+                Writer::sized(TYPED, Secret::MAX)
+                    .put(&text.as_bytes()[..end])
+                    .finish()
+            }
         }
+    }
+
+    fn is_secret(&self) -> bool {
+        matches!(self, Self::Typed(_))
     }
 }
 
@@ -1359,6 +1390,22 @@ mod tests {
             "a password in the log"
         );
         survives(typed);
+    }
+
+    #[test]
+    fn a_typed_line_is_secret_and_whole() {
+        let longest = "ü".repeat(Secret::MAX / 2);
+        let typed = FromAgent::Typed(Secret::new(longest));
+        assert!(typed.is_secret());
+        // Never moved while it is written.
+        let bytes = typed.encode();
+        assert_eq!(bytes.capacity(), HEADER + Secret::MAX);
+        survives(typed);
+        assert!(!FromAgent::Open.is_secret());
+        assert_eq!(
+            FromAgent::decode(TYPED, vec![0xff, b'a']),
+            Err(Error::Malformed)
+        );
     }
 
     fn offer(contents: Contents) -> Clipboard {

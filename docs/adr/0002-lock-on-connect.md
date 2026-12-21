@@ -67,13 +67,22 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   turns the viewer's keys into text with the Mac's keyboard layout (`UCKeyTranslate`), up to the last Return, Enter or click. When
   macOS says that the screen is unlocked, the agent checks what was ended in the 30 s before against its user's password with Open
   Directory. At the login page the agent sends each such line to the daemon, which checks the last one against the user who has
-  logged in. The text is wiped as soon as it is checked or replaced, and is never logged. If the check fails, because somebody
+  logged in. The text is wiped as soon as it is checked or replaced, and is never logged. Since 2026-12-21 that holds for every copy
+  of it in Porthole's own memory: the text of each key, the line, which has room for the longest password from the start so that it
+  is never moved, the message to the daemon and what the daemon reads. Open Directory gets its own copy as an `NSString`, which
+  Porthole cannot wipe, and neither can it wipe what macOS keeps of the keys. If the check fails, because somebody
   unlocked or logged in at the Mac itself, with Touch ID, or after another password typed here, the session ends without showing the
   desktop, the device is not remembered, and the next session starts at the lock screen. A failed check counts as a failed password
   attempt in macOS. The arrow keys inside the password are not followed, so a password edited with them fails the check.
   Before, an unlock counted if the viewer's user had only pressed Return in the 30 s before, so somebody at the Mac could unlock it
   for them.
 - macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.
+- **Nothing reaches a desktop that somebody else has unlocked** (since 2026-12-21). While the desktop is hidden, the agent looks
+  just before each key, click or move whether the screen is still locked, and drops it if not, after letting go of whatever the
+  viewer's user still held. It lets everything through again only once the check above has passed and the desktop is shown. Before,
+  input kept reaching the Mac until the agent had noticed the unlock and checked the password, so somebody who unlocked at the Mac
+  itself got the viewer's keys and clicks on their desktop for a moment. Keys typed between Return and the desktop appearing are
+  dropped too: nobody can see where they would go.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host

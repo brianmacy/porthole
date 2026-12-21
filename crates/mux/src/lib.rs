@@ -20,21 +20,32 @@ pub use session::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
+use zeroize::Zeroizing;
 
 /// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message.
 pub async fn read<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Result<M> {
     let mut start = [0; HEADER];
     from.read_exact(&mut start).await?;
     let (kind, length) = header::<M>(start)?;
-    let mut contents = Vec::with_capacity(length);
-    from.take(length as u64).read_to_end(&mut contents).await?;
-    anyhow::ensure!(contents.len() == length, "the message was cut off");
+    // Filled where it is, never moved: it may hold a password, which only the message itself wipes later.
+    let mut contents = vec![0; length];
+    from.read_exact(&mut contents)
+        .await
+        .context("the message was cut off")?;
     Ok(M::decode(kind, contents)?)
 }
 
 /// Writes one message.
 pub async fn write(to: &mut (impl AsyncWrite + Unpin), message: &impl Message) -> Result<()> {
-    Ok(to.write_all(&message.encode()).await?)
+    let bytes = message.encode();
+    if message.is_secret() {
+        // Wiped when it goes, even if sending it stops halfway.
+        let bytes = Zeroizing::new(bytes);
+        to.write_all(&bytes).await?;
+    } else {
+        to.write_all(&bytes).await?;
+    }
+    Ok(())
 }
 
 /// Reads a YAML settings file.

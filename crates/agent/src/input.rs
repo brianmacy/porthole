@@ -10,7 +10,7 @@ use mac_sys::{
 };
 use proto::{Input, Secret, Size, UNLOCKS_WITHIN};
 use tracing::warn;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Remembers what is pressed, so that nothing stays pressed when the viewer goes away.
 pub struct Player {
@@ -113,7 +113,6 @@ impl Player {
 }
 
 /// What the viewer's user types while the desktop is hidden, as text: it may be the password that unlocks it. See ADR 0002.
-#[derive(Default)]
 pub struct Typed {
     held: Held,
     typing: Typing,
@@ -121,6 +120,17 @@ pub struct Typed {
     line: Zeroizing<String>,
     /// What they ended last, with Return or a click, and when.
     ended: Option<(Instant, Secret)>,
+}
+
+impl Default for Typed {
+    fn default() -> Self {
+        Self {
+            held: Held::default(),
+            typing: Typing::default(),
+            line: Zeroizing::new(String::with_capacity(Secret::MAX)),
+            ended: None,
+        }
+    }
 }
 
 impl Typed {
@@ -140,11 +150,11 @@ impl Typed {
                 match code {
                     RETURN | ENTER => {
                         let ended = self.end();
-                        self.line.clear();
+                        self.line.zeroize();
                         return Some(ended);
                     }
                     // Another field, or an empty one.
-                    TAB | ESCAPE => self.line.clear(),
+                    TAB | ESCAPE => self.line.zeroize(),
                     DELETE => {
                         self.line.pop();
                     }
@@ -152,11 +162,11 @@ impl Typed {
                         Ok(text) if self.line.len() + text.len() <= Secret::MAX => {
                             self.line.push_str(&text);
                         }
-                        Ok(_) => self.line.clear(),
+                        Ok(_) => self.line.zeroize(),
                         Err(e) => {
                             // A password that is checked then is wrong, and the viewer's user hears why.
                             warn!("could not tell what was typed: {e:#}");
-                            self.line.clear();
+                            self.line.zeroize();
                         }
                     },
                 }
@@ -271,7 +281,7 @@ mod tests {
         let mut typing = Typing::default();
         let a = typing.key(A, 0).unwrap();
         let big_s = typing.key(S, 1 << 17 | 0x02).unwrap();
-        assert_eq!(ended.expose(), format!("{a}{big_s}"));
+        assert_eq!(ended.expose(), format!("{}{}", a.as_str(), big_s.as_str()));
         assert_eq!(typed.just_ended(), Some(&ended));
         // A click after that changes nothing, but one after typing ends that.
         let click = Input::Button {
@@ -287,7 +297,28 @@ mod tests {
             repeated: false,
         });
         key(&mut typed, A);
-        assert_eq!(typed.input(click).unwrap().expose(), a);
+        assert_eq!(typed.input(click).unwrap().expose(), a.as_str());
+    }
+
+    /// What may be a password is never moved, so no copy of it stays behind unwiped.
+    #[test]
+    fn the_line_stays_where_it_is() {
+        const A: u16 = 0;
+        const RETURN: u16 = 36;
+        const TAB: u16 = 48;
+        let mut typed = Typed::default();
+        let at = typed.line.as_ptr();
+        for _ in 0..=Secret::MAX {
+            key(&mut typed, A);
+            assert_eq!(typed.line.as_ptr(), at);
+        }
+        // Too long for a password, so it starts again.
+        assert!(typed.line.len() < Secret::MAX);
+        key(&mut typed, TAB);
+        assert!(typed.line.is_empty());
+        key(&mut typed, A);
+        key(&mut typed, RETURN).unwrap();
+        assert_eq!(typed.line.as_ptr(), at);
     }
 
     #[test]
