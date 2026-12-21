@@ -58,6 +58,9 @@ const HOLD: Duration = Board::PATIENCE.saturating_sub(Duration::from_secs(5));
 const TOGETHER: Duration = Duration::from_secs(1);
 /// How long files stay after something else was copied. The app that has pasted them may still be reading.
 const KEEP: Duration = Duration::from_secs(600);
+/// What a password manager marks as private still reaches the other side this long after the user has left the window,
+/// for a paste that was already on its way.
+const GRACE: Duration = Duration::from_secs(5);
 /// Largest picture in bytes.
 const MAX_IMAGE: u64 = 256 << 20;
 /// How a PNG file starts.
@@ -143,6 +146,10 @@ struct State {
     download: Option<Download>,
     /// The files from before that, which may still be in use.
     before: Option<Arc<Got>>,
+    /// The user works in the other side's window, see [`Clipboard::in_use`].
+    in_use: bool,
+    /// When they last left it.
+    left: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -265,6 +272,12 @@ impl Drop for Folder {
 }
 
 impl State {
+    /// Whether the other side may have what a password manager marks as private now: only while the user works in its
+    /// window, or has only just left it. Otherwise whoever controls the other side could take it at any time.
+    fn private_allowed(&self) -> bool {
+        self.in_use || self.left.is_some_and(|left| left.elapsed() < GRACE)
+    }
+
     /// Sends something to the other side, if it is there.
     fn tell(&self, message: Message) {
         if let Some(peer) = &self.peer {
@@ -315,7 +328,8 @@ impl State {
 pub struct Connection(Arc<Clipboard>);
 
 impl Clipboard {
-    /// Starts closed. The other side can have contents from password managers only if this one `shares_private`.
+    /// Starts closed. The other side can have contents from password managers only if this one `shares_private`, and only
+    /// while the user works in its window, see [`Clipboard::in_use`].
     pub fn new(board: Board, shares_private: bool) -> Arc<Self> {
         if let Err(e) = Folder::clean() {
             warn!("could not remove old files: {e:#}");
@@ -327,6 +341,16 @@ impl Clipboard {
             state: Mutex::default(),
             progress: watch::Sender::new(None),
         })
+    }
+
+    /// The user works in the other side's window, or no longer. Private contents reach the other side only while they
+    /// do, so that it cannot take a password that was copied for something else.
+    pub fn in_use(&self, yes: bool) {
+        let mut state = self.state();
+        if state.in_use && !yes {
+            state.left = Some(Instant::now());
+        }
+        state.in_use = yes;
     }
 
     /// How the last picture or files are doing. `None` if there is nothing to tell.
@@ -686,8 +710,9 @@ impl Clipboard {
     /// Sends a picture or files that an app on the other side wants.
     fn give(self: &Arc<Self>, transfer: u64, number: u64, what: Large, credit: u64) {
         let credit = Credit::new(credit);
-        let (peer, allowed, dragged) = {
+        let (peer, allowed, dragged, private) = {
             let mut state = self.state();
+            let private = self.shares_private && state.private_allowed();
             let Some(peer) = state.peer.clone() else {
                 return;
             };
@@ -697,12 +722,12 @@ impl Clipboard {
             if what == Large::Dragged {
                 let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
                 let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
-                (peer, dragged.is_some(), dragged)
+                (peer, dragged.is_some(), dragged, private)
             } else {
                 let offered = state.offered == Some(number.cast_signed());
                 let allowed = state.open && !state.busy && offered;
                 state.busy |= allowed;
-                (peer, allowed, None)
+                (peer, allowed, None, private)
             }
         };
         let clipboard = self.clone();
@@ -710,7 +735,7 @@ impl Clipboard {
             let whole = allowed && {
                 let ours = match dragged {
                     Some(paths) => Ok(Some(Ours::Files(paths))),
-                    None => clipboard.read(number.cast_signed(), what),
+                    None => clipboard.read(number.cast_signed(), what, private),
                 };
                 clipboard.send(transfer, what, ours, &credit, &peer.bulk)
             };
@@ -719,13 +744,13 @@ impl Clipboard {
         });
     }
 
-    /// Reads our clipboard for the other side. macOS may first ask the user.
-    fn read(&self, number: i64, what: Large) -> Result<Option<Ours>> {
+    /// Reads our clipboard for the other side, including what is `private`. macOS may first ask the user.
+    fn read(&self, number: i64, what: Large, private: bool) -> Result<Option<Ours>> {
         let ours = if what == Large::Image {
-            let image = self.board.image(number, self.shares_private);
+            let image = self.board.image(number, private);
             image.map(|it| it.map(Ours::Image))
         } else {
-            let files = self.board.files(number, self.shares_private);
+            let files = self.board.files(number, private);
             files.map(|it| it.map(Ours::Files))
         };
         self.state().busy = false;
@@ -833,7 +858,7 @@ impl Clipboard {
 
     /// Finds the text for an app on the other side.
     fn answer(&self, number: u64) {
-        let peer = {
+        let (peer, private) = {
             let mut state = self.state();
             let allowed = state.open && !state.busy;
             let offered = state.offered == Some(number.cast_signed());
@@ -849,9 +874,9 @@ impl Clipboard {
                 return;
             }
             state.busy = true;
-            peer
+            (peer, self.shares_private && state.private_allowed())
         };
-        let found = self.board.text(number.cast_signed(), self.shares_private);
+        let found = self.board.text(number.cast_signed(), private);
         let mut state = self.state();
         state.busy = false;
         // Reading may have taken long, because macOS asked the user.
@@ -1072,5 +1097,23 @@ async fn soon(work: impl FnOnce() -> Result<()> + Send + 'static) {
     });
     if timeout(SOON, work).await.is_err() {
         debug!("the clipboard is busy");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_contents_only_while_the_window_is_in_use() {
+        let mut state = State::default();
+        assert!(!state.private_allowed(), "before the user came");
+        state.in_use = true;
+        assert!(state.private_allowed());
+        state.in_use = false;
+        state.left = Some(Instant::now());
+        assert!(state.private_allowed(), "a paste may be on its way");
+        state.left = Instant::now().checked_sub(GRACE);
+        assert!(!state.private_allowed(), "the user has gone");
     }
 }
