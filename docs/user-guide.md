@@ -243,8 +243,10 @@ says so under **Settings → Updates**. Move the app to Applications first.
   Tailscale app does. Sign your devices before they connect.
 - **Only your own login counts.** The other Mac checks that what you typed at its login page or lock screen is the password of
   the user who logs in, and then forgets it. If somebody logs in or unlocks at the Mac itself while a device is watching, the
-  session ends and the device is not remembered, and your keys and clicks never reach their desktop. So type the password: a
-  password edited with the arrow keys does not count. What you type there is wiped from Porthole's memory once it is checked.
+  session ends and the device is not remembered, and your keys and clicks never reach their desktop. So type the password
+  straight: if you move in it with the arrow keys or use a shortcut such as Command-A or Option-Delete, Porthole does not know
+  what is in the field and does not check it. At the lock screen the window then says so, and you connect again and type it.
+  What you type there is wiped from Porthole's memory once it is checked, or 30 s after you pressed Return.
 - **Other programs cannot pose as Porthole.** The service talks only to its own agent, which it knows by its signature. So no
   other program on that Mac can show you a false login page, or ask for what you have copied.
 - **SSH rules that trust this Mac itself.** SSH on the other Mac sees everybody on your list as coming from `::1`. Do not use that
@@ -264,6 +266,7 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | **Logged in to NAME** | Nothing is wrong: you have logged in at the login page, and the window opens the desktop a moment later. |
 | **NAME is in use in another window** | Somebody, maybe you on another Mac, took the screen. Click **Use It Here** to take it back. |
 | **Somebody unlocked that Mac without the password from here** | Somebody unlocked it at its own screen, or with Touch ID or a watch, while you were looking at the lock screen. Connect again and log in. |
+| **The password was edited with the arrow keys or a shortcut** | Porthole follows only what you type, so it did not check the password and does not count it as a failed attempt. Connect again and type the password straight, with Delete for mistakes. |
 | **NAME doesn’t know this Mac yet** | It needs a code once. Click **Get a Code…**, see [adding a device](#adding-a-device). |
 | **Somebody else uses that Mac, and new devices have interrupted them too often** | Your device is new there and has ended the session of another one three times. Wait ten minutes, or close the other session. |
 | **The connection to NAME keeps breaking** | Check the network of both Macs, then click **Try Again**. |
