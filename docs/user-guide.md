@@ -237,7 +237,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   needs it.
 - **Updates are checked by macOS's own tools.** A download is used only if it is signed with the Developer ID of Porthole's
   developer and Gatekeeper accepts it as notarized by Apple. With Gatekeeper turned off, Porthole installs no update. The SHA-256
-  that GitHub publishes only catches a broken download.
+  that GitHub publishes only catches a broken download. From 0.1.7 on, each disk image also has a build attestation:
+  `gh attestation verify Porthole-VERSION.dmg --repo brianmacy/porthole` shows that GitHub built it from Porthole's source.
 - **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
 - **Tailnet Lock is checked.** If your tailnet uses *Tailnet Lock*, the other Mac accepts only devices that are signed, as the
   Tailscale app does. Sign your devices before they connect.

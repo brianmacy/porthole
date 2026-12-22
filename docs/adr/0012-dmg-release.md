@@ -13,6 +13,9 @@
 3. **One version number,** `version` in `[workspace.package]` of `Cargo.toml`. `package/build.sh` writes it into both apps, so that
    *About Porthole* shows it, and the file name and the release tag (`v0.1.0`) have to match it.
 4. **A draft.** The workflow attaches the file and its SHA-256 to a draft release. Somebody reads it and publishes it by hand.
+5. **An attestation** (since 0.1.7). GitHub's build provenance, signed through Sigstore, says that this workflow built the image and
+   its SHA-256 from this commit. `gh attestation verify Porthole-VERSION.dmg --repo brianmacy/porthole` checks it. It adds to
+   the signature and notarization, which say who made the app, a check of where and from what it was built.
 
 ## Why a disk image
 
