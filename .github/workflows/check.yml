@@ -42,6 +42,9 @@ jobs:
         run: cargo audit
       - name: Scripts
         run: shellcheck --severity=warning --external-sources package/*.sh
+      # So that we never fall behind on our own fixes to tailscale-rs: fails once a newer tag of the fork is out.
+      - name: Newest fork of tailscale-rs
+        run: package/check-fork-tag.sh
       - name: Workflows
         env:
           VERSION: 1.7.12

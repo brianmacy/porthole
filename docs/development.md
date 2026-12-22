@@ -70,7 +70,9 @@ beside it makes a code for a new device, see [ADR 0007](adr/0007-finding-and-pai
 | How long a code for a new device works (15 min) | `devices.new_code_minutes` in [config/daemon.yaml](../config/daemon.yaml), see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device) |
 | A Tailscale auth key instead of signing in, and the port | `tailnet` in [config/daemon.yaml](../config/daemon.yaml) |
 
-The host does not check Tailnet Lock. If your tailnet uses it, the host also accepts devices that nobody has signed.
+The host checks Tailnet Lock if your tailnet uses it, and leaves out devices that nobody has signed. It keeps the chain of signing
+updates it has checked in `tailnet.tailnet_lock_dir`, by default `state/tailnet-lock`, so that a restart goes on trusting only those
+keys.
 
 ## Checks
 
@@ -80,6 +82,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo deny check advisories licenses bans sources
 cargo audit
+package/check-fork-tag.sh   # Cargo.toml pins the newest tag of our tailscale-rs fork
 ```
 
 `cargo deny` and `cargo audit` have one exception, which comes from tailscale-rs and is no risk here: RUSTSEC-2026-0620 (only the AVX-512
@@ -140,7 +143,7 @@ repository. Its jobs:
 
 | Job | Where | Does |
 |---|---|---|
-| `Rules (format, licenses, advisories, scripts)` | Linux | `cargo fmt`, `cargo deny` (licenses, with no GPL, AGPL or LGPL, bans, sources and advisories), `cargo audit`, shellcheck on `package/*.sh`, actionlint on the workflows |
+| `Rules (format, licenses, advisories, scripts)` | Linux | `cargo fmt`, `cargo deny` (licenses, with no GPL, AGPL or LGPL, bans, sources and advisories), `cargo audit`, shellcheck on `package/*.sh`, actionlint on the workflows, and `package/check-fork-tag.sh`, which fails once a newer `0.8.0+brianmacy.N` tag of our tailscale-rs fork is out than `Cargo.toml` pins |
 | `Build and test (macOS)` | macOS 26 | `cargo clippy -D warnings`, `cargo test`, then builds `rdd` and checks that it has only the post-quantum handshake |
 | `Check` | Linux | succeeds only if both jobs above did. **Branch protection should ask for this one name** |
 
