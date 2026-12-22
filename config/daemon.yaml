@@ -6,6 +6,7 @@ status: state/status.yaml           # for Porthole's settings; written by rdd
 tailnet:
   auth_key_file: keys/auth-key      # joins without signing in, if it exists; rdd deletes it afterwards
   state_file: state/node.json       # the node's own keys
+  tailnet_lock_dir: state/tailnet-lock  # the Tailnet Lock updates that the node has checked
   port: 4500
   udp_port: 41642                   # fixed, so that a router can have a rule for it; the Tailscale app uses 41641
   udp_buffer_bytes: 1048576         # tailscale-rs's default of 4 KiB drops most of what viewers send quickly

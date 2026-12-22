@@ -239,8 +239,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
   developer and Gatekeeper accepts it as notarized by Apple. With Gatekeeper turned off, Porthole installs no update. The SHA-256
   that GitHub publishes only catches a broken download.
 - **The service has few rights.** It runs as a user of its own, which nobody can log in as and which cannot read your files.
-- **What it does not check.** If your tailnet uses *Tailnet Lock*, the other Mac does not check it, and accepts devices that nobody
-  has signed. The login page is still protected by the password.
+- **Tailnet Lock is checked.** If your tailnet uses *Tailnet Lock*, the other Mac accepts only devices that are signed, as the
+  Tailscale app does. Sign your devices before they connect.
 - **Only your own login counts.** The other Mac checks that what you typed at its login page or lock screen is the password of
   the user who logs in, and then forgets it. If somebody logs in or unlocks at the Mac itself while a device is watching, the
   session ends and the device is not remembered, and your keys and clicks never reach their desktop. So type the password: a

@@ -114,7 +114,7 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Packets that came in several fragments were dropped | none seen; a large packet that a peer had to split would not have arrived | fixed in `0.8.0+brianmacy.16` |
 | The node did not answer pings, and a rule for single ports kept them out | `ping` and `tailscale ping --icmp` to the host timed out, although connections worked: 0 of 4 answered, now 5 of 5 | fixed in `0.8.0+brianmacy.18` |
 | No key renewal. Waiting for a device's approval looks like a rejected key | rarely matters for a tagged host | open |
-| Tailnet Lock is not checked | matters only for a tailnet that uses it | open. Since `0.8.0+brianmacy.23` the node knows whether it is on. The host still serves then, because its own keys and the macOS password protect it, and it may be the only way to reach that Mac |
+| Tailnet Lock is not checked | matters only for a tailnet that uses it | fixed in `0.8.0+brianmacy.28`: the node checks every peer's signature against the chain it has verified, which the host keeps in `tailnet.tailnet_lock_dir` ([config/daemon.yaml](../../config/daemon.yaml)), and leaves out peers that nobody has signed. Without that folder it would leave out every peer that needs a signature |
 
 Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. Each fix has tests that failed before
 it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up
@@ -250,7 +250,7 @@ the core protocol.
 |---|---|---|
 | Repeated handshakes were accepted (#441) | Interrupted connections being set up; does not expose data | Fixed in the fork |
 | Trusted eMudhra's certificates, whose keys leaked (TS-2026-013) | Someone in the network path could pose as Tailscale's servers | Fixed in the fork |
-| Tailnet Lock is not enforced | None unless it is turned on; then this host would ignore it | Keep in mind; not needed now |
+| Tailnet Lock is not enforced | None unless it is turned on; then this host would ignore it | Fixed in the fork (`0.8.0+brianmacy.28`); the host keeps the chain in `state/tailnet-lock` |
 | A device's expired key is not checked locally (TS-2023-002) | A device stays reachable and is heard after its key has expired | Fixed in the fork |
 | No outside audit found | An undiscovered flaw in the tunnel could expose the host | Our own encryption and pinned keys (S9), and the macOS login, do not depend on it |
 

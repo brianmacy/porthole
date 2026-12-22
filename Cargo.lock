@@ -87,6 +87,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "argon2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "cpufeatures 0.3.2",
+ "password-hash",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -662,6 +674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
 ]
@@ -2221,6 +2234,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
+name = "password-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
+dependencies = [
+ "phc",
+]
+
+[[package]]
 name = "pem"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2235,6 +2257,16 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "phc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
+dependencies = [
+ "base64ct",
+ "ctutils",
+]
 
 [[package]]
 name = "pin-project-lite"
@@ -2765,6 +2797,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest",
+]
+
+[[package]]
 name = "sha3"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3033,6 +3076,7 @@ dependencies = [
  "anyhow",
  "quinn",
  "serde",
+ "serde-saphyr",
  "tailscale",
  "tokio",
  "tracing",
@@ -3040,8 +3084,8 @@ dependencies = [
 
 [[package]]
 name = "tailscale"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "cfg-if",
  "ipnet",
@@ -3272,8 +3316,8 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "ts_array256"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "heapless",
  "smallvec",
@@ -3283,8 +3327,8 @@ dependencies = [
 
 [[package]]
 name = "ts_bart"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "cfg-if",
  "heapless",
@@ -3296,8 +3340,8 @@ dependencies = [
 
 [[package]]
 name = "ts_bart_packetfilter"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "hashbrown 0.17.2",
  "smallvec",
@@ -3310,8 +3354,8 @@ dependencies = [
 
 [[package]]
 name = "ts_bitset"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "cfg-if",
  "static_assertions",
@@ -3319,17 +3363,18 @@ dependencies = [
 
 [[package]]
 name = "ts_capabilityversion"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ts_control"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
+ "base64",
  "bytes",
  "futures-util",
  "gethostname",
@@ -3363,8 +3408,8 @@ dependencies = [
 
 [[package]]
 name = "ts_control_noise"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "base64",
  "bytes",
@@ -3385,8 +3430,8 @@ dependencies = [
 
 [[package]]
 name = "ts_control_serde"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "base64",
  "ipnet",
@@ -3404,8 +3449,8 @@ dependencies = [
 
 [[package]]
 name = "ts_dataplane"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bitrs",
  "bytes",
@@ -3423,8 +3468,8 @@ dependencies = [
 
 [[package]]
 name = "ts_derp"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bytes",
  "crypto_box",
@@ -3449,8 +3494,8 @@ dependencies = [
 
 [[package]]
 name = "ts_disco_protocol"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "aead 0.6.1",
  "crypto_box",
@@ -3464,8 +3509,8 @@ dependencies = [
 
 [[package]]
 name = "ts_dynbitset"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "smallvec",
  "ts_bitset",
@@ -3473,8 +3518,8 @@ dependencies = [
 
 [[package]]
 name = "ts_http_util"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bytes",
  "futures",
@@ -3493,8 +3538,8 @@ dependencies = [
 
 [[package]]
 name = "ts_keys"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "crypto_box",
  "serde",
@@ -3506,8 +3551,8 @@ dependencies = [
 
 [[package]]
 name = "ts_kv_store"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "smallvec",
  "thiserror",
@@ -3515,8 +3560,8 @@ dependencies = [
 
 [[package]]
 name = "ts_kv_store_kameo"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "futures",
  "kameo",
@@ -3527,8 +3572,8 @@ dependencies = [
 
 [[package]]
 name = "ts_kv_store_tokio"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "thiserror",
  "tokio",
@@ -3538,8 +3583,8 @@ dependencies = [
 
 [[package]]
 name = "ts_netcheck"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bytes",
  "futures-util",
@@ -3555,8 +3600,8 @@ dependencies = [
 
 [[package]]
 name = "ts_netmon"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
@@ -3582,8 +3627,8 @@ dependencies = [
 
 [[package]]
 name = "ts_netstack_smoltcp"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bytes",
  "flume",
@@ -3597,8 +3642,8 @@ dependencies = [
 
 [[package]]
 name = "ts_nodecapability"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "cfg-if",
  "serde",
@@ -3607,8 +3652,8 @@ dependencies = [
 
 [[package]]
 name = "ts_noise"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "aead 0.6.1",
  "blake2",
@@ -3624,8 +3669,8 @@ dependencies = [
 
 [[package]]
 name = "ts_packet"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "aead 0.6.1",
  "bytes",
@@ -3637,8 +3682,8 @@ dependencies = [
 
 [[package]]
 name = "ts_packetfilter"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "hashbrown 0.17.2",
  "ipnet",
@@ -3648,8 +3693,8 @@ dependencies = [
 
 [[package]]
 name = "ts_packetfilter_serde"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "ipnet",
  "nom 8.0.0",
@@ -3661,8 +3706,8 @@ dependencies = [
 
 [[package]]
 name = "ts_packetfilter_state"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "ts_packetfilter",
  "ts_packetfilter_serde",
@@ -3670,8 +3715,8 @@ dependencies = [
 
 [[package]]
 name = "ts_peercapability"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "serde",
  "url",
@@ -3679,8 +3724,8 @@ dependencies = [
 
 [[package]]
 name = "ts_portmapper"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "httparse",
  "rand",
@@ -3694,8 +3739,8 @@ dependencies = [
 
 [[package]]
 name = "ts_runtime"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "bytes",
  "futures",
@@ -3731,6 +3776,7 @@ dependencies = [
  "ts_packetfilter",
  "ts_packetfilter_state",
  "ts_portmapper",
+ "ts_tka",
  "ts_transport",
  "ts_tunnel",
  "ts_util",
@@ -3741,13 +3787,27 @@ dependencies = [
 
 [[package]]
 name = "ts_time"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
+
+[[package]]
+name = "ts_tka"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
+dependencies = [
+ "argon2",
+ "blake2",
+ "curve25519-dalek 5.1.0",
+ "data-encoding",
+ "sha2",
+ "subtle",
+ "thiserror",
+]
 
 [[package]]
 name = "ts_tls_util"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "tokio",
  "tokio-rustls",
@@ -3758,8 +3818,8 @@ dependencies = [
 
 [[package]]
 name = "ts_transport"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "dyn-eq",
  "dyn-hash",
@@ -3772,8 +3832,8 @@ dependencies = [
 
 [[package]]
 name = "ts_tunnel"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "aead 0.6.1",
  "blake2",
@@ -3790,8 +3850,8 @@ dependencies = [
 
 [[package]]
 name = "ts_util"
-version = "0.8.0+brianmacy.24"
-source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.24#c7dec6a98d7b7ebcf8f8c7ea4ee1eb98e60c6303"
+version = "0.8.0+brianmacy.28"
+source = "git+https://github.com/brianmacy/tailscale-rs?tag=0.8.0%2Bbrianmacy.28#ea69b52beffffd38f700cd42528cbe7672b3b6c7"
 dependencies = [
  "futures-core",
  "heapless",
