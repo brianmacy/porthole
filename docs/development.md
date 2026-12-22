@@ -91,7 +91,8 @@ zizmor --persona=pedantic .github/workflows
 Embark, which cover part of the crates; the rest are exemptions in `supply-chain/config.toml`, as they were when vetting began. A
 new crate, or a new version, fails the check until it is audited (`cargo vet certify`) or added as an exemption by hand, with a
 reason, after looking at it. `cargo vet` without `--locked` fetches the imported audits again, and `cargo vet prune` then drops
-exemptions that they have come to cover. The crates of our tailscale-rs fork come from git, so no imported audit covers them.
+exemptions that they have come to cover. The crates of our tailscale-rs fork come from git, so no imported audit covers them:
+their exemptions name the tag and its commit (`0.8.0+brianmacy.N@git:COMMIT`), and moving to a newer tag changes those too.
 
 `cargo deny` and `cargo audit` have one exception, which comes from tailscale-rs and is no risk here: RUSTSEC-2026-0620 (only the AVX-512
 code of curve25519-dalek is wrong, and Apple silicon has none). It is in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also

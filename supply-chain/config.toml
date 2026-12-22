@@ -361,6 +361,16 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.ed25519]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "Needed by tailscale-rs 0.8.0+brianmacy.30 (ts_keys) for the ed25519 Tailnet Lock key. Published on crates.io by RustCrypto / dalek-cryptography; cargo deny and cargo audit pass."
+
+[[exemptions.ed25519-dalek]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "Needed by tailscale-rs 0.8.0+brianmacy.30 (ts_keys) for the ed25519 Tailnet Lock key. Published on crates.io by RustCrypto / dalek-cryptography; cargo deny and cargo audit pass."
+
 [[exemptions.either]]
 version = "1.19.0"
 criteria = "safe-to-deploy"
@@ -949,6 +959,11 @@ criteria = "safe-to-deploy"
 version = "1.4.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.signature]]
+version = "3.0.0"
+criteria = "safe-to-deploy"
+notes = "Needed by tailscale-rs 0.8.0+brianmacy.30 (ts_keys) for the ed25519 Tailnet Lock key. Published on crates.io by RustCrypto / dalek-cryptography; cargo deny and cargo audit pass."
+
 [[exemptions.simple-dns]]
 version = "0.13.1"
 criteria = "safe-to-deploy"
@@ -1006,7 +1021,7 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.tailscale]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror]]
@@ -1070,131 +1085,131 @@ version = "0.3.23"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_array256]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_bart]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_bart_packetfilter]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_bitset]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_capabilityversion]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_control]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_control_noise]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_control_serde]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_dataplane]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_derp]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_disco_protocol]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_dynbitset]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_http_util]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_keys]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_kv_store]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_kv_store_tokio]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_netcheck]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_netmon]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_netstack_smoltcp]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_nodecapability]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_noise]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_packet]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_packetfilter]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_packetfilter_serde]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_packetfilter_state]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_peercapability]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_runtime]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_time]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_tls_util]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_transport]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_tunnel]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.ts_util]]
-version = "0.8.0+brianmacy.29@git:f2766cd47b78fe25213ff1f1adf2afa77ebe2eeb"
+version = "0.8.0+brianmacy.30@git:a90a93e8aa08b702a35388a54e6fef7fd8d5ef60"
 criteria = "safe-to-deploy"
 
 [[exemptions.typenum]]
