@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use tailscale::{AuthState, Device};
+use tailscale::{AuthState, Device, ShutdownStatus};
 use tracing::{info, warn};
 
 use crate::gate::{Gate, LoginOf, is_allowed};
@@ -146,7 +146,9 @@ fn remove_auth_key(file: &Path) {
 impl Tailnet {
     /// Leaves the tailnet for now, and closes the port on the router.
     pub async fn end(&self) {
-        if !self.device.shutdown(Some(FAREWELL)).await {
+        // Forced, because the gates still hold the device: a plain shutdown would only drop
+        // this reference.
+        if self.device.force_shutdown(Some(FAREWELL)).await == ShutdownStatus::TimedOut {
             warn!("the node did not end in time");
         }
     }
