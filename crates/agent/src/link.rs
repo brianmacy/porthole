@@ -37,7 +37,7 @@ use tracing::{debug, info, warn};
 use crate::{
     guard::{self, Deadline},
     hands::{self, Act, Gate, Hands},
-    input::{Player, Typed},
+    input::{Ended, Player, Typed},
     pipeline::Pipeline,
     report::Report,
     screen::Screen,
@@ -257,7 +257,13 @@ async fn show(
             // Taken from here, so that it is not kept for longer.
             *typed.borrow_mut() = Typed::default();
             let by_viewer = match ended {
-                Some(text) => spawn_blocking(move || password::verify_own(text.expose())).await??,
+                Some(Ended::Line(text)) => {
+                    spawn_blocking(move || password::verify_own(text.expose())).await??
+                }
+                // Not checked, so that it does not count as a failed attempt in macOS.
+                Some(Ended::Edited) => bail!(
+                    "The password was edited with the arrow keys or a shortcut, which Porthole cannot follow. Connect again and type it without them."
+                ),
                 None => false,
             };
             ensure!(
@@ -364,9 +370,14 @@ async fn pictures(
                     // Not what the user types on their desktop.
                     if at_login_page || !visible.get() {
                         let line = typed.borrow_mut().input(input);
-                        if let Some(line) = line.filter(|_| at_login_page) {
-                            // Nobody listens only when the session has just ended.
-                            let _ = ended.send(line);
+                        if at_login_page && let Some(line) = line {
+                            // The daemon checks it, so it is not kept here too.
+                            typed.borrow_mut().forget();
+                            // One that was edited is not checked, so that it does not count as a failed attempt in macOS.
+                            if let Ended::Line(line) = line {
+                                // Nobody listens only when the session has just ended.
+                                let _ = ended.send(line);
+                            }
                         }
                     }
                     act(Act::Input(input));

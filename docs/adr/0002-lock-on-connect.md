@@ -77,7 +77,18 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   Porthole cannot wipe, and neither can it wipe what macOS keeps of the keys. If the check fails, because somebody
   unlocked or logged in at the Mac itself, with Touch ID, or after another password typed here, the session ends without showing the
   desktop, the device is not remembered, and the next session starts at the lock screen. A failed check counts as a failed password
-  attempt in macOS. The arrow keys inside the password are not followed, so a password edited with them fails the check.
+  attempt in macOS.
+- **A password edited in the field is not checked** (since 0.1.7). The agent does not follow the arrow keys, Home, End, Forward
+  Delete, Option- or Command-Delete inside the line, or shortcuts with Command or Control such as Command-A or Command-V. Once the
+  line has been edited that way, the agent knows only that it does not know what is in the field. At the lock screen it then ends
+  the session without checking anything, so it does not count as a failed attempt in macOS, and the viewer says that the password
+  was edited and has to be typed without them. At the login page the line is not sent to the daemon, and the next session starts at
+  the lock screen. Following those edits was the other choice: it would mean copying how macOS moves in a password field, for
+  every layout and shortcut, and a mistake there would count as a failed attempt or worse. Before, the edited line was checked as
+  if typed straight, which failed, counted a failed attempt and ended the session without saying why.
+- **The typed line is kept no longer than it counts** (since 0.1.7). At the login page the agent forgets each line as soon as it
+  has sent it, and the daemon drops the last one 30 s after it came, when it can no longer count, instead of keeping it until the
+  session ends. Both copies are wiped when they go.
   Before, an unlock counted if the viewer's user had only pressed Return in the 30 s before, so somebody at the Mac could unlock it
   for them.
 - macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.

@@ -82,8 +82,16 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo deny check advisories licenses bans sources
 cargo audit
+cargo vet --locked          # every crate from outside is audited, or an exemption
 package/check-fork-tag.sh   # Cargo.toml pins the newest tag of our tailscale-rs fork
+zizmor --persona=pedantic .github/workflows
 ```
+
+`cargo vet` keeps its files in `supply-chain/`. It imports the audits of Mozilla, Google, the Bytecode Alliance, Zcash, ISRG and
+Embark, which cover part of the crates; the rest are exemptions in `supply-chain/config.toml`, as they were when vetting began. A
+new crate, or a new version, fails the check until it is audited (`cargo vet certify`) or added as an exemption by hand, with a
+reason, after looking at it. `cargo vet` without `--locked` fetches the imported audits again, and `cargo vet prune` then drops
+exemptions that they have come to cover. The crates of our tailscale-rs fork come from git, so no imported audit covers them.
 
 `cargo deny` and `cargo audit` have one exception, which comes from tailscale-rs and is no risk here: RUSTSEC-2026-0620 (only the AVX-512
 code of curve25519-dalek is wrong, and Apple silicon has none). It is in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
@@ -143,9 +151,10 @@ repository. Its jobs:
 
 | Job | Where | Does |
 |---|---|---|
-| `Rules (format, licenses, advisories, scripts)` | Linux | `cargo fmt`, `cargo deny` (licenses, with no GPL, AGPL or LGPL, bans, sources and advisories), `cargo audit`, shellcheck on `package/*.sh`, actionlint on the workflows, and `package/check-fork-tag.sh`, which fails once a newer `0.8.0+brianmacy.N` tag of our tailscale-rs fork is out than `Cargo.toml` pins |
+| `Rules (format, licenses, advisories, audits, scripts)` | Linux | `cargo fmt`, `cargo deny` (licenses, with no GPL, AGPL or LGPL, bans, sources and advisories), `cargo audit`, `cargo vet --locked`, shellcheck on `package/*.sh`, actionlint on the workflows, and `package/check-fork-tag.sh`, which fails once a newer `0.8.0+brianmacy.N` tag of our tailscale-rs fork is out than `Cargo.toml` pins |
+| `Workflows (zizmor)` | Linux | zizmor's pedantic audits of the workflows: injection, permissions, credentials, unpinned actions and more |
 | `Build and test (macOS)` | macOS 26 | `cargo clippy -D warnings`, `cargo test`, then builds `rdd` and checks that it has only the post-quantum handshake |
-| `Check` | Linux | succeeds only if both jobs above did. **Branch protection should ask for this one name** |
+| `Check` | Linux | succeeds only if all jobs above did. **Branch protection should ask for this one name** |
 
 Third-party actions are pinned to a full commit hash, with the version in a comment. To update one, look up the hash of the new
 release and change both.

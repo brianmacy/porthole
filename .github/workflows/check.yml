@@ -21,7 +21,7 @@ env:
 jobs:
   # Needs no macOS, which costs ten times as much as Linux while the repository is private.
   rules:
-    name: Rules (format, licenses, advisories, scripts)
+    name: Rules (format, licenses, advisories, audits, scripts)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -31,7 +31,7 @@ jobs:
       - name: Tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny,cargo-audit,cargo-vet
       - name: Format
         run: cargo fmt --all --check
       # Licenses (no GPL, AGPL or LGPL), banned crates, sources of code, and known holes. Exceptions are in deny.toml.
@@ -40,6 +40,10 @@ jobs:
       # The same advisory database, read by another program. Exceptions are in .cargo/audit.toml.
       - name: cargo audit
         run: cargo audit
+      # Every crate from outside is audited, by us or by an audit set imported in supply-chain/config.toml, or is listed
+      # there as an exemption. A new or updated crate fails here until it is one of those. See docs/development.md.
+      - name: cargo vet
+        run: cargo vet --locked
       - name: Scripts
         run: shellcheck --severity=warning --external-sources package/*.sh
       # So that we never fall behind on our own fixes to tailscale-rs: fails once a newer tag of the fork is out.
@@ -55,6 +59,22 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
+
+  # Security mistakes in the workflows themselves, such as injection, too many permissions, or actions not pinned by SHA.
+  zizmor:
+    name: Workflows (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          persona: pedantic
+          # Findings fail the job here, instead of going to code scanning, which would need a permission to write.
+          advanced-security: false
 
   # Compiles for macOS, because the programs use its frameworks.
   build:
@@ -93,7 +113,7 @@ jobs:
   check:
     name: Check
     if: always()
-    needs: [rules, build]
+    needs: [rules, zizmor, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
