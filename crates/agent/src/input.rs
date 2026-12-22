@@ -112,14 +112,30 @@ impl Player {
     }
 }
 
+const SHIFT: u64 = 1 << 17;
+const CONTROL: u64 = 1 << 18;
+const OPTION: u64 = 1 << 19;
+const COMMAND: u64 = 1 << 20;
+
+/// What the viewer's user ended with Return or a click while the desktop was hidden.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// What they typed: maybe the password.
+    Line(Secret),
+    /// They moved around in it or used a shortcut, so what is in the field is not known.
+    Edited,
+}
+
 /// What the viewer's user types while the desktop is hidden, as text: it may be the password that unlocks it. See ADR 0002.
 pub struct Typed {
     held: Held,
     typing: Typing,
     /// What they type now. Never longer than [`Secret::MAX`], so that it stays where it is in memory and is wiped there.
     line: Zeroizing<String>,
+    /// Whether they have edited the line in a way that is not followed here: then it is not what is in the field.
+    edited: bool,
     /// What they ended last, with Return or a click, and when.
-    ended: Option<(Instant, Secret)>,
+    ended: Option<(Instant, Ended)>,
 }
 
 impl Default for Typed {
@@ -128,6 +144,7 @@ impl Default for Typed {
             held: Held::default(),
             typing: Typing::default(),
             line: Zeroizing::new(String::with_capacity(Secret::MAX)),
+            edited: false,
             ended: None,
         }
     }
@@ -135,45 +152,57 @@ impl Default for Typed {
 
 impl Typed {
     /// Follows what the user does. Returns what they have just ended, if anything.
-    pub fn input(&mut self, input: Input) -> Option<Secret> {
+    pub fn input(&mut self, input: Input) -> Option<Ended> {
         const RETURN: u16 = 36;
         const TAB: u16 = 48;
         const DELETE: u16 = 51;
         const ESCAPE: u16 = 53;
         const ENTER: u16 = 76;
+        // Such as the arrows, Home, End and Forward Delete, which move in the line or delete after where they are.
+        const MOVING: [u16; 7] = [115, 117, 119, 123, 124, 125, 126];
+        // Shift, Control, Option, Command, Caps Lock and Fn.
+        const MODIFIERS: std::ops::RangeInclusive<u16> = 54..=63;
         match input {
             Input::Key { code, down, .. } => {
                 self.held.key(code, down);
                 if !down {
                     return None;
                 }
+                let modifiers = self.held.modifiers();
                 match code {
-                    RETURN | ENTER => {
-                        let ended = self.end();
-                        self.line.zeroize();
-                        return Some(ended);
-                    }
+                    RETURN | ENTER => return Some(self.end()),
                     // Another field, or an empty one.
-                    TAB | ESCAPE => self.line.zeroize(),
+                    TAB | ESCAPE => self.clear(),
+                    // Such as Option-Delete, which deletes a word, though in a password field macOS does not show where it starts.
+                    DELETE if modifiers & (OPTION | COMMAND | CONTROL) != 0 => {
+                        self.edited |= !self.line.is_empty();
+                    }
                     DELETE => {
                         self.line.pop();
+                    }
+                    _ if MOVING.contains(&code) => self.edited |= !self.line.is_empty(),
+                    // Such as Command-A or Command-V.
+                    _ if !MODIFIERS.contains(&code) && modifiers & (COMMAND | CONTROL) != 0 => {
+                        self.edited = true;
                     }
                     _ => match self.typing.key(code, self.held.modifiers()) {
                         Ok(text) if self.line.len() + text.len() <= Secret::MAX => {
                             self.line.push_str(&text);
                         }
-                        Ok(_) => self.line.zeroize(),
+                        Ok(_) => self.clear(),
                         Err(e) => {
                             // A password that is checked then is wrong, and the viewer's user hears why.
                             warn!("could not tell what was typed: {e:#}");
-                            self.line.zeroize();
+                            self.clear();
                         }
                     },
                 }
                 None
             }
             // Such as the arrow next to the password. The field keeps what is in it if it was not that.
-            Input::Button { down: true, .. } if !self.line.is_empty() => Some(self.end()),
+            Input::Button { down: true, .. } if !self.line.is_empty() || self.edited => {
+                Some(self.end())
+            }
             Input::Button { .. } | Input::Pointer { .. } | Input::Scroll { .. } => None,
             Input::Release => {
                 self.held = Held::default();
@@ -183,17 +212,32 @@ impl Typed {
     }
 
     /// What the user ended just now, if they did: maybe the password that has unlocked the screen.
-    pub fn just_ended(&self) -> Option<&Secret> {
-        let (at, text) = self.ended.as_ref()?;
-        (at.elapsed() < UNLOCKS_WITHIN).then_some(text)
+    pub fn just_ended(&self) -> Option<&Ended> {
+        let (at, ended) = self.ended.as_ref()?;
+        (at.elapsed() < UNLOCKS_WITHIN).then_some(ended)
     }
 
-    fn end(&mut self) -> Secret {
-        let mut text = String::with_capacity(Secret::MAX);
-        text.push_str(&self.line);
-        let text = Secret::new(text);
-        self.ended = Some((Instant::now(), text.clone()));
-        text
+    /// Forgets what was ended, once somebody else has it.
+    pub fn forget(&mut self) {
+        self.ended = None;
+    }
+
+    fn end(&mut self) -> Ended {
+        let ended = if self.edited {
+            Ended::Edited
+        } else {
+            let mut text = String::with_capacity(Secret::MAX);
+            text.push_str(&self.line);
+            Ended::Line(Secret::new(text))
+        };
+        self.clear();
+        self.ended = Some((Instant::now(), ended.clone()));
+        ended
+    }
+
+    fn clear(&mut self) {
+        self.line.zeroize();
+        self.edited = false;
     }
 }
 
@@ -218,10 +262,6 @@ impl Held {
 
     /// The bits of `NSEventModifierFlags` for the held keys: one for the kind of key, one for exactly this key.
     fn modifiers(&self) -> u64 {
-        const SHIFT: u64 = 1 << 17;
-        const CONTROL: u64 = 1 << 18;
-        const OPTION: u64 = 1 << 19;
-        const COMMAND: u64 = 1 << 20;
         let bits = |code: &u16| match code {
             54 => COMMAND | 0x10,
             55 => COMMAND | 0x08,
@@ -243,7 +283,14 @@ impl Held {
 mod tests {
     use super::*;
 
-    fn key(typed: &mut Typed, code: u16) -> Option<Secret> {
+    fn line(ended: Option<Ended>) -> Secret {
+        match ended {
+            Some(Ended::Line(line)) => line,
+            other => panic!("not a line: {other:?}"),
+        }
+    }
+
+    fn key(typed: &mut Typed, code: u16) -> Option<Ended> {
         let pressed = typed.input(Input::Key {
             code,
             down: true,
@@ -276,13 +323,13 @@ mod tests {
             repeated: false,
         });
         key(&mut typed, S);
-        let ended = key(&mut typed, RETURN).unwrap();
+        let ended = line(key(&mut typed, RETURN));
         // Whatever the layout makes of these keys.
         let mut typing = Typing::default();
         let a = typing.key(A, 0).unwrap();
         let big_s = typing.key(S, 1 << 17 | 0x02).unwrap();
         assert_eq!(ended.expose(), format!("{}{}", a.as_str(), big_s.as_str()));
-        assert_eq!(typed.just_ended(), Some(&ended));
+        assert_eq!(typed.just_ended(), Some(&Ended::Line(ended.clone())));
         // A click after that changes nothing, but one after typing ends that.
         let click = Input::Button {
             button: 0,
@@ -290,14 +337,63 @@ mod tests {
             clicks: 1,
         };
         assert!(typed.input(click).is_none());
-        assert_eq!(typed.just_ended(), Some(&ended));
+        assert_eq!(typed.just_ended(), Some(&Ended::Line(ended)));
         typed.input(Input::Key {
             code: SHIFT,
             down: false,
             repeated: false,
         });
         key(&mut typed, A);
-        assert_eq!(typed.input(click).unwrap().expose(), a.as_str());
+        assert_eq!(line(typed.input(click)).expose(), a.as_str());
+        typed.forget();
+        assert!(typed.just_ended().is_none());
+    }
+
+    /// Moving in the line or using a shortcut is not followed, so what is in the field is not known then.
+    #[test]
+    fn an_edited_line_is_not_known() {
+        const A: u16 = 0;
+        const RETURN: u16 = 36;
+        const TAB: u16 = 48;
+        const DELETE: u16 = 51;
+        const COMMAND: u16 = 55;
+        const OPTION: u16 = 58;
+        const LEFT: u16 = 123;
+        let hold = |typed: &mut Typed, code, down| {
+            typed.input(Input::Key {
+                code,
+                down,
+                repeated: false,
+            })
+        };
+        let mut typed = Typed::default();
+        // Nothing to move in yet.
+        key(&mut typed, LEFT);
+        key(&mut typed, A);
+        assert!(matches!(key(&mut typed, RETURN), Some(Ended::Line(_))));
+        for edit in [&[A, LEFT, A][..], &[A, A, OPTION, DELETE], &[COMMAND, A]] {
+            for &code in edit {
+                if code == OPTION || code == COMMAND {
+                    hold(&mut typed, code, true);
+                } else {
+                    key(&mut typed, code);
+                }
+            }
+            hold(&mut typed, OPTION, false);
+            hold(&mut typed, COMMAND, false);
+            assert_eq!(key(&mut typed, RETURN), Some(Ended::Edited));
+            assert_eq!(typed.just_ended(), Some(&Ended::Edited));
+        }
+        // Holding Command alone is no shortcut, and an empty field starts again.
+        hold(&mut typed, COMMAND, true);
+        hold(&mut typed, COMMAND, false);
+        key(&mut typed, A);
+        assert!(matches!(key(&mut typed, RETURN), Some(Ended::Line(_))));
+        key(&mut typed, A);
+        key(&mut typed, LEFT);
+        key(&mut typed, TAB);
+        key(&mut typed, A);
+        assert!(matches!(key(&mut typed, RETURN), Some(Ended::Line(_))));
     }
 
     /// What may be a password is never moved, so no copy of it stays behind unwiped.
@@ -317,7 +413,7 @@ mod tests {
         key(&mut typed, TAB);
         assert!(typed.line.is_empty());
         key(&mut typed, A);
-        key(&mut typed, RETURN).unwrap();
+        line(key(&mut typed, RETURN));
         assert_eq!(typed.line.as_ptr(), at);
     }
 

@@ -9,7 +9,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -21,7 +21,10 @@ use proto::{
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
-    sync::mpsc::{channel, unbounded_channel},
+    sync::{
+        Notify,
+        mpsc::{channel, unbounded_channel},
+    },
     task::{JoinSet, spawn_blocking},
     time::timeout,
 };
@@ -315,8 +318,7 @@ async fn pictures(
         // Others decide when the session ends.
         std::future::pending().await
     };
-    // What the viewer's user ended last at the login page, and when: maybe the password of whoever logs in.
-    let typed = Mutex::new(None);
+    let typed = LastLine::default();
     let (tell_agent, mut messages) = channel(WAITING);
     // On its own, so that whatever ends the session never leaves half a message before the last one.
     let mut writer = JoinSet::new();
@@ -366,10 +368,7 @@ async fn pictures(
                     );
                     let _ = waiting_bulk.send(bulk);
                 }
-                FromAgent::Typed(line) if at_login_page => {
-                    *typed.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some((Instant::now(), line));
-                }
+                FromAgent::Typed(line) if at_login_page => typed.keep(line),
                 // Only the login page's agent has a reason to send it.
                 FromAgent::Typed(_) => {}
                 FromAgent::Failed { reason } => bail!(reason),
@@ -411,6 +410,7 @@ async fn pictures(
         result = mux::send_bulk(connection, bulk) => result,
         result = to_network => result,
         result = pieces => result,
+        result = typed.forget_old() => result,
     };
     if has_left(connection) {
         // If it is gone already, it locks by itself, and the rest still has to happen.
@@ -431,9 +431,8 @@ async fn pictures(
         0
     };
     if result.is_err() && logged_in(at_login_page, user) {
-        let line = typed.lock().unwrap_or_else(PoisonError::into_inner).take();
         // Otherwise somebody logged in at the Mac itself, and the next session starts at the lock screen.
-        if let Some(line) = recent(line) {
+        if let Some(line) = typed.take() {
             let checked = spawn_blocking(move || password::verify(user, line.expose())).await?;
             match checked {
                 Ok(true) => host.guest().log_in(number, user),
@@ -463,9 +462,52 @@ fn logged_in(at_login_page: bool, on_screen: u32) -> bool {
     at_login_page && on_screen != 0
 }
 
-/// What the viewer's user ended just before a login, if they did: maybe the password that logged in.
-fn recent(typed: Option<(Instant, Secret)>) -> Option<Secret> {
-    typed.and_then(|(at, line)| (at.elapsed() < UNLOCKS_WITHIN).then_some(line))
+/// What the viewer's user ended last at the login page, and when: maybe the password of whoever logs in. Kept only as long as
+/// it counts.
+#[derive(Default)]
+struct LastLine {
+    line: Mutex<Option<(tokio::time::Instant, Secret)>>,
+    kept: Notify,
+}
+
+impl LastLine {
+    fn keep(&self, line: Secret) {
+        *self.line.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tokio::time::Instant::now(), line));
+        self.kept.notify_one();
+    }
+
+    /// What the viewer's user ended just before a login, if they did: maybe the password that logged in.
+    fn take(&self) -> Option<Secret> {
+        let line = self
+            .line
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        line.and_then(|(at, line)| (at.elapsed() < UNLOCKS_WITHIN).then_some(line))
+    }
+
+    /// Forgets each line once it no longer counts, so that it is wiped then. Never ends.
+    async fn forget_old(&self) -> Result<()> {
+        loop {
+            let until = {
+                let mut line = self.line.lock().unwrap_or_else(PoisonError::into_inner);
+                match &*line {
+                    Some((at, _)) if at.elapsed() >= UNLOCKS_WITHIN => {
+                        *line = None;
+                        None
+                    }
+                    Some((at, _)) => Some(*at + UNLOCKS_WITHIN),
+                    None => None,
+                }
+            };
+            match until {
+                // A newer one only comes later.
+                Some(until) => tokio::time::sleep_until(until).await,
+                None => self.kept.notified().await,
+            }
+        }
+    }
 }
 
 /// What a piece needs while it waits, also if it is very small.
@@ -939,13 +981,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_what_was_typed_just_before_counts() {
-        let line = || Secret::new("a password".into());
-        assert!(recent(None).is_none());
-        assert_eq!(recent(Some((Instant::now(), line()))), Some(line()));
-        let long_ago = Instant::now().checked_sub(UNLOCKS_WITHIN).unwrap();
-        assert!(recent(Some((long_ago, line()))).is_none());
+    #[tokio::test(start_paused = true)]
+    async fn only_what_was_typed_just_before_counts() {
+        let line = |text: &str| Secret::new(text.into());
+        let last = LastLine::default();
+        assert!(last.take().is_none());
+        last.keep(line("first"));
+        assert_eq!(last.take(), Some(line("first")));
+        assert!(last.take().is_none());
+        last.keep(line("old"));
+        tokio::time::advance(UNLOCKS_WITHIN).await;
+        assert!(last.take().is_none());
+    }
+
+    /// A line is not kept for longer than it counts, even when nobody asks for it.
+    #[tokio::test(start_paused = true)]
+    async fn an_old_line_is_forgotten() {
+        let last = LastLine::default();
+        let kept = |last: &LastLine| last.line.lock().unwrap().is_some();
+        let forget = last.forget_old();
+        tokio::pin!(forget);
+        let run = async |forget: &mut std::pin::Pin<&mut _>, how_long| {
+            tokio::select! {
+                result = forget => panic!("it ended: {result:?}"),
+                () = tokio::time::sleep(how_long) => {}
+            }
+        };
+        last.keep(Secret::new("first".into()));
+        run(&mut forget, UNLOCKS_WITHIN / 2).await;
+        // A newer one counts from when it came.
+        last.keep(Secret::new("second".into()));
+        run(&mut forget, UNLOCKS_WITHIN / 2 + Duration::from_secs(1)).await;
+        assert!(kept(&last));
+        run(&mut forget, UNLOCKS_WITHIN / 2).await;
+        assert!(!kept(&last));
     }
 
     fn offer(text: bool, files: u16) -> Clipboard {
