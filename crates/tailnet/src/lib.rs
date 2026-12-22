@@ -32,6 +32,9 @@ pub struct Config {
     auth_key_file: Option<PathBuf>,
     /// The node's own keys. Keep it private.
     state_file: PathBuf,
+    /// Where the node keeps the chain of Tailnet Lock updates that it has checked. Without it, on a tailnet that uses Tailnet
+    /// Lock, the node would leave out every peer that needs a signature. Only the service may write there.
+    tailnet_lock_dir: PathBuf,
     port: u16,
     /// For the packets between the nodes, so that a router can have a rule for them. If it is taken, the node uses another one.
     udp_port: u16,
@@ -61,6 +64,26 @@ pub struct Tailnet {
     allowed_users: Vec<String>,
 }
 
+/// What the node needs to know besides its keys.
+fn configure(
+    settings: &mut tailscale::Config,
+    config: &Config,
+    identity: &Identity,
+    port_mapping: bool,
+) {
+    // Every device on the tailnet sees this, so viewers can find hosts without any setup.
+    let version = env!("CARGO_PKG_VERSION");
+    settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
+    settings.ssh_host_keys.clone_from(&identity.ssh_host_keys);
+    settings.requested_hostname = Some(identity.name.clone());
+    settings.requested_tags.clone_from(&identity.tags);
+    settings.udp_port = config.udp_port;
+    settings.port_mapping = port_mapping;
+    settings.udp_buffer_size = config.udp_buffer_bytes;
+    settings.udp_message_count = config.udp_buffer_datagrams;
+    settings.tailnet_lock_dir = Some(config.tailnet_lock_dir.clone());
+}
+
 /// Joins the tailnet. With `port_mapping`, the node asks the router for a port through which others reach it directly.
 ///
 /// If somebody has to sign in first, `sign_in` gets the link that they have to open, and this waits until they have done it.
@@ -79,16 +102,7 @@ pub async fn join(
         },
     };
     let mut settings = tailscale::Config::default_with_key_file(&config.state_file).await?;
-    // Every device on the tailnet sees this, so viewers can find hosts without any setup.
-    let version = env!("CARGO_PKG_VERSION");
-    settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
-    settings.ssh_host_keys = identity.ssh_host_keys;
-    settings.requested_hostname = Some(identity.name);
-    settings.requested_tags = identity.tags;
-    settings.udp_port = config.udp_port;
-    settings.port_mapping = port_mapping;
-    settings.udp_buffer_size = config.udp_buffer_bytes;
-    settings.udp_message_count = config.udp_buffer_datagrams;
+    configure(&mut settings, config, &identity, port_mapping);
 
     info!(auth_key = auth_key.is_some(), "joining the tailnet");
     let device = Arc::new(Device::new(&settings, auth_key).await?);
@@ -239,6 +253,28 @@ mod tests {
         assert!(!file.exists());
         // As on every later start.
         remove_auth_key(&file);
+    }
+
+    #[test]
+    fn the_node_keeps_what_tailnet_lock_has_checked() {
+        let config: Config = serde_saphyr::from_str(
+            "state_file: state/node.json\ntailnet_lock_dir: state/tailnet-lock\nport: 4500\nudp_port: 41642\n\
+             udp_buffer_bytes: 1048576\nudp_buffer_datagrams: 1024\nsocket_queue: 64\n",
+        )
+        .unwrap();
+        let identity = Identity {
+            name: "mini".into(),
+            tags: vec!["tag:server".into()],
+            allowed_users: Vec::new(),
+            ssh_host_keys: Vec::new(),
+        };
+        let mut settings = tailscale::Config::default();
+        configure(&mut settings, &config, &identity, false);
+        assert_eq!(
+            settings.tailnet_lock_dir.as_deref(),
+            Some(Path::new("state/tailnet-lock"))
+        );
+        assert_eq!(settings.requested_hostname.as_deref(), Some("mini"));
     }
 
     #[test]
