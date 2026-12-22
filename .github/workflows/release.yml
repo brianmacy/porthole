@@ -1,5 +1,6 @@
-# Builds Porthole.app, signs it with a Developer ID, has Apple notarize it, puts it into a disk image, notarizes that too, and
-# attaches the image and its SHA-256 to a DRAFT release. Nobody sees the release until somebody publishes it by hand.
+# Builds Porthole.app, signs it with a Developer ID, has Apple notarize it, puts it into a disk image, notarizes that too, attests
+# where the image was built, and attaches it and its SHA-256 to a DRAFT release. Nobody sees the release until somebody publishes
+# it by hand.
 #
 # It runs for a tag like v0.1.0, or by hand ("Run workflow", choosing the tag and not a branch). The tag must name the version in
 # Cargo.toml and a commit that is on main. The secrets are in the environment "release", which should be limited to version tags.
@@ -30,7 +31,9 @@ jobs:
     environment: release
     timeout-minutes: 90
     permissions:
-      contents: write # for the draft release, and nothing else
+      contents: write # for the draft release
+      id-token: write # for the attestation's signature, from Sigstore
+      attestations: write # to keep the attestation with the repository
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,6 +139,15 @@ jobs:
           cd target/release-files
           shasum -a 256 "$DMG" > "$DMG.sha256"
           cat "$DMG.sha256"
+
+      # Says that this workflow built these files from this commit. Check one with
+      # `gh attestation verify Porthole-VERSION.dmg --repo brianmacy/porthole`.
+      - name: Attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/release-files/${{ env.DMG }}
+            target/release-files/${{ env.DMG }}.sha256
 
       - name: Draft release
         env:
