@@ -49,7 +49,7 @@ The code lets in one device, once, and stops working after 15 minutes. A new cod
 ssh -t YOU@HOST /Library/RemoteDesktop/new-code.sh
 ```
 
-Devices from which somebody has logged in with Porthole 0.1.5 or older stay paired and need no code.
+Devices that Porthole 0.1.5 or older let in need a code again from Porthole 0.1.7 on.
 
 ## The menu bar icon
 
@@ -188,8 +188,8 @@ It never happens by itself there, because it cuts off whoever is connected for a
 while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
 signed the same way.
 
-The first version after 0.1.6 forgets devices that Porthole 0.1.5 or older remembered. They need a code from that Mac again, so on
-a Mac without a screen, make sure you can get one, over SSH or from a device that connected with 0.1.6.
+Porthole 0.1.7 forgets devices that Porthole 0.1.5 or older remembered. They need a code from that Mac again, so on a Mac without
+a screen, make sure you can get one before it updates: over SSH, or from a device that connected with 0.1.6.
 
 If the app and the service have different versions, **Settings → This Mac** shows **Update Service…**. That happens when you replace
 the app by hand, and once more when you update from Porthole 0.1.5 or older.

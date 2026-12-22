@@ -57,7 +57,7 @@ end somebody's session.
   compare the [host's code](#decision) first.
 - A host asks for a code by closing the connection with a code of its own (`NEEDS_CODE`), so the protocol's version stays the same, and
   newer viewers still connect to older hosts. Viewers up to 0.1.5 cannot enter a code and show that they have to be updated.
-- Devices that 0.1.5 or older remembered, which means without a user, are forgotten when the service starts (since 2026-12-21),
+- Devices that 0.1.5 or older remembered, which means without a user, are forgotten when the service starts (since 0.1.7),
   and need a code again. Until then they stayed paired and belonged to whoever logged in from them next, so any Tailscale login on
   the list could use such a device without a code. On a Mac without a screen, get a code over SSH before updating its service, or
   from a device that was paired by 0.1.6. Going back to 0.1.5 does not work with the new file.
