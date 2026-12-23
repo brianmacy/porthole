@@ -54,8 +54,11 @@ const WORTH_TELLING: u64 = 10_000_000;
 const TELL_EVERY: Duration = Duration::from_millis(500);
 /// How long the title says that copying has failed.
 const TELL_FAILURE: Duration = Duration::from_secs(10);
-/// How often to ask Tailscale how the host is reached. Also before the first time, since a direct way takes a moment to find.
-const ASK_WAY_EVERY: Duration = Duration::from_secs(5);
+/// When to ask Tailscale how the host is reached, for the first time and after each new answer, since a direct way takes a moment
+/// to find. Tailscale's app has to be asked by starting a program, so while the answer stays the same, each wait is twice as long
+/// as the one before, up to [`ASK_WAY_AT_LEAST`].
+const ASK_WAY: Duration = Duration::from_secs(5);
+const ASK_WAY_AT_LEAST: Duration = Duration::from_secs(80);
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
@@ -944,11 +947,20 @@ async fn share(
     }
 }
 
+fn next_wait(last: Duration, is_new: bool) -> Duration {
+    if is_new {
+        ASK_WAY
+    } else {
+        ASK_WAY_AT_LEAST.min(last * 2)
+    }
+}
+
 /// Asks again and again how the host is reached. Sends every answer, also if it is the same.
 async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infallible {
     let sources = tailnet::sources(&target.tailnet);
+    let mut wait = ASK_WAY;
     loop {
-        sleep(ASK_WAY_EVERY).await;
+        sleep(wait).await;
         let way = match tailnet::way(&sources, target.address.ip()).await {
             Ok(way) => way,
             Err(e) => {
@@ -957,6 +969,7 @@ async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infall
             }
         };
         let before = send.send_replace(way);
+        wait = next_wait(wait, way != before);
         if way != before {
             info!(?way, "the way to the host");
         }
@@ -1257,6 +1270,16 @@ mod tests {
         }
         // A click stays where the mouse was.
         assert_eq!(heard, [0.2, 1.0, 0.4, 0.0]);
+    }
+
+    #[test]
+    fn asks_for_the_way_ever_less_often_until_it_changes() {
+        let mut wait = ASK_WAY;
+        let waits = [true, false, false, false, false, false, true].map(|is_new| {
+            wait = next_wait(wait, is_new);
+            wait.as_secs()
+        });
+        assert_eq!(waits, [5, 10, 20, 40, 80, 80, 5]);
     }
 
     #[test]
