@@ -117,18 +117,20 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 ### Measuring
 
 ```bash
-cargo bench -p bench                  # about 30 s, best with nothing else running
+cargo bench -p bench                  # about 2 minutes, best with nothing else running
+cargo bench -p bench -- busy lossy    # only some parts: here, busy, away, lossy
 cargo test -p bench --test limits     # what a session may cost, also in CI
 ```
 
 Both run the agent's pipeline, the daemon, QUIC over this Mac's own network, and the viewer up to Metal in one program, as in the
 product. A screen that draws itself takes the place of macOS's capture, and no window opens. The benchmark prints the time from a key
 press to the changed pixel and from a changed screen to its display, processor time, kernel calls and memory for each, and the same
-through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500 datagrams lost.
+through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500 datagrams lost, and keys also with one of 50 lost.
+`busy` measures while two other programs for each core take all the processor time they get.
 
 Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
-memory a key, a scroll step and a switched window take. Every copy of a picture needs memory, so an accidental copy fails it. Raise
-a limit only on purpose.
+memory a key, a scroll step and a switched window take. Its limits of memory are so close that one more copy of each
+update fails it. Raise a limit only on purpose.
 
 ### Private calls of macOS
 
