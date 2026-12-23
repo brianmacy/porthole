@@ -18,7 +18,7 @@ use mac_sys::signature::Requirement;
 use serde::Deserialize;
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::Notify,
+    sync::{Notify, Semaphore},
     task::spawn_blocking,
 };
 use tracing::{error, info, warn};
@@ -26,6 +26,8 @@ use tracing::{error, info, warn};
 /// Only after an error, such as too many open files.
 const RETRY: Duration = Duration::from_secs(1);
 const WARN_EVERY: Duration = Duration::from_secs(60);
+/// Signatures checked at a time. Others who connect meanwhile are turned away, and the agent connects again a second later.
+const CHECKS: usize = 32;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,8 +165,14 @@ impl Refusals {
     }
 }
 
+/// Checks each agent beside the others, so that programs that connect again and again do not hold up the real one.
 async fn accept(listener: UnixListener, agents: Arc<Agents>) {
-    let mut refusals = Refusals::default();
+    let refusals = Arc::new(Mutex::new(Refusals::default()));
+    let warn = move |reason: &str| {
+        let mut refusals = refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        refusals.warn(reason);
+    };
+    let checks = Arc::new(Semaphore::new(CHECKS));
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -174,12 +182,20 @@ async fn accept(listener: UnixListener, agents: Arc<Agents>) {
                 continue;
             }
         };
-        match agents.refuse(&stream).await {
-            Ok(None) if agents.keep(stream) => info!("an agent is ready"),
-            Ok(None) => refusals.warn("another one is waiting already"),
-            Ok(Some(reason)) => refusals.warn(&reason),
-            Err(e) => refusals.warn(&format!("{e:#}")),
-        }
+        let Ok(checking) = checks.clone().try_acquire_owned() else {
+            warn("too many connect at once");
+            continue;
+        };
+        let (agents, warn) = (agents.clone(), warn.clone());
+        tokio::spawn(async move {
+            match agents.refuse(&stream).await {
+                Ok(None) if agents.keep(stream) => info!("an agent is ready"),
+                Ok(None) => warn("another one is waiting already"),
+                Ok(Some(reason)) => warn(&reason),
+                Err(e) => warn(&format!("{e:#}")),
+            }
+            drop(checking);
+        });
     }
 }
 
