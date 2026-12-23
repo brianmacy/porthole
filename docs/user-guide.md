@@ -281,7 +281,8 @@ says so under **Settings → Updates**. Move the app to Applications first.
 | Terminal says *Not restarting* | It tells why: you are not connected over SSH, you are not an administrator, or part of the service is missing or off. |
 | A restart waits at the disk password | After a power failure, or an ordinary restart with FileVault on, somebody has to type it at the Mac. Use **Restart…** the next time. |
 
-The service writes its logs to `/Library/RemoteDesktop/log` on the other Mac (`rdd.log`, `agent.log`, `ssh.log`). They have sizes
+The service writes its logs to `/Library/RemoteDesktop/log` on the other Mac (`rdd.log`, `agent.log`, `ssh.log`). Each line of
+`agent.log` begins with the number of the macOS user whose session it comes from, and 0 is the login page. They have sizes
 and directions and the names of copied files, never what you type or what is in the things that you copy.
 
 ## Removing Porthole

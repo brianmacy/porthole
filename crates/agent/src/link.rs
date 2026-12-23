@@ -283,6 +283,7 @@ async fn show(
         size,
         &pipeline,
         (&mut hands, clipboard, (&typed, at_login_page, hidden)),
+        seat,
         open,
         from_daemon,
         to_daemon,
@@ -307,6 +308,7 @@ async fn pictures(
         &Arc<Clipboard>,
         (&RefCell<Typed>, bool, bool),
     ),
+    seat: &Seat,
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,
@@ -394,7 +396,7 @@ async fn pictures(
         }
     };
     let pressed = hands.pressed();
-    let gate = Gate::new(hidden, &visible);
+    let gate = Gate::new(seat, hidden, &visible);
     let result: Result<End> = tokio::select! {
         result = outgoing => result,
         result = hands.work(&clipboard, &mut acts, &gate) => result.map(|()| End::Stopped),

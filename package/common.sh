@@ -34,7 +34,7 @@ stop_all() {
     done
 }
 
-# Nothing can be done with the log but add to it, until this.
+# Older versions let the agents add to their log themselves, and nothing else be done with it until this.
 unlock_log() { if [[ -e $AGENT_LOG ]]; then chflags nouappnd "$AGENT_LOG"; fi; }
 
 allow_restarts() {

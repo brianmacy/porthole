@@ -17,7 +17,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::input::Player;
+use crate::{input::Player, seat::Seat};
 
 /// The left mouse button, which drags.
 const LEFT: u8 = 0;
@@ -33,11 +33,16 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// Folders open when something hovers over them for longer, and then it would be dropped somewhere else.
 const HOVER: Duration = Duration::from_millis(300);
 
-/// Whether what the viewer's user does may reach this Mac. While the desktop is hidden, only the lock screen gets it. Once the
-/// screen has been anything but locked, by somebody at the Mac itself or by the viewer's user, nothing more reaches it until the
-/// agent knows that it was the viewer's user, who then sees the desktop. The agent looks just before each input, so that none
-/// that waited reaches it either. See ADR 0002.
+/// Whether what the viewer's user does may reach this Mac. Nothing does once the screen has gone to another user, such as
+/// somebody who logs in at the Mac itself while the viewer's user is at the login page. While the desktop is hidden, only the
+/// lock screen gets it. Once the screen has been anything but locked, by somebody at the Mac itself or by the viewer's user,
+/// nothing more reaches it until the agent knows that it was the viewer's user, who then sees the desktop. The agent looks just
+/// before each input, so that none that waited reaches it either. See ADR 0002.
 pub struct Gate<'a> {
+    /// Whose screen it is.
+    seat: &'a Seat,
+    /// The screen went to another user, or the agent could not tell. The session ends soon then.
+    left: Cell<bool>,
     /// The session began at the lock screen, and shows only that until the viewer's user has unlocked it.
     hidden: bool,
     /// The viewer's user has unlocked it themself, and sees the desktop.
@@ -47,8 +52,10 @@ pub struct Gate<'a> {
 }
 
 impl<'a> Gate<'a> {
-    pub fn new(hidden: bool, visible: &'a Cell<bool>) -> Self {
+    pub fn new(seat: &'a Seat, hidden: bool, visible: &'a Cell<bool>) -> Self {
         Self {
+            seat,
+            left: Cell::new(false),
             hidden,
             visible,
             shut: Cell::new(false),
@@ -56,17 +63,31 @@ impl<'a> Gate<'a> {
     }
 
     fn is_open(&self) -> Result<bool> {
-        self.is_open_at(session::state)
+        self.is_open_at(|| self.seat.is_ours(), session::state)
     }
 
-    fn is_open_at(&self, state: impl FnOnce() -> Result<State>) -> Result<bool> {
+    fn is_open_at(
+        &self,
+        ours: impl FnOnce() -> Result<bool>,
+        state: impl FnOnce() -> Result<State>,
+    ) -> Result<bool> {
+        if self.left.get() {
+            return Ok(false);
+        }
+        // Shut first, so that it stays shut if the agent cannot tell.
+        self.left.set(true);
+        let ours = ours()?;
+        self.left.set(!ours);
+        if !ours {
+            return Ok(false);
+        }
         if !self.hidden || self.visible.get() {
             return Ok(true);
         }
         if self.shut.get() {
             return Ok(false);
         }
-        // Shut first, so that it stays shut if macOS cannot say.
+        // Likewise.
         self.shut.set(true);
         let open = state()? == State::Locked;
         self.shut.set(!open);
@@ -117,7 +138,20 @@ impl Hands {
         acts: &mut UnboundedReceiver<Act>,
         gate: &Gate<'_>,
     ) -> Result<()> {
-        while let Some(act) = acts.recv().await {
+        loop {
+            let act = tokio::select! {
+                act = acts.recv() => act,
+                // What is held would stay held on a desktop that is somebody else's, until the next input.
+                () = sleep(LOOK), if self.holds() => {
+                    if !gate.is_open()? {
+                        self.release().await?;
+                    }
+                    continue;
+                }
+            };
+            let Some(act) = act else {
+                break;
+            };
             // Letting go is always allowed: it only ends what the viewer's user began.
             if !matches!(act, Act::Input(Input::Release)) && !gate.is_open()? {
                 // Or what they hold would stay held on that desktop.
@@ -140,6 +174,11 @@ impl Hands {
             }
         }
         Ok(())
+    }
+
+    /// Whether the viewer's user holds anything on this Mac.
+    fn holds(&self) -> bool {
+        self.carried.is_some() || self.player.holds_any()
     }
 
     fn play(&mut self, input: Input) -> Result<()> {
@@ -348,41 +387,81 @@ mod tests {
         move || Ok(state)
     }
 
+    fn ours() -> Result<bool> {
+        Ok(true)
+    }
+
+    fn seat() -> Seat {
+        Seat::new(env!("CARGO_MANIFEST_DIR").into())
+    }
+
     fn unknown() -> Result<State> {
         bail!("looked")
     }
 
     #[test]
     fn a_hidden_desktop_gets_input_only_until_it_is_unlocked() {
-        let visible = Cell::new(false);
-        let gate = Gate::new(true, &visible);
+        let (seat, visible) = (seat(), Cell::new(false));
+        let gate = Gate::new(&seat, true, &visible);
         // The viewer's user types their password into the lock screen.
-        assert!(gate.is_open_at(at(State::Locked)).unwrap());
-        assert!(gate.is_open_at(at(State::Locked)).unwrap());
+        assert!(gate.is_open_at(ours, at(State::Locked)).unwrap());
+        assert!(gate.is_open_at(ours, at(State::Locked)).unwrap());
         // Somebody has unlocked it, and the agent does not know yet who it was.
-        assert!(!gate.is_open_at(at(State::Unlocked)).unwrap());
+        assert!(!gate.is_open_at(ours, at(State::Unlocked)).unwrap());
         // Even if it is locked again at once, or macOS cannot say.
-        assert!(!gate.is_open_at(at(State::Locked)).unwrap());
-        assert!(!gate.is_open_at(unknown).unwrap());
+        assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
+        assert!(!gate.is_open_at(ours, unknown).unwrap());
         // It was the viewer's user, who now sees the desktop.
         visible.set(true);
-        assert!(gate.is_open_at(unknown).unwrap());
+        assert!(gate.is_open_at(ours, unknown).unwrap());
     }
 
     #[test]
     fn a_hidden_desktop_gets_nothing_when_nobody_can_tell() {
-        let visible = Cell::new(false);
-        let gate = Gate::new(true, &visible);
-        assert!(gate.is_open_at(unknown).is_err());
-        assert!(!gate.is_open_at(at(State::Locked)).unwrap());
-        let gate = Gate::new(true, &visible);
-        assert!(!gate.is_open_at(at(State::LoginPage)).unwrap());
+        let (seat, visible) = (seat(), Cell::new(false));
+        let gate = Gate::new(&seat, true, &visible);
+        assert!(gate.is_open_at(ours, unknown).is_err());
+        assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
+        let gate = Gate::new(&seat, true, &visible);
+        assert!(!gate.is_open_at(ours, at(State::LoginPage)).unwrap());
     }
 
     #[test]
     fn a_shown_desktop_gets_everything() {
-        let (hidden, shown) = (Cell::new(false), Cell::new(true));
-        assert!(Gate::new(false, &hidden).is_open_at(unknown).unwrap());
-        assert!(Gate::new(true, &shown).is_open_at(unknown).unwrap());
+        let (seat, hidden, shown) = (seat(), Cell::new(false), Cell::new(true));
+        assert!(
+            Gate::new(&seat, false, &hidden)
+                .is_open_at(ours, unknown)
+                .unwrap()
+        );
+        assert!(
+            Gate::new(&seat, true, &shown)
+                .is_open_at(ours, unknown)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn nothing_reaches_a_screen_that_went_to_another_user() {
+        let (seat, shown) = (seat(), Cell::new(true));
+        // At the login page, and then somebody logs in at the Mac itself.
+        let gate = Gate::new(&seat, false, &shown);
+        assert!(gate.is_open_at(ours, at(State::LoginPage)).unwrap());
+        assert!(!gate.is_open_at(|| Ok(false), at(State::LoginPage)).unwrap());
+        // For the rest of the session, even when the screen comes back.
+        assert!(!gate.is_open_at(ours, at(State::LoginPage)).unwrap());
+        // Or when the agent cannot tell whose screen it is.
+        let gate = Gate::new(&seat, false, &shown);
+        assert!(gate.is_open_at(|| bail!("looked"), unknown).is_err());
+        assert!(!gate.is_open_at(ours, unknown).unwrap());
+    }
+
+    #[test]
+    fn the_gate_is_real() {
+        // This folder is ours.
+        let (seat, shown) = (seat(), Cell::new(true));
+        assert!(Gate::new(&seat, false, &shown).is_open().unwrap());
+        let theirs = Seat::new("/".into());
+        assert!(!Gate::new(&theirs, false, &shown).is_open().unwrap());
     }
 }

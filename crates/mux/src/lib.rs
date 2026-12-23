@@ -6,6 +6,7 @@ mod session;
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
+    mem,
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -22,17 +23,19 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
-/// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message.
+/// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message; what was read is wiped
+/// then.
 pub async fn read<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Result<M> {
     let mut start = [0; HEADER];
     from.read_exact(&mut start).await?;
     let (kind, length) = header::<M>(start)?;
-    // Filled where it is, never moved: it may hold a password, which only the message itself wipes later.
-    let mut contents = vec![0; length];
+    // Filled where it is, never moved: it may hold a password. Wiped here if reading fails or stops halfway; otherwise the message
+    // takes it over, and wipes it itself.
+    let mut contents = Zeroizing::new(vec![0; length]);
     from.read_exact(&mut contents)
         .await
         .context("the message was cut off")?;
-    Ok(M::decode(kind, contents)?)
+    Ok(M::decode(kind, mem::take(&mut *contents))?)
 }
 
 /// Writes one message.
@@ -83,9 +86,17 @@ pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
 
 /// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.
 pub fn start_logging(filter: &str) -> Result<()> {
+    start_logging_to(filter, std::io::stderr)
+}
+
+/// Logs to what `writer` makes, once for each line, which it gets whole.
+pub fn start_logging_to<W: Write + 'static>(
+    filter: &str,
+    writer: impl Fn() -> W + Send + Sync + 'static,
+) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::builder().parse(filter)?)
-        .with_writer(std::io::stderr)
+        .with_writer(writer)
         .with_ansi(false)
         .init();
     Ok(())

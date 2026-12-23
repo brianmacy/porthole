@@ -419,14 +419,19 @@ async fn pictures(
         }
     }
     drop(tell_agent);
-    if let Some(written) = timeout(PATIENCE, writer.join_next()).await? {
+    // Nothing here may end this early: who logged in still has to be known.
+    match timeout(PATIENCE, writer.join_next()).await {
         // If the agent is gone, that is what ended the session.
-        if let Err(e) = written? {
-            debug!("could not tell the agent everything: {e:#}");
-        }
+        Ok(Some(Ok(Err(e)))) => debug!("could not tell the agent everything: {e:#}"),
+        Ok(Some(Err(e))) => warn!("telling the agent failed: {e}"),
+        Ok(Some(Ok(Ok(())))) | Ok(None) => {}
+        Err(_) => warn!("the agent was not told everything in time"),
     }
     let user = if result.is_err() {
-        host.agents.on_screen()?
+        host.agents.on_screen().unwrap_or_else(|e| {
+            warn!("could not tell who is on the screen: {e:#}");
+            0
+        })
     } else {
         0
     };
@@ -568,11 +573,9 @@ mod tests {
             let address = [127, 0, 0, 1].into();
             devices.pair(viewer, &alice().login, address).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
-            let socket = folder.join("agent.sock");
             let agents = agent::listen(&agent::Config {
-                socket,
                 console,
-                identifier: "com.example.agent".into(),
+                ..agent::tests::config(&folder)
             })
             .unwrap();
             let key = keys.identity();

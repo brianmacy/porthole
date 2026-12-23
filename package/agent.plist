@@ -16,6 +16,5 @@
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>ProcessType</key><string>Interactive</string>
-    <key>StandardErrorPath</key><string>/Library/RemoteDesktop/log/agent.log</string>
 </dict>
 </plist>

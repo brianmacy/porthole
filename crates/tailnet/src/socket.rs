@@ -48,8 +48,8 @@ impl Door {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Passes on what an allowed user sends. Returns false when nobody reads any more.
-    async fn pass(self: &Arc<Self>, datagram: Datagram) -> bool {
+    /// Passes on what an allowed user sends. Returns false when nobody reads any more. Never waits.
+    fn pass(self: &Arc<Self>, datagram: Datagram) -> bool {
         let ip = datagram.0.ip();
         let admitted = match self.gate.known(ip) {
             Known::Yes(admitted) => admitted,
@@ -62,8 +62,12 @@ impl Door {
                 return true;
             }
         };
-        // If quinn is slow, this waits, and the node then drops what is too much for its own buffer.
-        !admitted || self.received.send(datagram).await.is_ok()
+        // If quinn is slow, what it has no room for is dropped, as a network would. QUIC sends it again.
+        !admitted
+            || !matches!(
+                self.received.try_send(datagram),
+                Err(TrySendError::Closed(_))
+            )
     }
 
     /// Starts a lookup, unless one runs already, after which `datagram` is passed on if its sender may be heard.
@@ -123,7 +127,7 @@ impl TailnetSocket {
             loop {
                 match socket.recv_from_bytes().await {
                     Ok((from, datagram)) => {
-                        if !door.pass((from, datagram.to_vec())).await {
+                        if !door.pass((from, datagram.to_vec())) {
                             return;
                         }
                     }
@@ -261,10 +265,10 @@ mod tests {
         let answer = Arc::new(Notify::new());
         let (door, mut incoming) = door(answer.clone());
         for number in 0..3 {
-            assert!(door.pass((from(1), vec![number])).await);
+            assert!(door.pass((from(1), vec![number])));
         }
-        assert!(door.pass((from(3), vec![9])).await);
-        assert!(door.pass((from(2), vec![7])).await);
+        assert!(door.pass((from(3), vec![9])));
+        assert!(door.pass((from(2), vec![7])));
         let next = timeout(SOON, incoming.recv()).await.unwrap();
         assert_eq!(next, Some((from(2), vec![7])));
         answer.notify_one();
@@ -280,8 +284,24 @@ mod tests {
     async fn strangers_cannot_fill_the_memory() {
         let (door, _incoming) = door(Arc::new(Notify::new()));
         for number in 0..100 {
-            assert!(door.pass((from(1), vec![number])).await);
+            assert!(door.pass((from(1), vec![number])));
         }
         assert_eq!(door.held()[&from(1).ip()].len(), HELD);
+    }
+
+    #[tokio::test]
+    async fn a_slow_reader_holds_up_nothing() {
+        let (door, mut incoming) = door(Arc::new(Notify::new()));
+        door.gate.look_up(from(2).ip()).await;
+        // Nobody reads, so the queue fills up, and the rest is dropped at once.
+        for number in 0..100 {
+            assert!(door.pass((from(2), vec![number])));
+        }
+        for number in 0..64 {
+            assert_eq!(incoming.try_recv().unwrap(), (from(2), vec![number]));
+        }
+        assert!(incoming.try_recv().is_err());
+        drop(incoming);
+        assert!(!door.pass((from(2), vec![0])));
     }
 }

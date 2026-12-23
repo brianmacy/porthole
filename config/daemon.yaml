@@ -29,6 +29,8 @@ agent:
   socket: state/agent.sock
   console: /dev/console             # only the agent of this file's owner is accepted: whoever is on the screen
   identifier: io.github.brianmacy.remote-desktop-agent  # its name in its signature
+  log_socket: state/agent-log.sock  # the agents of all users send their log here, and only this program writes it
+  log: log/agent.log
 # SSH, if it is among the choices, by macOS's own sshd. It asks for the key or the password of a macOS user as always, and
 # never listens on a port itself.
 ssh:

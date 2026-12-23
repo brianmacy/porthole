@@ -72,11 +72,10 @@ find "$ROOT/state" -type f -exec chmod 600 {} +
 touch "$ROOT"/log/{agent,rdd,ssh}.log
 chown root:wheel "$ROOT/log" "$ROOT/log/ssh.log"
 chown "$SERVICE_UID":wheel "$ROOT/log/rdd.log"
-# Agents of all users add to it, but nobody can change or remove what is there. Only administrators read it, because it has
+# The agents of all users send their log to the service, which alone writes it. Only administrators read it, because it has
 # the names of copied files.
-chown root:admin "$AGENT_LOG"
-chmod 662 "$AGENT_LOG"
-chflags uappnd "$AGENT_LOG"
+chown "$SERVICE_UID":admin "$AGENT_LOG"
+chmod 640 "$AGENT_LOG"
 
 install -o root -g wheel -m 644 agent.plist "$AGENT_PLIST"
 install -o root -g wheel -m 644 daemon.plist "$DAEMON_PLIST"
