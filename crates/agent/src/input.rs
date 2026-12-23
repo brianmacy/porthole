@@ -71,6 +71,11 @@ impl Player {
         self.pointer
     }
 
+    /// Whether any key or button is pressed.
+    pub fn holds_any(&self) -> bool {
+        !self.held.keys.is_empty() || !self.held.buttons.is_empty()
+    }
+
     /// Whether this button is pressed.
     pub fn holds(&self, button: u8) -> bool {
         self.held.buttons.contains(&button)
