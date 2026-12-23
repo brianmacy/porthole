@@ -1,6 +1,7 @@
 //! The encrypted connection between viewer and host, and how messages travel on it. See ADR 0004.
 
 mod keys;
+mod lanes;
 mod session;
 
 use std::{
@@ -11,12 +12,17 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use bytes::BufMut;
 pub use keys::{Code, Identity, Keys, Side};
+pub use lanes::{
+    Arrived, Buffered, Lanes, Outbox, Packed, Queue, Queues, Socket, accept, read_to_pass,
+    send_bulk, send_others, version, widen,
+};
 use proto::{HEADER, Message, header};
 use serde::{Serialize, de::DeserializeOwned};
 pub use session::{
-    HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, host_config, send_bulk,
+    HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, before_lanes, host_config,
     viewer_config,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -29,25 +35,36 @@ pub async fn read<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Result<M> 
     let mut start = [0; HEADER];
     from.read_exact(&mut start).await?;
     let (kind, length) = header::<M>(start)?;
+    contents(from, kind, length).await
+}
+
+async fn contents<M: Message>(
+    from: &mut (impl AsyncRead + Unpin),
+    kind: u8,
+    length: usize,
+) -> Result<M> {
     // Filled where it is, never moved: it may hold a password. Wiped here if reading fails or stops halfway; otherwise the message
     // takes it over, and wipes it itself.
-    let mut contents = Zeroizing::new(vec![0; length]);
-    from.read_exact(&mut contents)
-        .await
-        .context("the message was cut off")?;
+    let mut contents = Zeroizing::new(Vec::with_capacity(length));
+    fill(from, &mut contents, length).await?;
     Ok(M::decode(kind, mem::take(&mut *contents))?)
+}
+
+/// Adds `length` bytes to `to`, which has the room for them already.
+async fn fill(from: &mut (impl AsyncRead + Unpin), to: &mut Vec<u8>, length: usize) -> Result<()> {
+    let mut to = to.limit(length);
+    while to.has_remaining_mut() {
+        let read = from.read_buf(&mut to).await?;
+        ensure!(read > 0, "the message was cut off");
+    }
+    Ok(())
 }
 
 /// Writes one message.
 pub async fn write(to: &mut (impl AsyncWrite + Unpin), message: &impl Message) -> Result<()> {
-    let bytes = message.encode();
-    if message.is_secret() {
-        // Wiped when it goes, even if sending it stops halfway.
-        let bytes = Zeroizing::new(bytes);
-        to.write_all(&bytes).await?;
-    } else {
-        to.write_all(&bytes).await?;
-    }
+    let Packed { head, body } = Packed::new(message);
+    to.write_all(&head).await?;
+    to.write_all(&body).await?;
     Ok(())
 }
 
@@ -112,7 +129,7 @@ mod tests {
     async fn messages_follow_each_other_and_a_cut_off_one_is_an_error() {
         let update = ToViewer::Update(Update {
             sequence: 1,
-            body: vec![7; 1000],
+            body: vec![7; 1000].into(),
         });
         let goodbye = ToViewer::Goodbye {
             reason: "done".into(),

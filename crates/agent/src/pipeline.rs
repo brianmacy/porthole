@@ -132,7 +132,7 @@ impl<P: Picture> Pipeline<P> {
                 .report
                 .sent(sequence, sent.body.len(), [displayed, arrived, started]);
             drop(state);
-            let body = sent.body;
+            let body = sent.body.into();
             if updates.send(Update { sequence, body }).is_err() {
                 // The session is over.
                 return Ok(());

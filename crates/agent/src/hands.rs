@@ -11,7 +11,7 @@ use mac_sys::{
 };
 use proto::{Input, Item};
 use tokio::{
-    sync::{mpsc::UnboundedReceiver, watch},
+    sync::{mpsc::Receiver, watch},
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
 };
@@ -107,6 +107,24 @@ pub enum Act {
     DragEnd,
 }
 
+/// The next thing to do. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
+async fn next(acts: &mut Receiver<Act>, ahead: &mut Option<Act>) -> Option<Act> {
+    let mut act = match ahead.take() {
+        Some(act) => act,
+        None => acts.recv().await?,
+    };
+    while let Act::Input(Input::Pointer { .. }) = act {
+        match acts.try_recv() {
+            Ok(newer @ Act::Input(Input::Pointer { .. })) => act = newer,
+            other => {
+                *ahead = other.ok();
+                break;
+            }
+        }
+    }
+    Some(act)
+}
+
 pub struct Hands {
     player: Player,
     carrier: Arc<Carrier>,
@@ -135,12 +153,13 @@ impl Hands {
     pub async fn work(
         &mut self,
         clipboard: &Connection,
-        acts: &mut UnboundedReceiver<Act>,
+        acts: &mut Receiver<Act>,
         gate: &Gate<'_>,
     ) -> Result<()> {
+        let mut ahead = None;
         loop {
             let act = tokio::select! {
-                act = acts.recv() => act,
+                act = next(acts, &mut ahead) => act,
                 // What is held would stay held on a desktop that is somebody else's, until the next input.
                 () = sleep(LOOK), if self.holds() => {
                     if !gate.is_open()? {
@@ -225,11 +244,7 @@ impl Hands {
 
     /// Drops the files where the mouse is, but only once they have arrived. Until then the button stays pressed, and the
     /// user can only stop it.
-    async fn put(
-        &mut self,
-        clipboard: &Connection,
-        acts: &mut UnboundedReceiver<Act>,
-    ) -> Result<()> {
+    async fn put(&mut self, clipboard: &Connection, acts: &mut Receiver<Act>) -> Result<()> {
         let Some(dragged) = self.carried.clone() else {
             return Ok(());
         };

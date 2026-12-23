@@ -54,13 +54,13 @@ fn main() -> Result<()> {
     let limit = |calls, kilobytes| Limit { calls, kilobytes };
     check(&session, "a key", 100, limit(120.0, 150.0), key)?;
     let scroll = || change(Change::Scroll);
-    check(&session, "scrolling", 40, limit(550.0, 17000.0), scroll)?;
+    check(&session, "scrolling", 40, limit(450.0, 17000.0), scroll)?;
     let switch = || change(Change::Switch);
     check(
         &session,
         "switching windows",
         20,
-        limit(5000.0, 90000.0),
+        limit(500.0, 17000.0),
         switch,
     )
 }

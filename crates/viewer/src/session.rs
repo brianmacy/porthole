@@ -20,8 +20,8 @@ use mac_sys::{
     drag::{self, Offer},
     window::{Answers, Event, Message, Painter, Question, Window},
 };
-use mux::{Code, HOST_NAME, Identity, Keys, Transport};
-use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
+use mux::{Code, HOST_NAME, Identity, Keys, Lanes, Packed, Transport};
+use proto::{FromViewer, Input, Lane, Size, ToViewer, Update};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
@@ -669,7 +669,7 @@ async fn show(
         mux::write(&mut to_host, &FromViewer::Code { proof }).await?;
     }
     let hello = FromViewer::Hello {
-        version: VERSION,
+        version: mux::version(connection),
         size,
     };
     mux::write(&mut to_host, &hello).await?;
@@ -828,45 +828,73 @@ impl Streams<'_> {
             let painter = painter.clone();
             move || paint(size, &mut *painter.blocking_lock(), updates, &shown)
         });
-        let incoming = async move {
-            loop {
-                match mux::read(&mut from_host).await? {
-                    ToViewer::Update(update) => {
-                        if to_painter.send(update).await.is_err() {
-                            // The painter says why.
-                            return Ok(());
-                        }
-                    }
-                    ToViewer::ClipboardReady => listener.clipboard_ready().await,
-                    ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                        listener.dragged(number, &items);
-                    }
-                    ToViewer::Clipboard(message) => clipboard.receive(message).await,
-                    ToViewer::Cursor(cursor) => listener.pointer(&Image {
-                        width: cursor.width,
-                        height: cursor.height,
-                        x: cursor.x,
-                        y: cursor.y,
-                        pixels: engine::unpack(&cursor)?,
-                    })?,
-                    ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
-                    ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
-                }
-            }
+        let incoming = Incoming {
+            to_painter,
+            listener,
+            clipboard,
         };
-        let pieces = async {
-            let mut from_host = connection.accept_uni().await?;
-            loop {
-                clipboard.receive_bulk(mux::read(&mut from_host).await?);
-            }
-        };
+        let (lanes, [mut main, mut others @ ..]) = Lanes::on(connection);
         let result: Result<()> = tokio::select! {
-            result = incoming => result,
-            result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
-            result = mux::send_bulk(connection, bulk) => result,
-            result = pieces => result,
+            result = incoming.take_all(&mut from_host) => result,
+            // One for each lane.
+            result = incoming.take_another(connection) => result,
+            result = incoming.take_another(connection) => result,
+            result = incoming.take_another(connection) => result,
+            result = report(&lanes, confirmations, input, (clipboard, copied), size) => result,
+            result = main.send(&mut to_host) => result,
+            result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
+            result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
         };
+        // The painter stops when there will be no more.
+        drop(incoming);
         painting.await?.and(result)
+    }
+}
+
+/// Takes what the host sends, from several streams at once.
+struct Incoming<'a, L> {
+    to_painter: mpsc::Sender<Update>,
+    listener: &'a L,
+    clipboard: &'a clipboard::Connection,
+}
+
+impl<L: Listener + Sync> Incoming<'_, L> {
+    async fn take_all(&self, from: &mut RecvStream) -> Result<()> {
+        loop {
+            match mux::read(from).await? {
+                ToViewer::Update(update) => {
+                    if self.to_painter.send(update).await.is_err() {
+                        // The painter says why.
+                        return Ok(());
+                    }
+                }
+                ToViewer::ClipboardReady => self.listener.clipboard_ready().await,
+                ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
+                    self.listener.dragged(number, &items);
+                }
+                ToViewer::Clipboard(message) => self.clipboard.receive(message).await,
+                ToViewer::Cursor(cursor) => self.listener.pointer(&Image {
+                    width: cursor.width,
+                    height: cursor.height,
+                    x: cursor.x,
+                    y: cursor.y,
+                    pixels: engine::unpack(&cursor)?,
+                })?,
+                ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
+                ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
+            }
+        }
+    }
+
+    /// The next stream that the host opens.
+    async fn take_another(&self, connection: &Connection) -> Result<()> {
+        let (lane, mut from) = mux::accept(connection).await?;
+        if lane != Lane::Bulk {
+            return self.take_all(&mut from).await;
+        }
+        loop {
+            self.clipboard.receive_bulk(mux::read(&mut from).await?);
+        }
     }
 }
 
@@ -1002,7 +1030,7 @@ fn describe(progress: Progress) -> Option<String> {
 
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
-    to_host: &mut SendStream,
+    to_host: &Lanes,
     mut shown: mpsc::UnboundedReceiver<u64>,
     input: &mut mpsc::UnboundedReceiver<Event>,
     (clipboard, mut copied): (
@@ -1012,12 +1040,13 @@ async fn report(
     size: Size,
 ) -> Result<()> {
     let mut scrolled = Scrolled::default();
+    let mut ahead = None;
     loop {
         let message = tokio::select! {
             // The host has to know about new text before the user can paste it.
             biased;
             Some(message) = copied.recv() => FromViewer::Clipboard(message),
-            event = input.recv() => {
+            event = next(input, &mut ahead) => {
                 let event = match event {
                     Some(Event::Entered) => {
                         clipboard.look(Look::Now).await;
@@ -1027,7 +1056,7 @@ async fn report(
                         // The host takes them where the mouse is.
                         let at = translate(Event::Pointer(x, y), size, &mut scrolled);
                         if let Some(input) = at {
-                            mux::write(to_host, &FromViewer::Input(input)).await?;
+                            to_host.push(Packed::new(&FromViewer::Input(input)))?;
                         }
                         // Sent before whatever the user does next.
                         clipboard.drag(files).await;
@@ -1050,8 +1079,30 @@ async fn report(
                 None => return Ok(()),
             },
         };
-        mux::write(to_host, &message).await?;
+        // Never waits, so that text does not hold up the keys.
+        to_host.push(Packed::new(&message))?;
     }
+}
+
+/// The next event. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
+async fn next(
+    input: &mut mpsc::UnboundedReceiver<Event>,
+    ahead: &mut Option<Event>,
+) -> Option<Event> {
+    let mut event = match ahead.take() {
+        Some(event) => event,
+        None => input.recv().await?,
+    };
+    while let Event::Pointer(..) = event {
+        match input.try_recv() {
+            Ok(newer @ Event::Pointer(..)) => event = newer,
+            other => {
+                *ahead = other.ok();
+                break;
+            }
+        }
+    }
+    Some(event)
 }
 
 /// Parts of points that the host has not scrolled yet. Slow fingers move less than a whole one at a time.
@@ -1175,6 +1226,38 @@ mod tests {
     use mux::Side;
 
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_last_of_several_moves_counts() {
+        let (send, mut input) = mpsc::unbounded_channel();
+        let click = |down| Event::Button {
+            button: 0,
+            down,
+            clicks: 1,
+        };
+        for event in [
+            Event::Pointer(0.1, 0.1),
+            Event::Pointer(0.2, 0.2),
+            click(true),
+            Event::Pointer(0.3, 0.3),
+            Event::Pointer(0.4, 0.4),
+            click(false),
+        ] {
+            send.send(event).unwrap();
+        }
+        drop(send);
+        let mut ahead = None;
+        let mut heard = Vec::new();
+        while let Some(event) = next(&mut input, &mut ahead).await {
+            heard.push(match event {
+                Event::Pointer(x, _) => x,
+                Event::Button { down, .. } => f64::from(down),
+                _ => panic!("something else"),
+            });
+        }
+        // A click stays where the mouse was.
+        assert_eq!(heard, [0.2, 1.0, 0.4, 0.0]);
+    }
 
     #[test]
     fn the_title_tells_only_of_large_things() {

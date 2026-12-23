@@ -37,6 +37,7 @@ viewer = { version = "0.1.5", path = "crates/viewer" }
 anyhow = "1.0.100"
 aws-lc-rs = { version = "1.17", default-features = false, features = ["aws-lc-sys"] }
 block2 = "0.6.2"
+bytes = "1.12"
 dispatch2 = "0.3.1"
 libc = "0.2"
 objc2 = "0.6.5"

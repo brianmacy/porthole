@@ -3,9 +3,9 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
-use proto::Bulk;
+use proto::Lane;
 use quinn::{
-    Connection, TransportConfig,
+    TransportConfig,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -28,7 +28,6 @@ use rustls::{
     version::TLS13,
 };
 use serde::Deserialize;
-use tokio::sync::mpsc::Receiver;
 
 use crate::{Identity, Keys};
 
@@ -44,7 +43,12 @@ pub const LOGGED_IN: u8 = 3;
 /// The host closes the connection with this code, after a goodbye, when the viewer needs a [`Code`](crate::Code) that it has
 /// not shown or that does not work.
 pub const NEEDS_CODE: u8 = 4;
-const PROTOCOL: &[u8] = b"rdd/1";
+/// Each [`proto::Lane`] has a stream of its own.
+pub const WITH_LANES: &[u8] = b"rdd/2";
+/// Before version 7 of the messages.
+const BEFORE_LANES: &[u8] = b"rdd/1";
+/// Both sides use the first one that both know, so that each can be updated first.
+const PROTOCOLS: [&[u8]; 2] = [WITH_LANES, BEFORE_LANES];
 
 /// QUIC settings that depend on the network.
 #[derive(Debug, Clone, Deserialize)]
@@ -68,30 +72,11 @@ impl Transport {
             .keep_alive_interval(Some(Duration::from_secs(1)))
             // The viewer opens the only one.
             .max_concurrent_bidi_streams(1_u8.into())
-            // Each side may open one for [`proto::Bulk`].
-            .max_concurrent_uni_streams(1_u8.into())
+            // One for each [`proto::Lane`], but the main one goes with the hello.
+            .max_concurrent_uni_streams((Lane::ALL.len() as u8 - 1).into())
             .datagram_receive_buffer_size(None);
         Arc::new(config)
     }
-}
-
-/// Sends large contents of the clipboard on a stream of their own, after everything else that wants to leave. The other side
-/// accepts the stream, the only one in this direction alone.
-pub async fn send_bulk(connection: &Connection, mut bulk: Receiver<Bulk>) -> Result<()> {
-    let mut to = None;
-    while let Some(bulk) = bulk.recv().await {
-        let to = match &mut to {
-            Some(to) => to,
-            None => {
-                let stream = connection.open_uni().await?;
-                stream.set_priority(-1)?;
-                to.insert(stream)
-            }
-        };
-        crate::write(to, &bulk).await?;
-    }
-    // Others decide when the session ends.
-    std::future::pending().await
 }
 
 /// The only key exchange both sides use, half classical and half post-quantum.
@@ -230,7 +215,7 @@ fn host_tls(keys: Keys) -> Result<ServerConfig> {
         .with_protocol_versions(&[&TLS13])?
         .with_client_cert_verifier(viewers)
         .with_single_cert(vec![keys.own], keys.private)?;
-    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    tls.alpn_protocols = PROTOCOLS.map(<[u8]>::to_vec).to_vec();
     // Every connection proves both keys again.
     tls.session_storage = Arc::new(NoServerSessionStorage {});
     tls.send_tls13_tickets = 0;
@@ -261,7 +246,7 @@ fn viewer_tls(
         .dangerous()
         .with_custom_certificate_verifier(host)
         .with_client_auth_cert(vec![keys.own.clone()], keys.private.clone_key())?;
-    tls.alpn_protocols = vec![PROTOCOL.to_vec()];
+    tls.alpn_protocols = PROTOCOLS.map(<[u8]>::to_vec).to_vec();
     tls.resumption = Resumption::disabled();
     Ok(tls)
 }
@@ -276,6 +261,17 @@ pub fn viewer_config(
         viewer_tls(keys, expected, provider(POST_QUANTUM))?,
         transport,
     )
+}
+
+/// The same, but as a viewer before version 7 of the messages, to check that they still work together.
+pub fn before_lanes(
+    keys: &Keys,
+    expected: Option<Identity>,
+    transport: &Transport,
+) -> Result<quinn::ClientConfig> {
+    let mut tls = viewer_tls(keys, expected, provider(POST_QUANTUM))?;
+    tls.alpn_protocols = vec![BEFORE_LANES.to_vec()];
+    configure(tls, transport)
 }
 
 fn configure(tls: ClientConfig, transport: &Transport) -> Result<quinn::ClientConfig> {

@@ -19,6 +19,7 @@ use mac_sys::{
     power::Awake,
     session::{self, State},
 };
+use mux::{Buffered, Socket};
 use proto::{Bulk, Cursor, FromAgent, Secret, Size, ToAgent, Update};
 
 use crate::menu::Presence;
@@ -30,7 +31,7 @@ use tokio::{
     },
     sync::{
         Notify,
-        mpsc::{Receiver, UnboundedReceiver, unbounded_channel},
+        mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel},
         oneshot, watch,
     },
     task::spawn_blocking,
@@ -52,6 +53,8 @@ use crate::{
 const RETRY: Duration = Duration::from_secs(1);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
+/// What the user does while the hands are busy with files. If there is more, it waits in the daemon.
+const ACTS: usize = 4096;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,7 +136,9 @@ async fn session(
     (deadline, presence): (&watch::Sender<Deadline>, &watch::Sender<Presence>),
     report_seconds: u64,
 ) -> Result<()> {
-    let (mut from_daemon, mut to_daemon) = stream.into_split();
+    mux::widen(&stream)?;
+    let (from_daemon, to_daemon) = stream.into_split();
+    let (mut from_daemon, mut to_daemon) = (Buffered::new(from_daemon), Socket::new(to_daemon));
     let first = tokio::select! {
         first = mux::read(&mut from_daemon) => first,
         left = seat.wait(false) => return left,
@@ -173,7 +178,7 @@ async fn session(
     if let Err(e) = &result {
         let reason = format!("{e:#}");
         // The daemon may be gone, which is then the reason itself.
-        if let Err(e) = mux::write(&mut to_daemon, &FromAgent::Failed { reason }).await {
+        if let Err(e) = to_daemon.write(&FromAgent::Failed { reason }).await {
             debug!("could not tell the daemon: {e}");
         }
     }
@@ -212,7 +217,7 @@ async fn show(
     guarded: bool,
     (screen, seat, (clipboard, carrier)): (&Screen, &Seat, (&Arc<Clipboard>, &Arc<Carrier>)),
     pipeline: Pipeline<Captured>,
-    (from_daemon, to_daemon): (&mut OwnedReadHalf, &mut OwnedWriteHalf),
+    (from_daemon, to_daemon): (&mut Buffered<OwnedReadHalf>, &mut Socket<OwnedWriteHalf>),
 ) -> Result<End> {
     if let Some(reason) = not_allowed(mac_sys::capture::is_allowed(), mac_sys::input::is_allowed())
     {
@@ -314,10 +319,10 @@ async fn pictures(
     ),
     seat: &Seat,
     open: oneshot::Receiver<()>,
-    from_daemon: &mut OwnedReadHalf,
-    to_daemon: &mut OwnedWriteHalf,
+    from_daemon: &mut Buffered<OwnedReadHalf>,
+    to_daemon: &mut Socket<OwnedWriteHalf>,
 ) -> Result<End> {
-    mux::write(to_daemon, &FromAgent::Started { size }).await?;
+    to_daemon.write(&FromAgent::Started { size }).await?;
     let (send, updates) = unbounded_channel::<Update>();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
@@ -336,10 +341,10 @@ async fn pictures(
         lines,
     };
     // The mouse may have to wait for files, which arrive over the same connection.
-    let (act, mut acts) = unbounded_channel();
-    let act = |what| {
+    let (act, mut acts) = channel(ACTS);
+    let act = async |what| {
         // Nobody listens only when the session has just ended.
-        let _ = act.send(what);
+        let _ = act.send(what).await;
     };
     let incoming = async {
         loop {
@@ -359,12 +364,12 @@ async fn pictures(
                             }
                         }
                     }
-                    act(Act::Input(input));
+                    act(Act::Input(input)).await;
                 }
                 ToAgent::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                    act(Act::Drag { number, items });
+                    act(Act::Drag { number, items }).await;
                 }
-                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd),
+                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd).await,
                 ToAgent::Clipboard(message) => clipboard.receive(message).await,
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
@@ -406,7 +411,7 @@ impl Outgoing {
     /// Sends everything, until there are no more updates. `visible` becomes true once the viewer's user may see everything.
     pub async fn send(
         self,
-        to_daemon: &mut OwnedWriteHalf,
+        to_daemon: &mut Socket<OwnedWriteHalf>,
         visible: &Cell<bool>,
         clipboard_ready: &Notify,
     ) -> Result<End> {
@@ -427,11 +432,8 @@ impl Outgoing {
                 }
             };
             let message = tokio::select! {
-                update = updates.recv() => match update {
-                    Some(update) => FromAgent::Update(update),
-                    // The worker has stopped and says why.
-                    None => return Ok(End::Stopped),
-                },
+                // What is small goes first.
+                biased;
                 result = opened => {
                     open = None;
                     // The capture failed, which ends the session too.
@@ -445,11 +447,16 @@ impl Outgoing {
                     None => continue,
                 },
                 () = clipboard_ready.notified() => FromAgent::ClipboardReady,
-                Some(message) = copied.recv() => FromAgent::Clipboard(message),
-                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
                 Some(line) = lines.recv() => FromAgent::Typed(line),
+                Some(message) = copied.recv() => FromAgent::Clipboard(message),
+                update = updates.recv() => match update {
+                    Some(update) => FromAgent::Update(update),
+                    // The worker has stopped and says why.
+                    None => return Ok(End::Stopped),
+                },
+                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
             };
-            mux::write(to_daemon, &message).await?;
+            to_daemon.write(&message).await?;
         }
     }
 }

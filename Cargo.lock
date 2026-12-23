@@ -404,6 +404,7 @@ version = "0.1.8"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
+ "bytes",
  "mac-sys",
  "mux",
  "proto",
@@ -1754,10 +1755,12 @@ version = "0.1.8"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
+ "bytes",
  "mac-sys",
  "proto",
  "quinn",
  "rcgen",
+ "rustix",
  "rustls",
  "serde",
  "serde-saphyr",
@@ -2396,6 +2399,7 @@ dependencies = [
 name = "proto"
 version = "0.1.8"
 dependencies = [
+ "bytes",
  "zeroize",
 ]
 

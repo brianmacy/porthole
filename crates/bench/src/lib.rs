@@ -28,10 +28,9 @@ use mac_sys::{
     usage::{self, Usage},
     window::{Event, Painter},
 };
-use mux::{HOST_NAME, Keys, Side, Transport};
+use mux::{Buffered, HOST_NAME, Keys, Side, Socket, Transport};
 use proto::{
     Bulk, Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Size, ToAgent, ToViewer,
-    VERSION,
 };
 use quinn::Endpoint;
 use rd_agent::{Outgoing, Pipeline, Report};
@@ -262,11 +261,14 @@ async fn host(
     (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
     outgoing: impl FnOnce(mpsc::UnboundedReceiver<proto::Update>) -> Outgoing,
 ) -> Result<()> {
-    let (mut from_daemon, mut to_daemon) = UnixStream::connect(socket).await?.into_split();
+    let socket = UnixStream::connect(socket).await?;
+    mux::widen(&socket)?;
+    let (from_daemon, to_daemon) = socket.into_split();
+    let (mut from_daemon, mut to_daemon) = (Buffered::new(from_daemon), Socket::new(to_daemon));
     let ToAgent::Start { size, .. } = mux::read(&mut from_daemon).await? else {
         bail!("no start");
     };
-    mux::write(&mut to_daemon, &FromAgent::Started { size }).await?;
+    to_daemon.write(&FromAgent::Started { size }).await?;
     let pipeline = Arc::new(Pipeline::new(Report::new(0)));
     let (send, updates) = mpsc::unbounded_channel();
     let worker = spawn_blocking({
@@ -322,7 +324,7 @@ async fn viewer(
     endpoint.set_default_client_config(mux::viewer_config(&keys, Some(host), &transport)?);
     let connection = endpoint.connect(address, HOST_NAME)?.await?;
     let (mut to_host, mut from_host) = connection.open_bi().await?;
-    let version = VERSION;
+    let version = mux::version(&connection);
     mux::write(&mut to_host, &FromViewer::Hello { version, size }).await?;
     let welcome = mux::read::<ToViewer>(&mut from_host).await?;
     ensure!(welcome == ToViewer::Welcome { size }, "{welcome:?}");
@@ -578,7 +580,7 @@ impl Session {
         thread::spawn(move || {
             let piece = Bulk::Piece {
                 transfer: 1,
-                bytes: vec![7; Bulk::MAX_PIECE],
+                bytes: vec![7; Bulk::MAX_PIECE].into(),
             };
             while stop.has_changed().is_ok() && bulk.blocking_send(piece.clone()).is_ok() {}
         });

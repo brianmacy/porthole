@@ -9,19 +9,21 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 aws-lc-rs.workspace = true
+bytes.workspace = true
 proto.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
+rustix = { workspace = true, features = ["net"] }
 rustls.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
-tokio = { workspace = true, features = ["io-util", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync"] }
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 mac-sys.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

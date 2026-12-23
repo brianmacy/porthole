@@ -20,6 +20,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
 use mac_sys::clipboard::{Clipboard as Board, Contents as Found, Found as Pasted, Wanted, wait};
 use proto::{Bulk, Clipboard as Message, Contents, Item, Large};
 use rustix::process::{Pid, test_kill_process};
@@ -655,7 +656,7 @@ impl Clipboard {
         };
         let mut from = Incoming {
             pieces,
-            piece: Vec::new(),
+            piece: Bytes::new(),
             read: 0,
             before: 0,
             credit: WINDOW,

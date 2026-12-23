@@ -662,7 +662,11 @@ fn paste_from(
 fn broken_transfers_give_nothing() -> Result<()> {
     let piece = |transfer, bytes: &[u8]| {
         let bytes = bytes.to_vec();
-        ToAgent::Bulk(Bulk::Piece { transfer, bytes }).encode()
+        ToAgent::Bulk(Bulk::Piece {
+            transfer,
+            bytes: bytes.into(),
+        })
+        .encode()
     };
     let done = |transfer, whole| ToAgent::Bulk(Bulk::Done { transfer, whole }).encode();
     paste_from("refused", move |peer, transfer| {
