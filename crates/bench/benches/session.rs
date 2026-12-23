@@ -1,6 +1,11 @@
 //! Prints how fast a session is and what it costs. `cargo bench -p bench`, best with nothing else running.
 
-use std::{thread, time::Duration};
+use std::{
+    env,
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
+};
 
 use anyhow::Result;
 use bench::{Change, Cost, Road, Session, Setup};
@@ -17,6 +22,12 @@ const AWAY: Road = Road {
     speed: 50e6 / 8.0,
     delay: Duration::from_millis(10),
     loses_every: 500,
+};
+
+/// The same, but much worse, as at the edge of a wireless network: 2% loss.
+const LOSSY: Road = Road {
+    loses_every: 50,
+    ..AWAY
 };
 
 /// Median, 95th percentile and maximum, in milliseconds.
@@ -82,9 +93,9 @@ fn at_full_speed() -> Result<()> {
 }
 
 /// Presses keys while something else is on its way.
-fn away(what: &str, busy: impl FnOnce(&Session) -> Result<()>) -> Result<()> {
+fn away(road: Road, what: &str, busy: impl FnOnce(&Session) -> Result<()>) -> Result<()> {
     let session = Session::start(Setup {
-        road: Some(AWAY),
+        road: Some(road),
         ..HERE
     })?;
     thread::sleep(Duration::from_millis(300));
@@ -97,15 +108,55 @@ fn away(what: &str, busy: impl FnOnce(&Session) -> Result<()>) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
-    // What `cargo test --benches` passes: only see whether it works.
-    println!("{:46} {:>7} {:>7} {:>7}", "", "p50", "p95", "worst");
-    at_full_speed()?;
-    println!("From away: 50 Mbit/s, 20 ms there and back, 0.2% loss");
-    away("nothing else", |_| Ok(()))?;
-    away("4 MB of text before it", |session| session.paste(4 << 20))?;
+/// Other programs that take all the processor time they get, as a build does. They end with this.
+struct Others(Vec<Child>);
+
+impl Others {
+    /// Two for each core.
+    fn start() -> Result<Self> {
+        let mut others = Self(Vec::new());
+        for _ in 0..2 * thread::available_parallelism()?.get() {
+            let mut other = Command::new("/usr/bin/yes");
+            others.0.push(other.stdout(Stdio::null()).spawn()?);
+        }
+        Ok(others)
+    }
+}
+
+impl Drop for Others {
+    fn drop(&mut self) {
+        for other in &mut self.0 {
+            if let Err(e) = other.kill().and_then(|()| other.wait()) {
+                eprintln!("{} may still run: {e}", other.id());
+            }
+        }
+    }
+}
+
+fn on_a_busy_mac() -> Result<()> {
+    let session = Session::start(HERE)?;
+    keys(&session, 50)?;
+    let _others = Others::start()?;
+    thread::sleep(Duration::from_millis(500));
+    let (arrived, shown) = keys(&session, 200)?;
+    delay("key press to the host's app", arrived);
+    delay("key press to the changed pixel", shown);
+    let scrolled = session.changes(Change::Scroll, 180, 60.0)?;
+    delay("scrolling at 60 Hz, to its display", scrolled);
+    Ok(())
+}
+
+fn text_before(road: Road) -> Result<()> {
+    away(road, "nothing else", |_| Ok(()))?;
+    away(road, "4 MB of text before it", |session| {
+        session.paste(4 << 20)
+    })
+}
+
+fn from_away() -> Result<()> {
+    text_before(AWAY)?;
     let mut copying = None;
-    away("copying files to the host", |session| {
+    away(AWAY, "copying files to the host", |session| {
         copying = Some(session.copy_files());
         Ok(())
     })?;
@@ -127,5 +178,39 @@ fn main() -> Result<()> {
         anyhow::Ok(())
     })?;
     delay("a new mouse pointer during a video", delays);
+    Ok(())
+}
+
+type Part = (&'static str, &'static str, fn() -> Result<()>);
+
+/// `cargo bench -p bench -- busy` measures only that part.
+const PARTS: [Part; 4] = [
+    ("here", "On this Mac", at_full_speed),
+    (
+        "busy",
+        "The same, with two other programs for each core",
+        on_a_busy_mac,
+    ),
+    (
+        "away",
+        "From away: 50 Mbit/s, 20 ms there and back, 0.2% loss",
+        from_away,
+    ),
+    ("lossy", "The same, with 2% loss", || text_before(LOSSY)),
+];
+
+fn main() -> Result<()> {
+    // Cargo adds `--bench`.
+    let wanted: Vec<_> = env::args()
+        .skip(1)
+        .filter(|it| !it.starts_with('-'))
+        .collect();
+    println!("{:46} {:>7} {:>7} {:>7}", "", "p50", "p95", "worst");
+    for (name, what, measure) in PARTS {
+        if wanted.is_empty() || wanted.iter().any(|it| it == name) {
+            println!("{what}");
+            measure()?;
+        }
+    }
     Ok(())
 }
