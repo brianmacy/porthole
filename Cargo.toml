@@ -68,3 +68,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = "1.9"
 zstd = { version = "0.14.5", default-features = false }
+
+# `panic` stays "unwind", so that a task that panics is an error for whoever waits for it, and the rest can clean up.
+[profile.release]
+lto = "fat"
+codegen-units = 1
