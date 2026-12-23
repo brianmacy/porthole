@@ -31,6 +31,10 @@ taillight = ["dep:taillight-client"]
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 
+# Named like the program, because the settings for the log name it.
+[lib]
+name = "rd_viewer"
+
 [[bin]]
 name = "rd-viewer"
 path = "src/main.rs"

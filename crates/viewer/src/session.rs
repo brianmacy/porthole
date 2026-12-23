@@ -22,7 +22,7 @@ use mac_sys::{
 };
 use mux::{Code, HOST_NAME, Identity, Keys, Transport};
 use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
-use quinn::{Connection, ConnectionError, Endpoint, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
     task::spawn_blocking,
@@ -688,68 +688,186 @@ async fn show(
 
     // Nothing typed before there was a picture may reach the host.
     while input.try_recv().is_ok() {}
-    let (to_painter, updates) = mpsc::channel(WAITING);
-    let (shown, confirmations) = mpsc::unbounded_channel();
-    let painting = spawn_blocking({
-        let painter = painter.clone();
-        move || paint(size, &mut painter.blocking_lock(), updates, &shown)
-    });
     let progress = sharing.clipboard.progress();
     let (clipboard, copied, bulk) = sharing.clipboard.connect();
-    let clipboard = &clipboard;
     let ready = &AtomicBool::new(false);
-    let incoming = async move {
-        loop {
-            match mux::read(&mut from_host).await? {
-                ToViewer::Update(update) => {
-                    if to_painter.send(update).await.is_err() {
-                        // The painter says why.
-                        return Ok(());
-                    }
-                }
-                // What the user copied before they logged in, too.
-                ToViewer::ClipboardReady => {
-                    ready.store(true, Ordering::Relaxed);
-                    if *sharing.on.borrow() {
-                        clipboard.open(true).await;
-                    }
-                }
-                ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                    if *sharing.on.borrow() {
-                        window.offer_files(Some(offer(&sharing.clipboard, number, &items)));
-                    }
-                }
-                ToViewer::Clipboard(message) => clipboard.receive(message).await,
-                ToViewer::Cursor(cursor) => window.set_pointer(&Image {
-                    width: cursor.width,
-                    height: cursor.height,
-                    x: cursor.x,
-                    y: cursor.y,
-                    pixels: engine::unpack(&cursor)?,
-                })?,
-                ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
-                ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
-            }
-        }
-    };
-    let pieces = async {
-        let mut from_host = connection.accept_uni().await?;
-        loop {
-            clipboard.receive_bulk(mux::read(&mut from_host).await?);
-        }
-    };
     let (send_way, way) = watch::channel(None);
     let set_title = |title: &str| window.set_title(title);
-    let result: Result<()> = tokio::select! {
-        result = incoming => result,
-        result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
-        never = share(clipboard, sharing, ready, window) => match never {},
+    let front = Front {
+        window,
+        sharing,
+        clipboard: &clipboard,
+        ready,
+    };
+    let streams = Streams {
+        connection,
+        to_host,
+        from_host,
+    };
+    let desk = (&clipboard, copied, bulk);
+    tokio::select! {
+        result = streams.run(size, painter, &front, desk, input) => result,
+        never = share(&clipboard, sharing, ready, window) => match never {},
         never = tell(set_title, &target.name, progress, way) => match never {},
         never = follow_way(target, send_way) => match never {},
-        result = mux::send_bulk(connection, bulk) => result,
-        result = pieces => result,
-    };
-    painting.await?.and(result)
+    }
+}
+
+/// What the host says besides pictures.
+pub trait Listener {
+    /// The host's clipboard can be used from now on.
+    fn clipboard_ready(&self) -> impl Future<Output = ()> + Send;
+    /// The user drags files on the host.
+    fn dragged(&self, number: u64, items: &[proto::Item]);
+    /// The mouse pointer looks like this from now on.
+    fn pointer(&self, image: &Image) -> Result<()>;
+}
+
+/// The window of a session, and what belongs to it.
+struct Front<'a> {
+    window: &'a Window,
+    sharing: &'a Sharing,
+    clipboard: &'a clipboard::Connection,
+    ready: &'a AtomicBool,
+}
+
+impl Listener for Front<'_> {
+    /// What the user copied before they logged in, too.
+    async fn clipboard_ready(&self) {
+        self.ready.store(true, Ordering::Relaxed);
+        // Not in the condition, whose lock would be kept while waiting.
+        let on = *self.sharing.on.borrow();
+        if on {
+            self.clipboard.open(true).await;
+        }
+    }
+
+    fn dragged(&self, number: u64, items: &[proto::Item]) {
+        if *self.sharing.on.borrow() {
+            let offer = offer(&self.sharing.clipboard, number, items);
+            self.window.offer_files(Some(offer));
+        }
+    }
+
+    fn pointer(&self, image: &Image) -> Result<()> {
+        self.window.set_pointer(image)
+    }
+}
+
+/// Where the pictures go.
+pub trait Canvas: Send + 'static {
+    /// See [`Painter::start`].
+    fn start(&mut self, width: usize, height: usize) -> Result<()>;
+    /// See [`Painter::upload`].
+    fn upload(
+        &mut self,
+        at: (usize, usize),
+        size: (usize, usize),
+        bytes: &[u8],
+        stride: usize,
+    ) -> Result<()>;
+    /// See [`Painter::present`].
+    fn present(&mut self) -> Result<bool>;
+}
+
+impl Canvas for Painter {
+    fn start(&mut self, width: usize, height: usize) -> Result<()> {
+        self.start(width, height)
+    }
+
+    fn upload(
+        &mut self,
+        at: (usize, usize),
+        size: (usize, usize),
+        bytes: &[u8],
+        stride: usize,
+    ) -> Result<()> {
+        self.upload(at, size, bytes, stride)
+    }
+
+    fn present(&mut self) -> Result<bool> {
+        self.present()
+    }
+}
+
+/// A connection after the host's welcome.
+pub struct Streams<'a> {
+    /// For what has streams of its own.
+    pub connection: &'a Connection,
+    /// On which the hello went.
+    pub to_host: SendStream,
+    /// On which the welcome came.
+    pub from_host: RecvStream,
+}
+
+/// The clipboard during a connection, and what it sends.
+type Desk<'a> = (
+    &'a clipboard::Connection,
+    mpsc::UnboundedReceiver<proto::Clipboard>,
+    mpsc::Receiver<proto::Bulk>,
+);
+
+impl Streams<'_> {
+    /// Paints what arrives, and sends what the user does, until something fails.
+    pub async fn run<C: Canvas>(
+        self,
+        size: Size,
+        painter: &Arc<Mutex<C>>,
+        listener: &(impl Listener + Sync),
+        (clipboard, copied, bulk): Desk<'_>,
+        input: &mut mpsc::UnboundedReceiver<Event>,
+    ) -> Result<()> {
+        let Self {
+            connection,
+            mut to_host,
+            mut from_host,
+        } = self;
+        let (to_painter, updates) = mpsc::channel(WAITING);
+        let (shown, confirmations) = mpsc::unbounded_channel();
+        let painting = spawn_blocking({
+            let painter = painter.clone();
+            move || paint(size, &mut *painter.blocking_lock(), updates, &shown)
+        });
+        let incoming = async move {
+            loop {
+                match mux::read(&mut from_host).await? {
+                    ToViewer::Update(update) => {
+                        if to_painter.send(update).await.is_err() {
+                            // The painter says why.
+                            return Ok(());
+                        }
+                    }
+                    ToViewer::ClipboardReady => listener.clipboard_ready().await,
+                    ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
+                        listener.dragged(number, &items);
+                    }
+                    ToViewer::Clipboard(message) => clipboard.receive(message).await,
+                    ToViewer::Cursor(cursor) => listener.pointer(&Image {
+                        width: cursor.width,
+                        height: cursor.height,
+                        x: cursor.x,
+                        y: cursor.y,
+                        pixels: engine::unpack(&cursor)?,
+                    })?,
+                    ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
+                    ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
+                }
+            }
+        };
+        let pieces = async {
+            let mut from_host = connection.accept_uni().await?;
+            loop {
+                clipboard.receive_bulk(mux::read(&mut from_host).await?);
+            }
+        };
+        let result: Result<()> = tokio::select! {
+            result = incoming => result,
+            result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
+            result = mux::send_bulk(connection, bulk) => result,
+            result = pieces => result,
+        };
+        painting.await?.and(result)
+    }
 }
 
 /// Files that the user drags on the host, for this Mac.
@@ -1016,7 +1134,7 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
 /// Applies updates until there are no more. Skips ahead when several are waiting.
 fn paint(
     size: Size,
-    painter: &mut Painter,
+    painter: &mut impl Canvas,
     mut updates: mpsc::Receiver<Update>,
     shown: &mpsc::UnboundedSender<u64>,
 ) -> Result<()> {

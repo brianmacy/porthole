@@ -26,6 +26,7 @@ What comes next for connections from away is in the [connectivity plan](connecti
 | `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
+| `bench` | a whole session in one program, to measure it. See [Measuring](#measuring) |
 
 ## Building
 
@@ -112,6 +113,22 @@ drawn window frame, are the pictures in the README.
 
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
+
+### Measuring
+
+```bash
+cargo bench -p bench                  # about 30 s, best with nothing else running
+cargo test -p bench --test limits     # what a session may cost, also in CI
+```
+
+Both run the agent's pipeline, the daemon, QUIC over this Mac's own network, and the viewer up to Metal in one program, as in the
+product. A screen that draws itself takes the place of macOS's capture, and no window opens. The benchmark prints the time from a key
+press to the changed pixel and from a changed screen to its display, processor time, kernel calls and memory for each, and the same
+through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500 datagrams lost.
+
+Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
+memory a key, a scroll step and a switched window take. Every copy of a picture needs memory, so an accidental copy fails it. Raise
+a limit only on purpose.
 
 ### Taillight
 

@@ -19,6 +19,7 @@ pub trait Picture {
     /// When it appeared on the screen.
     fn displayed(&self) -> f64;
 
+    /// Lets `look` see it.
     fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T>;
 }
 
@@ -50,6 +51,7 @@ struct State<P> {
 }
 
 impl<P: Picture> Pipeline<P> {
+    /// Without a picture.
     pub fn new(report: Report) -> Self {
         Self {
             state: Mutex::new(State {

@@ -21,13 +21,16 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 # Taillight's client: only the `taillight` feature of the viewer uses it.
 taillight-client = { git = "https://github.com/brianmacy/taillight", tag = "v0.1.1" }
+agent = { version = "0.1.5", path = "crates/agent" }
 clipboard = { version = "0.1.5", path = "crates/clipboard" }
+daemon = { version = "0.1.5", path = "crates/daemon" }
 engine = { version = "0.1.5", path = "crates/engine" }
 host = { version = "0.1.5", path = "crates/host" }
 mac-sys = { version = "0.1.5", path = "crates/mac-sys" }
 mux = { version = "0.1.5", path = "crates/mux" }
 proto = { version = "0.1.5", path = "crates/proto" }
 tailnet = { version = "0.1.5", path = "crates/tailnet" }
+viewer = { version = "0.1.5", path = "crates/viewer" }
 
 # Our fork, see docs/adr/0003.
 # Never with its feature `classical-fallback`: rdd must connect only with post-quantum handshakes, see docs/adr/0009.

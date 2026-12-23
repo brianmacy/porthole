@@ -1,0 +1,237 @@
+//! A host's screen that draws itself: text in HiDPI, changed as a developer does.
+
+use std::{ops::Range, sync::Arc};
+
+use anyhow::{Context, Result};
+use engine::{Frame, Rect};
+use proto::Size;
+use rd_agent::Picture;
+
+const PIXEL: usize = 4;
+const BACKGROUND: [u8; PIXEL] = [30, 30, 30, 255];
+/// A letter, in pixels.
+const LETTER: (usize, usize) = (16, 32);
+/// From one line of text to the next.
+const LINE: usize = 40;
+/// How far one step scrolls.
+const STEP: usize = 24;
+/// The part that a video fills.
+const VIDEO: (usize, usize) = (1280, 720);
+/// The rows at the top and at the bottom that never scroll. Each begins or ends with the number of the picture.
+const EDGE: usize = 32;
+
+/// What happens on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// The next letter appears.
+    Letter,
+    /// All text moves up a little.
+    Scroll,
+    /// All text is another one.
+    Switch,
+    /// The next picture of a video, over the text.
+    Video,
+}
+
+/// Always the same numbers.
+fn scramble(number: usize) -> usize {
+    let mixed = (number as u64 ^ 0x5bd1_e995).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (mixed ^ (mixed >> 29)) as usize
+}
+
+/// The color of one pixel of a text that goes on forever.
+fn text(document: usize, x: usize, y: usize) -> [u8; PIXEL] {
+    const COLORS: [[u8; PIXEL]; 4] = [
+        [212, 212, 212, 255],
+        [214, 156, 86, 255],
+        [120, 145, 206, 255],
+        [85, 153, 106, 255],
+    ];
+    let (line, row) = (y / LINE, y % LINE);
+    let (column, inside) = (x / LETTER.0, x % LETTER.0);
+    // Lines have different lengths, and words have gaps.
+    let length = scramble(document + line) % 110;
+    let place = scramble(document + line * 1000 + column);
+    if row >= LETTER.1 || column >= length || place.is_multiple_of(6) {
+        return BACKGROUND;
+    }
+    // Two pixels per point.
+    let stroke = scramble((place % 60) * 1000 + row / 2 * 16 + inside / 2);
+    if stroke.is_multiple_of(3) {
+        COLORS[scramble(document + line * 7 + column / 9) % COLORS.len()]
+    } else {
+        BACKGROUND
+    }
+}
+
+/// One picture as the capture would deliver it.
+pub struct Shot {
+    bytes: Arc<Vec<u8>>,
+    size: Size,
+    displayed: f64,
+}
+
+impl Picture for Shot {
+    fn displayed(&self) -> f64 {
+        self.displayed
+    }
+
+    fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
+        let (width, height) = (self.size.width(), self.size.height());
+        let frame = Frame::new(&self.bytes, width * PIXEL, width, height).context("too short")?;
+        Ok(look(&frame))
+    }
+}
+
+/// The screen now.
+pub struct Screen {
+    size: Size,
+    pixels: Vec<u8>,
+    /// The first row of the text that is shown.
+    top: usize,
+    document: usize,
+    letters: usize,
+    videos: usize,
+    number: u32,
+    /// For pictures, used again and again, as macOS does.
+    shots: Vec<Arc<Vec<u8>>>,
+}
+
+impl Screen {
+    /// Shows text.
+    pub fn new(size: Size) -> Self {
+        let bytes = size.width() * size.height() * PIXEL;
+        let mut screen = Self {
+            size,
+            pixels: BACKGROUND.repeat(size.width() * size.height()),
+            top: 0,
+            document: 0,
+            letters: 0,
+            videos: 0,
+            number: 0,
+            shots: (0..6).map(|_| Arc::new(vec![0; bytes])).collect(),
+        };
+        screen.draw(EDGE..size.height() - EDGE);
+        screen
+    }
+
+    fn at(&self, x: usize, y: usize) -> usize {
+        (y * self.size.width() + x) * PIXEL
+    }
+
+    /// Draws these rows of the text.
+    fn draw(&mut self, rows: Range<usize>) {
+        for y in rows {
+            for x in 0..self.size.width() {
+                let at = self.at(x, y);
+                let color = text(self.document, x, self.top + y);
+                self.pixels[at..at + PIXEL].copy_from_slice(&color);
+            }
+        }
+    }
+
+    /// Changes the screen. Returns its number, which counts up from 1.
+    pub fn change(&mut self, change: Change) -> u32 {
+        let (width, height) = (self.size.width(), self.size.height());
+        match change {
+            Change::Letter => {
+                let place = self.letters;
+                self.letters += 1;
+                let (columns, lines) = (width / LETTER.0, (height - 2 * EDGE) / LINE);
+                let left = place % columns * LETTER.0;
+                let top = EDGE + place / columns % lines * LINE;
+                for y in 0..LETTER.1 {
+                    for x in 0..LETTER.0 {
+                        let dark = scramble(place % 60 * 1000 + y / 2 * 16 + x / 2);
+                        let color = if dark.is_multiple_of(3) {
+                            [255; PIXEL]
+                        } else {
+                            BACKGROUND
+                        };
+                        let at = self.at(left + x, top + y);
+                        self.pixels[at..at + PIXEL].copy_from_slice(&color);
+                    }
+                }
+            }
+            Change::Scroll => {
+                self.top += STEP;
+                let end = height - EDGE;
+                let from = self.at(0, EDGE + STEP)..self.at(0, end);
+                let to = self.at(0, EDGE);
+                self.pixels.copy_within(from, to);
+                self.draw(end - STEP..end);
+            }
+            Change::Switch => {
+                self.document += 1_000_003;
+                self.draw(EDGE..height - EDGE);
+            }
+            Change::Video => {
+                self.videos += 1;
+                let now = self.videos;
+                let (wide, high) = (VIDEO.0.min(width), VIDEO.1.min(height - 2 * EDGE));
+                for y in 0..high {
+                    for x in 0..wide {
+                        // Something smooth that moves, with the noise of a camera.
+                        let noise = scramble(now * 7 + y * wide + x) % 5;
+                        let shade = |speed: usize| ((x + y / 2 + now * speed) / 6 + noise) as u8;
+                        let at = self.at(x, EDGE + y);
+                        let color = [shade(3), shade(5), shade(7), 255];
+                        self.pixels[at..at + PIXEL].copy_from_slice(&color);
+                    }
+                }
+            }
+        }
+        self.number += 1;
+        let number = self.number.to_le_bytes();
+        self.pixels[..PIXEL].copy_from_slice(&number);
+        let last = self.pixels.len() - PIXEL;
+        self.pixels[last..].copy_from_slice(&number);
+        self.number
+    }
+
+    /// The screen as it is now.
+    pub fn shot(&mut self) -> Result<Shot> {
+        let free = |shot: &mut Arc<Vec<u8>>| Arc::get_mut(shot).is_some();
+        let index = self.shots.iter_mut().position(free);
+        let shot = &mut self.shots[index.context("all pictures are in use")?];
+        Arc::get_mut(shot)
+            .context("in use")?
+            .copy_from_slice(&self.pixels);
+        Ok(Shot {
+            bytes: shot.clone(),
+            size: self.size,
+            displayed: mac_sys::now(),
+        })
+    }
+}
+
+/// Finds out which picture the viewer shows.
+#[derive(Default)]
+pub struct Seen {
+    first: u32,
+    last: u32,
+}
+
+impl Seen {
+    /// The viewer has replaced this `area` of its picture. `bytes` starts there.
+    pub fn look(&mut self, size: (usize, usize), area: &Rect, bytes: &[u8], stride: usize) {
+        let number = |at: usize| bytes[at..].first_chunk().map(|it| u32::from_le_bytes(*it));
+        if area.x == 0
+            && area.y == 0
+            && let Some(number) = number(0)
+        {
+            self.first = number;
+        }
+        if area.x + area.width == size.0
+            && area.y + area.height == size.1
+            && let Some(number) = number((area.height - 1) * stride + (area.width - 1) * PIXEL)
+        {
+            self.last = number;
+        }
+    }
+
+    /// The newest picture that is there from top to bottom.
+    pub fn number(&self) -> u32 {
+        self.first.min(self.last)
+    }
+}

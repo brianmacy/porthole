@@ -60,7 +60,9 @@ pub type Seen = Box<dyn Fn(Option<&str>) + Send + Sync>;
 
 /// Who connects, for the menu bar on the host. See ADR 0015.
 pub struct Visits {
+    /// Asked for each connection.
     pub who: WhoIs,
+    /// Told whenever it changes.
     pub seen: Seen,
 }
 

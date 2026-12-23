@@ -19,7 +19,7 @@ use mac_sys::{
     power::Awake,
     session::{self, State},
 };
-use proto::{Cursor, FromAgent, Size, ToAgent, Update};
+use proto::{Bulk, Cursor, FromAgent, Secret, Size, ToAgent, Update};
 
 use crate::menu::Presence;
 use serde::Deserialize;
@@ -28,7 +28,11 @@ use tokio::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
-    sync::{Notify, mpsc::unbounded_channel, oneshot, watch},
+    sync::{
+        Notify,
+        mpsc::{Receiver, UnboundedReceiver, unbounded_channel},
+        oneshot, watch,
+    },
     task::spawn_blocking,
     time::sleep,
 };
@@ -177,7 +181,7 @@ async fn session(
 }
 
 /// Why a session ended without a problem.
-enum End {
+pub enum End {
     /// The viewer's user has closed the window.
     Left,
     /// The worker or the display stopped without an error.
@@ -314,49 +318,22 @@ async fn pictures(
     to_daemon: &mut OwnedWriteHalf,
 ) -> Result<End> {
     mux::write(to_daemon, &FromAgent::Started { size }).await?;
-    let (send, mut updates) = unbounded_channel::<Update>();
+    let (send, updates) = unbounded_channel::<Update>();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
-    let (clipboard, mut copied, mut bulk) = clipboard.connect();
+    let (clipboard, copied, bulk) = clipboard.connect();
     let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
-    let (pointer, mut pointers) = watch::channel(None);
-    let (ended, mut lines) = unbounded_channel();
-    let outgoing = async {
-        let mut open = Some(open);
-        loop {
-            let opened = async {
-                match &mut open {
-                    Some(open) => open.await,
-                    None => std::future::pending().await,
-                }
-            };
-            let message = tokio::select! {
-                update = updates.recv() => match update {
-                    Some(update) => FromAgent::Update(update),
-                    // The worker has stopped and says why.
-                    None => return Ok(End::Stopped),
-                },
-                result = opened => {
-                    open = None;
-                    // The capture failed, which ends the session too.
-                    if result.is_err() { continue }
-                    visible.set(true);
-                    FromAgent::Open
-                }
-                // Only the newest one counts.
-                Ok(()) = pointers.changed() => match pointers.borrow_and_update().clone() {
-                    Some(cursor) => FromAgent::Cursor(cursor),
-                    None => continue,
-                },
-                () = clipboard_ready.notified() => FromAgent::ClipboardReady,
-                Some(message) = copied.recv() => FromAgent::Clipboard(message),
-                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
-                Some(line) = lines.recv() => FromAgent::Typed(line),
-            };
-            mux::write(to_daemon, &message).await?;
-        }
+    let (pointer, pointers) = watch::channel(None);
+    let (ended, lines) = unbounded_channel();
+    let outgoing = Outgoing {
+        updates,
+        open,
+        pointers,
+        copied,
+        bulk,
+        lines,
     };
     // The mouse may have to wait for files, which arrive over the same connection.
     let (act, mut acts) = unbounded_channel();
@@ -398,7 +375,7 @@ async fn pictures(
     let pressed = hands.pressed();
     let gate = Gate::new(seat, hidden, &visible);
     let result: Result<End> = tokio::select! {
-        result = outgoing => result,
+        result = outgoing.send(to_daemon, &visible, &clipboard_ready) => result,
         result = hands.work(&clipboard, &mut acts, &gate) => result.map(|()| End::Stopped),
         never = hands::watch(pressed, &clipboard) => match never {},
         result = incoming => result,
@@ -407,6 +384,74 @@ async fn pictures(
     };
     pipeline.end(Ok(()));
     worker.await?.and(result)
+}
+
+/// What the daemon hears from here during a session.
+pub struct Outgoing {
+    /// The session ends when there will be no more.
+    pub updates: UnboundedReceiver<Update>,
+    /// Once the viewer's user may see everything.
+    pub open: oneshot::Receiver<()>,
+    /// What the mouse pointer looks like. Only the newest one counts.
+    pub pointers: watch::Receiver<Option<Cursor>>,
+    /// For the viewer's clipboard.
+    pub copied: UnboundedReceiver<proto::Clipboard>,
+    /// The same, but large.
+    pub bulk: Receiver<Bulk>,
+    /// What the viewer's user typed at the login page.
+    pub lines: UnboundedReceiver<Secret>,
+}
+
+impl Outgoing {
+    /// Sends everything, until there are no more updates. `visible` becomes true once the viewer's user may see everything.
+    pub async fn send(
+        self,
+        to_daemon: &mut OwnedWriteHalf,
+        visible: &Cell<bool>,
+        clipboard_ready: &Notify,
+    ) -> Result<End> {
+        let Self {
+            mut updates,
+            open,
+            mut pointers,
+            mut copied,
+            mut bulk,
+            mut lines,
+        } = self;
+        let mut open = Some(open);
+        loop {
+            let opened = async {
+                match &mut open {
+                    Some(open) => open.await,
+                    None => std::future::pending().await,
+                }
+            };
+            let message = tokio::select! {
+                update = updates.recv() => match update {
+                    Some(update) => FromAgent::Update(update),
+                    // The worker has stopped and says why.
+                    None => return Ok(End::Stopped),
+                },
+                result = opened => {
+                    open = None;
+                    // The capture failed, which ends the session too.
+                    if result.is_err() { continue }
+                    visible.set(true);
+                    FromAgent::Open
+                }
+                // Only the newest one counts.
+                Ok(()) = pointers.changed() => match pointers.borrow_and_update().clone() {
+                    Some(cursor) => FromAgent::Cursor(cursor),
+                    None => continue,
+                },
+                () = clipboard_ready.notified() => FromAgent::ClipboardReady,
+                Some(message) = copied.recv() => FromAgent::Clipboard(message),
+                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
+                Some(line) = lines.recv() => FromAgent::Typed(line),
+            };
+            mux::write(to_daemon, &message).await?;
+        }
+    }
 }
 
 /// Tells the viewer what the mouse pointer looks like, but only once its user may see the desktop.

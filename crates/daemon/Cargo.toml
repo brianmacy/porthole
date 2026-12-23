@@ -22,6 +22,10 @@ tracing.workspace = true
 engine.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
+# Named like the program, because the settings for the log name it.
+[lib]
+name = "rdd"
+
 [[bin]]
 name = "rdd"
 path = "src/main.rs"

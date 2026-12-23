@@ -1004,7 +1004,8 @@ pub struct Painter {
 unsafe impl Send for Painter {}
 
 impl Painter {
-    fn new() -> Result<Self> {
+    /// Without a window until something shows its layer.
+    pub fn new() -> Result<Self> {
         let device = MTLCreateSystemDefaultDevice().context("this Mac has no Metal device")?;
         let queue = device.newCommandQueue().context("no Metal queue")?;
         let layer = CAMetalLayer::new();
