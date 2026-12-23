@@ -1,23 +1,33 @@
 //! Turns pictures into updates, one at a time and only while there is room on the way to the viewer.
 
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::{
+    mem,
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
-use engine::{Flow, Frame, Sender};
-use mac_sys::capture::Captured;
+use engine::{Dirty, Flow, Frame, Rect, Sender};
+use mac_sys::capture::{Area, Captured};
 use proto::{Size, Update};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, enabled};
+use tracing::{debug, enabled, warn};
 
 use crate::report::Report;
 
 /// How often to log a fingerprint of the picture, which the viewer logs too.
 pub const FINGERPRINT_EVERY: u64 = 100;
+/// macOS says where a picture has changed. So often, in seconds, the whole picture is compared nevertheless, also once more after
+/// the last change, so that nothing stays wrong for longer if macOS has left something out.
+const CHECK_EVERY: f64 = 1.0;
 
 /// A picture that can be compared.
 pub trait Picture {
     /// When it appeared on the screen.
     fn displayed(&self) -> f64;
+
+    /// Where it may differ from the one before.
+    fn dirty(&self) -> Dirty;
 
     /// Lets `look` see it.
     fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T>;
@@ -26,6 +36,18 @@ pub trait Picture {
 impl Picture for Captured {
     fn displayed(&self) -> f64 {
         self.displayed
+    }
+
+    fn dirty(&self) -> Dirty {
+        let rect = |area: &Area| Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        };
+        self.dirty.as_ref().map_or(Dirty::Anywhere, |areas| {
+            Dirty::In(areas.iter().map(rect).collect())
+        })
     }
 
     fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
@@ -45,9 +67,28 @@ pub struct Pipeline<P> {
 
 struct State<P> {
     newest: Option<(P, f64)>,
+    /// Where it differs from the last one that was compared.
+    dirty: Dirty,
+    /// Whether macOS has always said the truth about that.
+    trusted: bool,
+    /// When a whole picture was last compared.
+    checked: f64,
+    /// The last picture, if only parts of it were compared.
+    unchecked: Option<P>,
     flow: Flow,
     report: Report,
     end: Option<Result<()>>,
+}
+
+/// What to do with a picture.
+struct Work<P> {
+    picture: P,
+    arrived: f64,
+    /// How much of it to send at once.
+    piece: usize,
+    dirty: Dirty,
+    /// Compare all of it, although `dirty` says where to look.
+    check: bool,
 }
 
 impl<P: Picture> Pipeline<P> {
@@ -56,6 +97,10 @@ impl<P: Picture> Pipeline<P> {
         Self {
             state: Mutex::new(State {
                 newest: None,
+                dirty: Dirty::Anywhere,
+                trusted: true,
+                checked: 0.0,
+                unchecked: None,
                 flow: Flow::default(),
                 report,
                 end: None,
@@ -73,7 +118,10 @@ impl<P: Picture> Pipeline<P> {
     pub fn show(&self, picture: P) {
         let mut state = self.lock();
         state.report.captured();
+        state.dirty.add(picture.dirty());
         state.newest = Some((picture, mac_sys::now()));
+        // Give it back to macOS.
+        state.unchecked = None;
         self.changed.notify_one();
     }
 
@@ -92,41 +140,86 @@ impl<P: Picture> Pipeline<P> {
         self.changed.notify_one();
     }
 
-    /// The newest picture, when it arrived, and how much of it to send at once.
-    fn next(&self) -> Result<Option<(P, f64, usize)>> {
+    /// The newest picture, or after a while without one the last picture once more, to check it.
+    fn next(&self) -> Result<Option<Work<P>>> {
         let mut state = self.lock();
         loop {
             if let Some(result) = state.end.take() {
                 return result.map(|()| None);
             }
-            if state.flow.has_room(mac_sys::now())
-                && let Some((picture, arrived)) = state.newest.take()
-            {
-                return Ok(Some((picture, arrived, state.flow.piece())));
+            let now = mac_sys::now();
+            let due = state.checked + CHECK_EVERY - now;
+            if state.flow.has_room(now) {
+                let newest = state.newest.take();
+                let last = || Some((state.unchecked.take_if(|_| due <= 0.0)?, now));
+                if let Some((picture, arrived)) = newest.or_else(last) {
+                    let dirty = mem::replace(&mut state.dirty, Dirty::In(Vec::new()));
+                    let check = due <= 0.0 || !state.trusted;
+                    if check || dirty == Dirty::Anywhere {
+                        state.checked = now;
+                    }
+                    return Ok(Some(Work {
+                        picture,
+                        arrived,
+                        piece: state.flow.piece(),
+                        dirty,
+                        check,
+                    }));
+                }
             }
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = if state.unchecked.is_some() && due > 0.0 {
+                let due = Duration::from_secs_f64(due);
+                let woken = self.changed.wait_timeout(state, due);
+                woken.unwrap_or_else(PoisonError::into_inner).0
+            } else {
+                let woken = self.changed.wait(state);
+                woken.unwrap_or_else(PoisonError::into_inner)
+            };
         }
     }
 
     /// Sends updates until [`Pipeline::end`].
     pub fn run(&self, size: Size, updates: &UnboundedSender<Update>) -> Result<()> {
         let mut sender = Sender::new(size)?;
-        while let Some((picture, arrived, piece)) = self.next()? {
+        while let Some(work) = self.next()? {
+            let Work {
+                picture,
+                arrived,
+                piece,
+                dirty,
+                check,
+            } = work;
             let started = mac_sys::now();
-            let sent = picture.read(|frame| sender.update(frame, piece))??;
+            let known = dirty != Dirty::Anywhere;
+            let look = if check { &Dirty::Anywhere } else { &dirty };
+            // What is dirty counts for the check too.
+            let sent = picture.read(|frame| {
+                sender.suspect(&dirty);
+                sender.update_in(frame, piece, look)
+            })??;
             let displayed = picture.displayed();
-            let Some(sent) = sent else { continue };
             let mut state = self.lock();
-            if sent.left > 0 && state.newest.is_none() {
-                // The rest comes from this one, unless there is a newer one by then.
-                state.newest = Some((picture, arrived));
-            } else {
+            if let Some(sent) = &sent
+                && known
+                && sent.missed > 0
+                && mem::take(&mut state.trusted)
+            {
+                let tiles = sent.missed;
+                warn!(
+                    tiles,
+                    "macOS did not say that they have changed, so whole pictures are compared from now on"
+                );
+            }
+            if state.newest.is_some() {
                 // Give it back to macOS.
                 drop(picture);
+            } else if sent.as_ref().is_some_and(|sent| sent.left > 0) {
+                // The rest comes from this one, unless there is a newer one by then.
+                state.newest = Some((picture, arrived));
+            } else if known && !check {
+                state.unchecked = Some(picture);
             }
+            let Some(sent) = sent else { continue };
             let sequence = state.flow.send(sent.body.len(), mac_sys::now());
             state
                 .report
@@ -158,6 +251,7 @@ mod tests {
         bytes: Vec<u8>,
         width: usize,
         height: usize,
+        dirty: Dirty,
     }
 
     impl Plain {
@@ -167,6 +261,7 @@ mod tests {
                 bytes: vec![color; 640 * 400 * 4],
                 width: 640,
                 height: 400,
+                dirty: Dirty::Anywhere,
             }
         }
     }
@@ -174,6 +269,10 @@ mod tests {
     impl Picture for Plain {
         fn displayed(&self) -> f64 {
             mac_sys::now()
+        }
+
+        fn dirty(&self) -> Dirty {
+            self.dirty.clone()
         }
 
         fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
@@ -217,6 +316,50 @@ mod tests {
         pipeline.end(Err(anyhow::anyhow!("no more pictures")));
         assert!(worker.join().unwrap().is_err());
     }
+
+    /// Even if macOS does not say where a picture has changed, it is not wrong for long, and then macOS is no longer trusted.
+    #[test]
+    fn a_change_that_was_not_announced_is_found() {
+        let size = Size::new(640, 400).unwrap();
+        let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+        let (send, mut updates) = unbounded_channel();
+        let worker = thread::spawn({
+            let pipeline = pipeline.clone();
+            move || pipeline.run(size, &send)
+        });
+        let mut viewer = Receiver::new(size).unwrap();
+        // A picture may come in pieces. Returns how long it took until all of it was there.
+        let mut show = |picture: Plain| {
+            let expected = picture.bytes.clone();
+            let all = Rect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 400,
+            };
+            let started = mac_sys::now();
+            pipeline.show(picture);
+            while viewer.picture().from(&all) != expected {
+                let update = updates.blocking_recv().unwrap();
+                viewer.apply(&update.body).unwrap();
+                pipeline.shown(update.sequence);
+            }
+            mac_sys::now() - started
+        };
+        let silent = |color| Plain {
+            dirty: Dirty::In(Vec::new()),
+            ..Plain::new(color)
+        };
+        show(Plain::new(1));
+        assert!(pipeline.lock().trusted);
+        assert!(show(silent(2)) < 2.0 * CHECK_EVERY);
+        assert!(!pipeline.lock().trusted);
+        // At once from now on.
+        assert!(show(silent(3)) < CHECK_EVERY / 2.0);
+        pipeline.end(Ok(()));
+        worker.join().unwrap().unwrap();
+    }
+
     #[test]
     fn a_big_picture_arrives_in_pieces_without_another_one() {
         let (width, height) = (1280, 800);
@@ -231,6 +374,7 @@ mod tests {
             bytes: noise.take(width * height * 4).collect(),
             width,
             height,
+            dirty: Dirty::Anywhere,
         };
         let expected = picture.bytes.clone();
         let pipeline = Arc::new(Pipeline::new(Report::new(0)));

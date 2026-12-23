@@ -3,7 +3,7 @@
 use std::{ops::Range, sync::Arc};
 
 use anyhow::{Context, Result};
-use engine::{Frame, Rect};
+use engine::{Dirty, Frame, Rect};
 use proto::Size;
 use rd_agent::Picture;
 
@@ -69,11 +69,16 @@ pub struct Shot {
     bytes: Arc<Vec<u8>>,
     size: Size,
     displayed: f64,
+    dirty: Dirty,
 }
 
 impl Picture for Shot {
     fn displayed(&self) -> f64 {
         self.displayed
+    }
+
+    fn dirty(&self) -> Dirty {
+        self.dirty.clone()
     }
 
     fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
@@ -95,6 +100,8 @@ pub struct Screen {
     number: u32,
     /// For pictures, used again and again, as macOS does.
     shots: Vec<Arc<Vec<u8>>>,
+    /// Changed since the last of them.
+    dirty: Dirty,
 }
 
 impl Screen {
@@ -110,6 +117,7 @@ impl Screen {
             videos: 0,
             number: 0,
             shots: (0..6).map(|_| Arc::new(vec![0; bytes])).collect(),
+            dirty: Dirty::Anywhere,
         };
         screen.draw(EDGE..size.height() - EDGE);
         screen
@@ -133,7 +141,14 @@ impl Screen {
     /// Changes the screen. Returns its number, which counts up from 1.
     pub fn change(&mut self, change: Change) -> u32 {
         let (width, height) = (self.size.width(), self.size.height());
-        match change {
+        let area = |x, y, width, height| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let text = area(0, EDGE, width, height - 2 * EDGE);
+        let changed = match change {
             Change::Letter => {
                 let place = self.letters;
                 self.letters += 1;
@@ -152,6 +167,7 @@ impl Screen {
                         self.pixels[at..at + PIXEL].copy_from_slice(&color);
                     }
                 }
+                area(left, top, LETTER.0, LETTER.1)
             }
             Change::Scroll => {
                 self.top += STEP;
@@ -160,10 +176,12 @@ impl Screen {
                 let to = self.at(0, EDGE);
                 self.pixels.copy_within(from, to);
                 self.draw(end - STEP..end);
+                text
             }
             Change::Switch => {
                 self.document += 1_000_003;
                 self.draw(EDGE..height - EDGE);
+                text
             }
             Change::Video => {
                 self.videos += 1;
@@ -179,8 +197,11 @@ impl Screen {
                         self.pixels[at..at + PIXEL].copy_from_slice(&color);
                     }
                 }
+                area(0, EDGE, wide, high)
             }
-        }
+        };
+        let (first, end) = (area(0, 0, 1, 1), area(width - 1, height - 1, 1, 1));
+        self.dirty.add(Dirty::In(vec![changed, first, end]));
         self.number += 1;
         let number = self.number.to_le_bytes();
         self.pixels[..PIXEL].copy_from_slice(&number);
@@ -201,6 +222,7 @@ impl Screen {
             bytes: shot.clone(),
             size: self.size,
             displayed: mac_sys::now(),
+            dirty: std::mem::replace(&mut self.dirty, Dirty::In(Vec::new())),
         })
     }
 }

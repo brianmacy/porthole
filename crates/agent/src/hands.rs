@@ -479,4 +479,28 @@ mod tests {
         let theirs = Seat::new("/".into());
         assert!(!Gate::new(&theirs, false, &shown).is_open().unwrap());
     }
+
+    #[tokio::test]
+    async fn only_the_last_of_several_moves_counts() {
+        let (send, mut acts) = tokio::sync::mpsc::channel(8);
+        let click = |down| Input::Button {
+            button: LEFT,
+            down,
+            clicks: 1,
+        };
+        let to = |x| Input::Pointer { x, y: 0 };
+        for input in [to(1), to(2), click(true), to(3), to(4), click(false)] {
+            assert!(send.send(Act::Input(input)).await.is_ok());
+        }
+        drop(send);
+        let mut ahead = None;
+        let mut done = Vec::new();
+        while let Some(act) = next(&mut acts, &mut ahead).await {
+            if let Act::Input(input) = act {
+                done.push(input);
+            }
+        }
+        // A click stays where the mouse was.
+        assert_eq!(done, [to(2), click(true), to(4), click(false)]);
+    }
 }
