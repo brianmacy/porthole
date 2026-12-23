@@ -573,11 +573,9 @@ mod tests {
             let address = [127, 0, 0, 1].into();
             devices.pair(viewer, &alice().login, address).unwrap();
             let console = console.map_or_else(|| folder.clone(), PathBuf::from);
-            let socket = folder.join("agent.sock");
             let agents = agent::listen(&agent::Config {
-                socket,
                 console,
-                identifier: "com.example.agent".into(),
+                ..agent::tests::config(&folder)
             })
             .unwrap();
             let key = keys.identity();

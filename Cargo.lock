@@ -1736,6 +1736,7 @@ version = "0.1.8"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
+ "mac-sys",
  "proto",
  "quinn",
  "rcgen",

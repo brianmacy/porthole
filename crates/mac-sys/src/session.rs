@@ -119,8 +119,12 @@ mod tests {
             CFDictionary::<CFString, CFType>::from_slices(&keys, &values)
         };
         assert!(!is_locked(session(None).as_opaque()));
-        assert!(!is_locked(session(Some(CFBoolean::new(false).as_ref())).as_opaque()));
-        assert!(is_locked(session(Some(CFBoolean::new(true).as_ref())).as_opaque()));
+        assert!(!is_locked(
+            session(Some(CFBoolean::new(false).as_ref())).as_opaque()
+        ));
+        assert!(is_locked(
+            session(Some(CFBoolean::new(true).as_ref())).as_opaque()
+        ));
         let nonsense = CFString::from_static_str("yes");
         assert!(is_locked(session(Some(nonsense.as_ref())).as_opaque()));
     }

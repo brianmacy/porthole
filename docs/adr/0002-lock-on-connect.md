@@ -73,7 +73,8 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   Directory. At the login page the agent sends each such line to the daemon, which checks the last one against the user who has
   logged in. The text is wiped as soon as it is checked or replaced, and is never logged. Since 2026-12-21 that holds for every copy
   of it in Porthole's own memory: the text of each key, the line, which has room for the longest password from the start so that it
-  is never moved, the message to the daemon and what the daemon reads. Open Directory gets its own copy as an `NSString`, which
+  is never moved, the message to the daemon and what the daemon reads, also when reading it stops halfway because the connection
+  broke (since 2026-12-23). Open Directory gets its own copy as an `NSString`, which
   Porthole cannot wipe, and neither can it wipe what macOS keeps of the keys. If the check fails, because somebody
   unlocked or logged in at the Mac itself, with Touch ID, or after another password typed here, the session ends without showing the
   desktop, the device is not remembered, and the next session starts at the lock screen. A failed check counts as a failed password
@@ -91,14 +92,23 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   session ends. Both copies are wiped when they go.
   Before, an unlock counted if the viewer's user had only pressed Return in the 30 s before, so somebody at the Mac could unlock it
   for them.
-- macOS has to say twice in a row that the screen is unlocked, and an answer without the usual fields counts as locked.
+- macOS has to say twice in a row that the screen is unlocked, also before a session starts without the lock screen (since
+  2026-12-23). An answer without the usual fields, or with a lock state that is not a number, counts as locked.
 - **Nothing reaches a desktop that somebody else has unlocked** (since 2026-12-21). While the desktop is hidden, the agent looks
   just before each key, click or move whether the screen is still locked. Once it is not, or macOS cannot say, it drops everything,
   after letting go of whatever the viewer's user still held, even if the screen is locked again. It lets everything through again
   only once the check above has passed and the desktop is shown. Before,
   input kept reaching the Mac until the agent had noticed the unlock and checked the password, so somebody who unlocked at the Mac
   itself got the viewer's keys and clicks on their desktop for a moment. Keys typed between Return and the desktop appearing are
-  dropped too: nobody can see where they would go.
+  dropped too: nobody can see where they would go. Since 2026-12-23 nothing reaches the Mac at all once the screen has gone to
+  another user, as when somebody logs in at the Mac itself while the viewer's user is at the login page: before, that took up to
+  200 ms. While the viewer's user holds a key or button, the agent looks every 50 ms, so that it lets go at once and not only at
+  the next input.
+- **The agents' log is the daemon's** (since 2026-12-23). The agents of all users send their log to the daemon on a socket of its
+  own, after the same check of their signature as for the agent's socket, and the daemon adds each line to `agent.log` with the
+  number of the user it comes from. Only the daemon can write the file. Before, the agents added to it themselves, so any user of
+  the Mac could add lines that looked like the agent's. The daemon checks the signatures of agents that connect at the same time
+  side by side, so that programs connecting again and again do not hold up the real agent.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host

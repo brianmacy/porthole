@@ -6,6 +6,7 @@ mod guard;
 mod hands;
 mod input;
 mod link;
+mod log;
 mod menu;
 mod pipeline;
 mod report;
@@ -24,6 +25,8 @@ struct Config {
     /// How much to log.
     log: String,
     daemon: link::Config,
+    /// Where the log goes.
+    log_to: log::Config,
     /// Belongs to whoever is on the screen.
     console: PathBuf,
     /// The service's status. The app shows this Mac in its menu only for users who can read it.
@@ -38,7 +41,7 @@ fn main() -> Result<()> {
         .nth(1)
         .context("usage: rd-agent CONFIG.yaml")?;
     let config: Config = mux::load(&PathBuf::from(path))?;
-    mux::start_logging(&config.log)?;
+    log::start(&config.log, config.log_to.clone())?;
     if !mac_sys::capture::allowed() {
         warn!("allow this program under Screen & System Audio Recording in System Settings");
     }

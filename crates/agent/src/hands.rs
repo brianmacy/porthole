@@ -429,8 +429,16 @@ mod tests {
     #[test]
     fn a_shown_desktop_gets_everything() {
         let (seat, hidden, shown) = (seat(), Cell::new(false), Cell::new(true));
-        assert!(Gate::new(&seat, false, &hidden).is_open_at(ours, unknown).unwrap());
-        assert!(Gate::new(&seat, true, &shown).is_open_at(ours, unknown).unwrap());
+        assert!(
+            Gate::new(&seat, false, &hidden)
+                .is_open_at(ours, unknown)
+                .unwrap()
+        );
+        assert!(
+            Gate::new(&seat, true, &shown)
+                .is_open_at(ours, unknown)
+                .unwrap()
+        );
     }
 
     #[test]

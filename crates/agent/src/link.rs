@@ -282,7 +282,8 @@ async fn show(
     let pictures = pictures(
         size,
         &pipeline,
-        (&mut hands, clipboard, (&typed, at_login_page, hidden), seat),
+        (&mut hands, clipboard, (&typed, at_login_page, hidden)),
+        seat,
         open,
         from_daemon,
         to_daemon,
@@ -302,12 +303,12 @@ async fn show(
 async fn pictures(
     size: Size,
     pipeline: &Arc<Pipeline<Captured>>,
-    (hands, clipboard, (typed, at_login_page, hidden), seat): (
+    (hands, clipboard, (typed, at_login_page, hidden)): (
         &mut Hands,
         &Arc<Clipboard>,
         (&RefCell<Typed>, bool, bool),
-        &Seat,
     ),
+    seat: &Seat,
     open: oneshot::Receiver<()>,
     from_daemon: &mut OwnedReadHalf,
     to_daemon: &mut OwnedWriteHalf,

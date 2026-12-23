@@ -63,7 +63,11 @@ impl Door {
             }
         };
         // If quinn is slow, what it has no room for is dropped, as a network would. QUIC sends it again.
-        !admitted || !matches!(self.received.try_send(datagram), Err(TrySendError::Closed(_)))
+        !admitted
+            || !matches!(
+                self.received.try_send(datagram),
+                Err(TrySendError::Closed(_))
+            )
     }
 
     /// Starts a lookup, unless one runs already, after which `datagram` is passed on if its sender may be heard.

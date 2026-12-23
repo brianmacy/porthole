@@ -62,7 +62,10 @@ fn a_line_read_halfway_is_wiped() {
     // Cancelled while it waits for the rest.
     let mut stalls = Stalls(halfway);
     assert!(read_once(&mut stalls).is_pending());
-    assert!(!HEAP.found(), "a line whose reading was cancelled was not wiped");
+    assert!(
+        !HEAP.found(),
+        "a line whose reading was cancelled was not wiped"
+    );
 
     // Read whole, the message itself wipes it.
     let mut whole = message;

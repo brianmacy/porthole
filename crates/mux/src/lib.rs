@@ -86,9 +86,17 @@ pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
 
 /// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.
 pub fn start_logging(filter: &str) -> Result<()> {
+    start_logging_to(filter, std::io::stderr)
+}
+
+/// Logs to what `writer` makes, once for each line, which it gets whole.
+pub fn start_logging_to<W: Write + 'static>(
+    filter: &str,
+    writer: impl Fn() -> W + Send + Sync + 'static,
+) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::builder().parse(filter)?)
-        .with_writer(std::io::stderr)
+        .with_writer(writer)
         .with_ansi(false)
         .init();
     Ok(())

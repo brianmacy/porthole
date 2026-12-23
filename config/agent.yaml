@@ -3,6 +3,9 @@ log: warn,rd_agent=info,mac_sys::app=info,clipboard=info  # clipboard: the names
 daemon:
   socket: /Library/RemoteDesktop/state/agent.sock
   uid: 501                          # the user that rdd runs as; the installer puts it here
+log_to:                             # rdd keeps the log, where no other program can write
+  socket: /Library/RemoteDesktop/state/agent-log.sock
+  uid: 501                          # as above
 console: /dev/console               # belongs to whoever is on the screen
 status: /Library/RemoteDesktop/state/status.yaml  # if this user can read it, the app's menu shows this Mac
 screen:
