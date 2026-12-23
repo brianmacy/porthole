@@ -161,9 +161,10 @@ impl TailnetSocket {
         this
     }
 
-    /// The socket, what it wants to send, and where to put what it receives.
+    /// The socket, what it wants to send, and where to put what it receives. `queue` counts datagrams, in both directions: nothing
+    /// urgent can overtake what waits here.
     fn with(address: SocketAddr, queue: usize) -> (Self, Receiver<Batch>, Sender<Datagram>) {
-        let (outgoing, to_send) = channel(queue);
+        let (outgoing, to_send) = channel((queue / AT_ONCE).max(1));
         let (received, incoming) = channel(queue);
         let this = Self {
             address,
@@ -423,5 +424,21 @@ mod tests {
         assert!(received.len() == LENGTH && received.iter().all(|byte| *byte == 7));
         assert_eq!(stats.path.lost_packets, 0);
         assert!(stats.udp_tx.ios < stats.udp_tx.datagrams / 2);
+    }
+
+    /// What waits here cannot be overtaken, so it must not become more when each batch does.
+    #[tokio::test]
+    async fn little_waits_for_the_node() {
+        let (socket, _to_send, _received) = TailnetSocket::with(from(1), 64);
+        let contents = [0; AT_ONCE * 1252];
+        let transmit = Transmit {
+            destination: from(2),
+            ecn: None,
+            contents: &contents,
+            segment_size: Some(1252),
+            src_ip: None,
+        };
+        let sent = (0..100).take_while(|_| socket.try_send(&transmit).is_ok());
+        assert_eq!(sent.count() * AT_ONCE, 60);
     }
 }
