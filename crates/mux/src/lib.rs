@@ -3,6 +3,7 @@
 mod keys;
 mod lanes;
 mod session;
+mod window;
 
 use std::{
     fs::{self, OpenOptions},

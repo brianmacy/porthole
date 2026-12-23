@@ -13,6 +13,7 @@ bytes.workspace = true
 mac-sys.workspace = true
 proto.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 rcgen.workspace = true
 rustix = { workspace = true, features = ["net"] }
 rustls.workspace = true

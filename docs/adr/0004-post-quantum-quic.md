@@ -33,6 +33,11 @@
    message that waits. One that has begun is not interrupted, which for the longest text means a millisecond or two.
    The daemon passes everything outside the main lane on as it came, after checking its length.
 
+   Priorities alone are not enough: once text fills QUIC's congestion window, a key waits for a confirmation, a whole round trip. So
+   one datagram of the window stays free until something is written to the main lane. The window never gets larger than quinn's own.
+   At 50 Mbit/s, 20 ms there and back and 2% loss, a key behind 4 MB of text took 34 ms (median) without it, and 12 ms with it, as on
+   an idle connection.
+
    Both sides agree on this with the protocol name of TLS: `rdd/2`, or `rdd/1` with an app from before, which gets everything but
    Bulk on one stream, as it always did. So either Mac can be updated first.
 

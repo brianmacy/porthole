@@ -24,6 +24,8 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+use crate::window::Urgent;
+
 /// How many bytes may wait in each lane: more than the largest picture, and far more than an honest other side asks for
 /// at a time, even in many small pieces.
 const ROOM: usize = 72 << 20;
@@ -133,7 +135,10 @@ pub type Queues = [Queue; Lane::ALL.len()];
 impl Lanes {
     /// For what goes over `connection`.
     pub fn on(connection: &Connection) -> (Self, Queues) {
-        Self::new(has_lanes(connection))
+        let (lanes, mut queues) = Self::new(has_lanes(connection));
+        let [main, ..] = &mut queues;
+        main.urgent = Urgent::on(connection);
+        (lanes, queues)
     }
 
     fn new(separate: bool) -> (Self, Queues) {
@@ -142,7 +147,12 @@ impl Lanes {
             .map(|_| {
                 let (send, from) = unbounded_channel();
                 let load = Load::default();
-                ((send, Arc::new(Semaphore::new(ROOM))), Queue { from, load })
+                let queue = Queue {
+                    from,
+                    load,
+                    urgent: None,
+                };
+                ((send, Arc::new(Semaphore::new(ROOM))), queue)
             })
             .unzip();
         let (Ok(senders), Ok(queues)) = (senders.try_into(), queues.try_into()) else {
@@ -215,6 +225,8 @@ impl Load {
 pub struct Queue {
     from: UnboundedReceiver<Waiting>,
     load: Load,
+    /// For the main lane on a network.
+    urgent: Option<Urgent>,
 }
 
 /// Loads `first`, and what waits behind it.
@@ -236,6 +248,9 @@ impl Queue {
     pub async fn send(&mut self, to: &mut SendStream) -> Result<()> {
         loop {
             while !self.load.parts.is_empty() {
+                if let Some(urgent) = &self.urgent {
+                    urgent.open();
+                }
                 let written = to.write_chunks(&mut self.load.parts).await?;
                 self.load.sent(written.chunks);
             }
