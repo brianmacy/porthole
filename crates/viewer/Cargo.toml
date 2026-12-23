@@ -21,12 +21,16 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
-# See the feature below.
+# See the features below.
+quinn-udp = { workspace = true, optional = true }
 taillight-client = { workspace = true, optional = true }
 
 [features]
 # Asks Taillight, a Tailscale app on tailscale-rs, through its library. Off unless asked for: see package/build.sh.
 taillight = ["dep:taillight-client"]
+# Sends and receives several datagrams with one call of the kernel. macOS has these calls only as private ones, which Apple's App Store
+# refuses, so it is off unless asked for: see package/build.sh.
+private-udp = ["dep:quinn-udp", "quinn-udp/fast-apple-datapath"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

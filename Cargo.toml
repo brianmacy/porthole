@@ -54,6 +54,8 @@ objc2-screen-capture-kit = "0.3.2"
 objc2-security = "0.3.2"
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+# What quinn sends and receives with. Named only for a feature of the viewer.
+quinn-udp = { version = "0.5.16", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "1.1", features = ["process"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }

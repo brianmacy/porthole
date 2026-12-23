@@ -4020,6 +4020,7 @@ dependencies = [
  "mux",
  "proto",
  "quinn",
+ "quinn-udp",
  "rustix",
  "serde",
  "serde_json",

@@ -97,9 +97,11 @@ jobs:
       # Which tests this can run is in docs/development.md. A test that cannot run here must fail, not be skipped.
       - name: Tests
         run: cargo test --workspace --locked
-      # The viewer again, asking Taillight too: its side runs in the test, over XPC.
-      - name: Tests with Taillight
-        run: cargo test -p viewer --features taillight --locked
+      # The viewer again with what only releases have. It asks Taillight too: its side runs in the test, over XPC.
+      - name: Tests with the features of a release
+        run: cargo test -p viewer --features taillight,private-udp --locked
+      - name: What a session costs with them
+        run: cargo test -p bench --features viewer/private-udp --test limits --locked
       # Only post-quantum builds pass: rdd must hold the post-quantum handshake of Tailscale's tunnel and not the classical one.
       - name: Post-quantum
         run: |

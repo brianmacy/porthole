@@ -2,7 +2,7 @@
 # Build and sign Porthole.app, which holds everything for both sides, in target/package. Usage: build.sh [signing identity]
 # Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
 # without Apple's timestamp, which needs the internet. FEATURES, if set, are Cargo features to build with, such as
-# viewer/taillight.
+# viewer/taillight,viewer/private-udp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh

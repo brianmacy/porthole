@@ -130,6 +130,13 @@ Times differ between Macs, so CI doesn't check them. `limits` checks what doesn'
 memory a key, a scroll step and a switched window take. Every copy of a picture needs memory, so an accidental copy fails it. Raise
 a limit only on purpose.
 
+### Private calls of macOS
+
+Releases on GitHub and Homebrew are built with `viewer/private-udp`. quinn then sends and receives several datagrams with one call of
+the kernel, through `sendmsg_x` and `recvmsg_x`, which are private on macOS. Apple's App Store refuses such apps, so the feature is
+off by default, and a build for the App Store must stay without it. It matters for the viewer's own socket; the host's datagrams go
+through its Tailscale node.
+
 ### Taillight
 
 The viewer asks the Tailscale apps that `tailnet.ask` in [config/viewer.yaml](../config/viewer.yaml) names, in that order, and
@@ -139,7 +146,7 @@ through its library (`taillight-client`). The second needs the `taillight` featu
 
 ```bash
 cargo test -p viewer --features taillight
-FEATURES=viewer/taillight package/build.sh
+FEATURES=viewer/taillight,viewer/private-udp package/build.sh   # as a release
 ```
 
 The library asks Taillight's extension over XPC, on its Mach service, which answers only programs signed by its team
