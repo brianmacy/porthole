@@ -277,7 +277,11 @@ async fn host(
     });
     thread::spawn({
         let (pipeline, log) = (pipeline.clone(), log.clone());
-        move || draw(size, &todo, &pipeline, &log)
+        move || {
+            // As the thread on which macOS delivers pictures.
+            mux::hurry();
+            draw(size, &todo, &pipeline, &log)
+        }
     });
     let incoming = async {
         loop {
@@ -400,6 +404,7 @@ impl Session {
                 (end("the host"), there.handle().clone(), stopped.clone());
             // Its future stays on one thread, as in the product.
             thread::spawn(move || {
+                mux::hurry();
                 handle.block_on(async {
                     tokio::select! {
                         result = host(socket, log, (acts, todo), outgoing) => done(result),
@@ -433,6 +438,7 @@ impl Session {
         let viewer = {
             let (done, handle, mut stopped) = (end("the viewer"), here.handle().clone(), stopped);
             thread::spawn(move || {
+                mux::hurry();
                 handle.block_on(async {
                     tokio::select! {
                         result = watching => done(result),

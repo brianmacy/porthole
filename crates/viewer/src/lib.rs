@@ -81,6 +81,7 @@ pub fn main() -> Result<()> {
     };
     app::run(handler, move || {
         thread::spawn(move || {
+            mux::hurry();
             let result = runtime.block_on(desk::run(config, data, send, events));
             if let Err(e) = &result {
                 error!("{e:#}");

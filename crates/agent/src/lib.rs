@@ -68,6 +68,7 @@ pub fn main() -> Result<()> {
         runtime.spawn(menu::run(watched, config.status.clone()));
     }
     thread::spawn(move || {
+        mux::hurry();
         if let Err(e) = runtime.block_on(link::run(config, presence)) {
             error!("{e:#}");
         }

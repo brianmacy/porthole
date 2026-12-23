@@ -63,6 +63,7 @@ struct Config {
 
 /// Runs the program.
 pub fn main() -> Result<()> {
+    mux::hurry();
     mux::runtime()?.block_on(obey())
 }
 

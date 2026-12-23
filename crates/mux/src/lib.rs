@@ -105,15 +105,18 @@ pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
     write().with_context(|| path.display().to_string())
 }
 
-/// For everything between the user's hands, the pictures and the network: macOS runs its threads before those of other programs.
+/// Makes macOS run this thread before those of other programs, for everything between the user's hands, the pictures and the network.
+pub fn hurry() {
+    if let Err(e) = mac_sys::threads::hurry() {
+        warn!("a thread runs with ordinary priority: {e}");
+    }
+}
+
+/// All its threads [`hurry`]. The one that calls [`Runtime::block_on`] is not among them.
 pub fn runtime() -> io::Result<Runtime> {
     Builder::new_multi_thread()
         .enable_all()
-        .on_thread_start(|| {
-            if let Err(e) = mac_sys::threads::hurry() {
-                warn!("a thread runs with ordinary priority: {e}");
-            }
-        })
+        .on_thread_start(hurry)
         .build()
 }
 
