@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::{
     AllocAnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
@@ -299,7 +299,12 @@ impl Capture {
             Receiver::alloc().set_ivars((Box::new(handler) as Handler, AtomicBool::new(false)));
         // SAFETY: plain NSObject init on a freshly allocated object.
         let receiver: Retained<Receiver> = unsafe { msg_send![super(receiver), init] };
-        let queue = DispatchQueue::new("remote-desktop.capture", DispatchQueueAttr::SERIAL);
+        let urgent = DispatchQueueAttr::with_qos_class(
+            DispatchQueueAttr::SERIAL,
+            DispatchQoS::UserInteractive,
+            0,
+        );
+        let queue = DispatchQueue::new("remote-desktop.capture", Some(&urgent));
         // SAFETY: all arguments are live objects of the declared types, and the color space name is an immutable
         // constant. `receiver` and `queue` are kept in `Self`, so they outlive the stream.
         let stream = unsafe {

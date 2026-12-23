@@ -62,8 +62,11 @@ struct Config {
 }
 
 /// Runs the program.
-#[tokio::main]
-pub async fn main() -> Result<()> {
+pub fn main() -> Result<()> {
+    mux::runtime()?.block_on(obey())
+}
+
+async fn obey() -> Result<()> {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().context(USAGE)?;
     let path = PathBuf::from(arguments.next().context(USAGE)?);

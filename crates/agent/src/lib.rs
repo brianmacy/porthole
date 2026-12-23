@@ -61,7 +61,7 @@ pub fn main() -> Result<()> {
     if let Err(e) = mac_sys::animations::restore() {
         warn!("{e:#}");
     }
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = mux::runtime()?;
     let (presence, watched) = tokio::sync::watch::channel(menu::Presence::NoService);
     // The login page has no menu bar for us.
     if !rustix::process::getuid().is_root() {

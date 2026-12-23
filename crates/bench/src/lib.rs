@@ -351,7 +351,7 @@ impl Session {
         let size = Size::new(setup.size.0, setup.size.1)?;
         let log = Arc::new(Log::default());
         // As in the product, where each is a program of its own.
-        let runtimes = (0..3).map(|_| Runtime::new());
+        let runtimes = (0..3).map(|_| mux::runtime());
         let runtimes = runtimes.collect::<std::io::Result<Vec<_>>>()?;
         let [here, there, network] = &runtimes[..] else {
             bail!("three runtimes");

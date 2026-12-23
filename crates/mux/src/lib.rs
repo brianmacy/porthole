@@ -6,7 +6,7 @@ mod session;
 
 use std::{
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{self, ErrorKind, Write},
     mem,
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -25,7 +25,11 @@ pub use session::{
     HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, before_lanes, host_config,
     viewer_config,
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    runtime::{Builder, Runtime},
+};
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
@@ -99,6 +103,18 @@ pub fn save(path: &Path, contents: &impl Serialize) -> Result<()> {
         Ok(fs::rename(&new, path)?)
     };
     write().with_context(|| path.display().to_string())
+}
+
+/// For everything between the user's hands, the pictures and the network: macOS runs its threads before those of other programs.
+pub fn runtime() -> io::Result<Runtime> {
+    Builder::new_multi_thread()
+        .enable_all()
+        .on_thread_start(|| {
+            if let Err(e) = mac_sys::threads::hurry() {
+                warn!("a thread runs with ordinary priority: {e}");
+            }
+        })
+        .build()
 }
 
 /// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.

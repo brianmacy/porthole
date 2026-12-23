@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use mac_sys::app;
 use mux::Transport;
 use serde::Deserialize;
-use tokio::{runtime::Runtime, sync::mpsc};
+use tokio::sync::mpsc;
 use tracing::error;
 
 use crate::desk::Event;
@@ -72,7 +72,7 @@ pub fn main() -> Result<()> {
     mux::start_logging(&config.log)?;
     let home = env::home_dir().context("no home folder")?;
     let data = home.join(&config.data);
-    let runtime = Runtime::new()?;
+    let runtime = mux::runtime()?;
     let (send, events) = mpsc::unbounded_channel();
     let handler = {
         let send = send.clone();
