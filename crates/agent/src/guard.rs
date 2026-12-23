@@ -68,7 +68,20 @@ pub async fn unlocked() -> Result<()> {
 /// the only clock for that: the screen may have been locked just before the viewer was back.
 pub async fn is_locked(seat: &Seat) -> Result<bool> {
     let _finished = seat.locking.lock().await;
-    Ok(session::state()? == State::Locked)
+    is_locked_by(session::state).await
+}
+
+/// One answer of macOS is not enough to say that it is not locked, as in [`unlocked`].
+async fn is_locked_by(mut state: impl FnMut() -> Result<State>) -> Result<bool> {
+    for answer in 0..ANSWERS {
+        if answer > 0 {
+            sleep(POLL).await;
+        }
+        if state()? == State::Locked {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// When to lock, if nobody comes back before.
@@ -119,4 +132,23 @@ pub async fn lock(seat: &Seat) -> Result<()> {
         .map_err(|e| anyhow!(e))??;
     info!("locked");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn answers(states: &[State]) -> bool {
+        let mut states = states.iter();
+        is_locked_by(|| Ok(*states.next().unwrap())).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_answer_is_not_enough_to_count_as_unlocked() {
+        assert!(answers(&[State::Locked]).await);
+        assert!(answers(&[State::Unlocked, State::Locked]).await);
+        assert!(!answers(&[State::Unlocked, State::Unlocked]).await);
+        assert!(!answers(&[State::LoginPage, State::LoginPage]).await);
+        assert!(is_locked_by(|| anyhow::bail!("looked")).await.is_err());
+    }
 }
