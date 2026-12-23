@@ -18,6 +18,10 @@ tailnet.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 
+[features]
+# See tailnet's.
+private-udp = ["tailnet/private-udp"]
+
 [dev-dependencies]
 engine.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

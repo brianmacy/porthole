@@ -132,10 +132,10 @@ a limit only on purpose.
 
 ### Private calls of macOS
 
-Releases on GitHub and Homebrew are built with `viewer/private-udp`. quinn then sends and receives several datagrams with one call of
-the kernel, through `sendmsg_x` and `recvmsg_x`, which are private on macOS. Apple's App Store refuses such apps, so the feature is
-off by default, and a build for the App Store must stay without it. It matters for the viewer's own socket; the host's datagrams go
-through its Tailscale node.
+Releases on GitHub and Homebrew are built with `viewer/private-udp` and `daemon/private-udp`. The viewer's quinn then sends and receives
+several datagrams with one call of the kernel, and the host's Tailscale node sends them so, through `sendmsg_x` and `recvmsg_x`, which are
+private on macOS. Apple's App Store refuses such apps, so both features are off by default, and a build for the App Store must stay
+without them. `package/check-private-calls.sh` checks that; `build.sh` and CI run it.
 
 ### Taillight
 
@@ -146,7 +146,7 @@ through its library (`taillight-client`). The second needs the `taillight` featu
 
 ```bash
 cargo test -p viewer --features taillight
-FEATURES=viewer/taillight,viewer/private-udp package/build.sh   # as a release
+FEATURES=viewer/taillight,viewer/private-udp,daemon/private-udp package/build.sh   # as a release
 ```
 
 The library asks Taillight's extension over XPC, on its Mach service, which answers only programs signed by its team

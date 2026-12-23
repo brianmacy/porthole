@@ -54,7 +54,7 @@ objc2-screen-capture-kit = "0.3.2"
 objc2-security = "0.3.2"
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-# What quinn sends and receives with. Named only for a feature of the viewer.
+# What quinn sends and receives with. Named only for a feature of ours.
 quinn-udp = { version = "0.5.16", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "1.1", features = ["process"] }
@@ -63,6 +63,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 serde_json = "1.0"
 tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.33" }
+# A part of it, at the same tag. Named only for a feature of ours.
+ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.33" }
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

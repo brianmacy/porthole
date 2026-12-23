@@ -100,6 +100,10 @@ jobs:
       # The viewer again with what only releases have. It asks Taillight too: its side runs in the test, over XPC.
       - name: Tests with the features of a release
         run: cargo test -p viewer --features taillight,private-udp --locked
+      - name: The host's side with them
+        run: |
+          cargo build -p daemon --features private-udp --locked
+          package/check-private-calls.sh with target/debug/rdd
       - name: What a session costs with them
         run: cargo test -p bench --features viewer/private-udp --test limits --locked
       # Only post-quantum builds pass: rdd must hold the post-quantum handshake of Tailscale's tunnel and not the classical one.
@@ -107,6 +111,8 @@ jobs:
         run: |
           cargo build --workspace --locked
           package/check-post-quantum.sh target/debug/rdd
+          # As for the App Store, which refuses private calls of macOS.
+          package/check-private-calls.sh without target/debug/{rdd,rd-agent,rd-viewer,rd-ssh}
       # Needs root, so it cannot be one of the tests above.
       - name: The service's user
         run: sudo package/test-service-user.sh

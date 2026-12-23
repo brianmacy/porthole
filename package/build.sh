@@ -2,7 +2,7 @@
 # Build and sign Porthole.app, which holds everything for both sides, in target/package. Usage: build.sh [signing identity]
 # Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
 # without Apple's timestamp, which needs the internet. FEATURES, if set, are Cargo features to build with, such as
-# viewer/taillight,viewer/private-udp.
+# viewer/taillight,viewer/private-udp,daemon/private-udp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh
@@ -31,6 +31,11 @@ cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
 package/check-post-quantum.sh target/release/rdd
+for part in daemon:rdd viewer:rd-viewer; do
+    private=without
+    [[ ,${FEATURES:-}, != *,"${part%%:*}"/private-udp,* ]] || private=with
+    package/check-private-calls.sh "$private" "target/release/${part#*:}"
+done
 cp package/agent-Info.plist "$APP/Contents/Info.plist"
 cp target/release/rd-viewer "$VIEWER/Contents/MacOS/"
 cp package/viewer-Info.plist "$VIEWER/Contents/Info.plist"
