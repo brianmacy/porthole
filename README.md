@@ -30,6 +30,17 @@ want to reach.
 2. Download `Porthole-VERSION.dmg` from [Releases](../../releases).
 3. On **both Macs**, open it and drag **Porthole** onto **Applications**, as its window shows. It is the same app.
 
+Or, instead of steps 2 and 3, install it with [Homebrew](https://brew.sh) on both Macs:
+
+```sh
+brew tap brianmacy/tap
+brew trust brianmacy/tap
+brew install --cask brianmacy/tap/porthole
+```
+
+It is the same notarized build as the release: the tap installs the DMG from [Releases](../../releases), after checking its
+attestation. Porthole still updates itself, as below.
+
 ## Set up
 
 ### On the Mac you want to reach
