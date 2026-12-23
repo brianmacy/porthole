@@ -9,6 +9,7 @@ pub mod dates;
 pub mod devices;
 pub mod display;
 pub mod drag;
+pub mod heap;
 pub mod input;
 pub mod keyboard;
 pub mod login_item;

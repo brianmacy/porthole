@@ -6,6 +6,7 @@ mod session;
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
+    mem,
     os::unix::fs::OpenOptionsExt,
     path::Path,
 };
@@ -22,17 +23,19 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
 use zeroize::Zeroizing;
 
-/// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message.
+/// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message; what was read is wiped
+/// then.
 pub async fn read<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Result<M> {
     let mut start = [0; HEADER];
     from.read_exact(&mut start).await?;
     let (kind, length) = header::<M>(start)?;
-    // Filled where it is, never moved: it may hold a password, which only the message itself wipes later.
-    let mut contents = vec![0; length];
+    // Filled where it is, never moved: it may hold a password. Wiped here if reading fails or stops halfway; otherwise the message
+    // takes it over, and wipes it itself.
+    let mut contents = Zeroizing::new(vec![0; length]);
     from.read_exact(&mut contents)
         .await
         .context("the message was cut off")?;
-    Ok(M::decode(kind, contents)?)
+    Ok(M::decode(kind, mem::take(&mut *contents))?)
 }
 
 /// Writes one message.
