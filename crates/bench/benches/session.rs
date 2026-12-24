@@ -4,7 +4,7 @@ use std::{
     env,
     process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -153,6 +153,24 @@ fn text_before(road: Road) -> Result<()> {
     })
 }
 
+/// Pastes one text after the other, with nothing else on its way.
+fn texts(road: Road, what: &str) -> Result<()> {
+    let session = Session::start(Setup {
+        road: Some(road),
+        ..HERE
+    })?;
+    thread::sleep(Duration::from_millis(300));
+    let mut times = Vec::new();
+    for count in 1..=6 {
+        let started = Instant::now();
+        session.paste(4 << 20)?;
+        session.pasted(count)?;
+        times.push(started.elapsed().as_secs_f64());
+    }
+    delay(&format!("4 MB of text to the host, {what}"), times);
+    Ok(())
+}
+
 fn from_away() -> Result<()> {
     text_before(AWAY)?;
     let mut copying = None;
@@ -184,7 +202,7 @@ fn from_away() -> Result<()> {
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 4] = [
+const PARTS: [Part; 5] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -197,6 +215,10 @@ const PARTS: [Part; 4] = [
         from_away,
     ),
     ("lossy", "The same, with 2% loss", || text_before(LOSSY)),
+    ("texts", "How long text takes from away", || {
+        texts(AWAY, "0.2% loss")?;
+        texts(LOSSY, "2% loss")
+    }),
 ];
 
 fn main() -> Result<()> {
