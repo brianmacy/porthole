@@ -411,15 +411,23 @@ async fn pictures(
         result = telling => result,
         result = typed.forget_old() => result,
     };
-    if has_left(connection) {
-        to_host.agent.push(Packed::new(&ToAgent::Lock))?;
-    }
+    let left = has_left(connection);
+    let tell = async {
+        if left {
+            // Whatever the viewer still had waiting there is not done any more, and cannot hold this up.
+            to_agent.finish_with(&ToAgent::Lock).await
+        } else {
+            to_agent.finish().await
+        }
+    };
     // Nothing here may end this early: who logged in still has to be known.
-    match timeout(PATIENCE, to_agent.finish()).await {
+    match timeout(PATIENCE, tell).await {
+        Ok(Ok(())) => {}
+        // It still locks by itself, but only after its grace time.
+        Ok(Err(e)) if left => warn!("could not tell the agent to lock: {e:#}"),
         // If the agent is gone, that is what ended the session, and it locks by itself.
         Ok(Err(e)) => debug!("could not tell the agent everything: {e:#}"),
-        Ok(Ok(())) => {}
-        Err(_) => warn!("the agent was not told everything in time"),
+        Err(_) => warn!(left, "the agent was not told everything in time"),
     }
     // Or the reason for the end would come in the middle of a message.
     drop(viewer);
@@ -1134,6 +1142,53 @@ mod tests {
         }
         // It does not wait for the others, which nobody needs any more.
         assert!(pieces < 64, "{pieces}");
+    }
+
+    /// However much the viewer has sent before in the lane of keys and clicks, while the agent's hands were busy.
+    #[tokio::test]
+    async fn leaving_locks_the_host_even_when_the_main_lane_is_full() {
+        let daemon = Daemon::start("full", None);
+        let mut agent = daemon.agent().await;
+        let (connection, mut send, mut receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        let started = FromAgent::Started { size: size() };
+        mux::write(&mut agent, &started).await.unwrap();
+        mux::read::<ToViewer>(&mut receive).await.unwrap();
+        // The largest message of that lane.
+        let item = proto::Item::new("x".repeat(255), false).unwrap();
+        let items = vec![item; Contents::MAX_FILES.into()];
+        let drag = Clipboard::Drag { number: 1, items };
+        let message = FromViewer::Clipboard(drag.clone());
+        // The agent does not read, so at some point nobody takes any more.
+        let mut sent = 0;
+        while timeout(Duration::from_secs(1), mux::write(&mut send, &message))
+            .await
+            .is_ok_and(|sent| sent.is_ok())
+        {
+            sent += 1;
+        }
+        let bytes = sent * message.encode().len();
+        assert!(bytes > 70 << 20, "it was not full: {bytes}");
+        connection.close(mux::LEFT.into(), b"");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut before = 0;
+        loop {
+            match mux::read::<ToAgent>(&mut agent).await.unwrap() {
+                ToAgent::Clipboard(there) => assert!(there == drag),
+                last => break assert_eq!(last, ToAgent::Lock),
+            }
+            before += 1;
+        }
+        // Only what the socket had already.
+        assert!(before < sent / 10, "{before} of {sent}");
+        assert!(mux::read::<ToAgent>(&mut agent).await.is_err());
+        // The end of the session was handled as always.
+        let gone = async {
+            while daemon.seen().last() != Some(&None) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(PATIENCE, gone).await.unwrap();
     }
 
     #[tokio::test]

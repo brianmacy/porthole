@@ -202,12 +202,16 @@ fn weight(message: &Packed) -> u32 {
 struct Load {
     /// None is empty.
     parts: Vec<Bytes>,
+    /// Where each message ends, in bytes from the first one on.
+    ends: Vec<usize>,
     /// Given back when all have left.
     room: Vec<OwnedSemaphorePermit>,
 }
 
 impl Load {
     fn add(&mut self, message: Packed) {
+        let before = self.ends.last().copied().unwrap_or_default();
+        self.ends.push(before + message.bytes());
         let parts = [message.head, message.body];
         self.parts
             .extend(parts.into_iter().filter(|part| !part.is_empty()));
@@ -216,8 +220,24 @@ impl Load {
     fn sent(&mut self, parts: usize) {
         self.parts.drain(..parts);
         if self.parts.is_empty() {
+            self.ends.clear();
             self.room.clear();
         }
+    }
+
+    /// Keeps only the rest of a message that has begun to leave.
+    fn drop_unbegun(&mut self) {
+        let left: usize = self.parts.iter().map(Bytes::len).sum();
+        let sent = self.ends.last().map_or(0, |all| all - left);
+        // Nothing, if what was sent ends where a message does.
+        let mut ends = [0].iter().chain(&self.ends);
+        let mut keep = ends.find_map(|end| end.checked_sub(sent)).unwrap_or(0);
+        self.parts.retain(|part| {
+            let kept = keep > 0;
+            keep = keep.saturating_sub(part.len());
+            kept
+        });
+        self.sent(0);
     }
 }
 
@@ -418,6 +438,13 @@ impl<W: AsyncWrite + Unpin> Outbox<W> {
         }
         Ok(())
     }
+
+    /// Sends the rest of a message that has begun, and then `last`. Nothing else that waits is sent any more, and however much that
+    /// is, `last` needs no room among it.
+    pub async fn finish_with(mut self, last: &impl Message) -> Result<()> {
+        self.socket.load.drop_unbegun();
+        self.socket.write(last).await
+    }
 }
 
 /// Reads a socket with fewer calls of the kernel. What was typed does not stay in its buffer.
@@ -538,6 +565,34 @@ mod tests {
         let (finished, kinds) = tokio::join!(outbox.finish(), kinds(far));
         finished.unwrap();
         assert_eq!(kinds, ["text", "key"]);
+    }
+
+    /// However much waits, in the main lane too, and wherever it was stopped.
+    #[tokio::test]
+    async fn the_last_message_needs_no_room_and_waits_for_nothing() {
+        let length = key(1).bytes();
+        // Nothing has begun, only a part of a message, exactly one, and a part of the second.
+        for (taken, whole) in [(0, 0), (3, 1), (length, 1), (length + 3, 2)] {
+            let (near, far) = duplex(taken.max(1));
+            let (lanes, mut outbox) = Outbox::new(Socket::new(near));
+            lanes.push(key(1)).unwrap();
+            lanes.push(key(2)).unwrap();
+            // Never sent, so it does not matter that no such key exists.
+            let body = vec![0; ROOM - 1000].into();
+            let large = Packed { body, ..key(3) };
+            lanes.push(large).unwrap();
+            while lanes.push(key(4)).is_ok() {}
+            if taken > 0 {
+                let sending = std::time::Duration::from_millis(10);
+                let stopped = tokio::time::timeout(sending, outbox.send());
+                assert!(stopped.await.is_err());
+            }
+            let last = outbox.finish_with(&ToAgent::Lock);
+            let (finished, kinds) = tokio::join!(last, kinds(far));
+            finished.unwrap();
+            let expected = [vec!["key"; whole], vec!["other"]].concat();
+            assert_eq!(kinds, expected, "after {taken} bytes");
+        }
     }
 
     #[tokio::test]

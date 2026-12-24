@@ -112,7 +112,8 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host
-  would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far.
+  would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far. Since 2026-12-24 it
+  also passes everything that the viewer still has waiting in the daemon, of which nothing is done any more.
 - On 2026-12-15, `SACLockScreenImmediate`, called by a signed test app that had no permissions at all, locked the mini in 27 ms.
   It is still not used: without Accessibility, typing does not reach the password field either, so a lock alone lets nobody back
   in. Only somebody at the Mac itself can allow Accessibility.
