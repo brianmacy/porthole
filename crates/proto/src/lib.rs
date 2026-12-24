@@ -311,8 +311,8 @@ pub enum Clipboard {
     Text {
         /// From the offer.
         number: u64,
-        /// Empty if it cannot be pasted any more.
-        text: String,
+        /// Empty if it cannot be pasted any more. Often a password, on its way from a password manager.
+        text: Secret,
     },
     /// Somebody pastes something large. Ends the transfer before.
     Get {
@@ -380,7 +380,9 @@ impl fmt::Debug for Clipboard {
                 contents,
             } => write!(f, "Offer({number}, private: {private}, {contents:?})"),
             Self::Fetch { number } => write!(f, "Fetch({number})"),
-            Self::Text { number, text } => write!(f, "Text({number}, {} bytes)", text.len()),
+            Self::Text { number, text } => {
+                write!(f, "Text({number}, {} bytes)", text.expose().len())
+            }
             Self::Get {
                 transfer,
                 number,
@@ -545,7 +547,7 @@ pub enum FromAgent {
 pub struct Secret(zeroize::Zeroizing<String>);
 
 impl Secret {
-    /// The most bytes there may be.
+    /// The most bytes of a line that was typed.
     pub const MAX: usize = 1024;
 
     /// Takes `text` over.
@@ -556,6 +558,18 @@ impl Secret {
     /// The text itself.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<zeroize::Zeroizing<String>> for Secret {
+    fn from(text: zeroize::Zeroizing<String>) -> Self {
+        Self(text)
+    }
+}
+
+impl From<Secret> for zeroize::Zeroizing<String> {
+    fn from(secret: Secret) -> Self {
+        secret.0
     }
 }
 
@@ -582,11 +596,12 @@ pub trait Message: Sized {
         bytes.extend_from_slice(&body);
         bytes
     }
+}
 
-    /// Whether the message may hold a password, so that whoever sends it wipes the first of its [`Message::parts`].
-    fn is_secret(&self) -> bool {
-        false
-    }
+/// Whether messages of this kind may hold a password, so that whoever sends one wipes the first of its [`Message::parts`], and
+/// whoever passes it on wipes all of it.
+pub fn is_secret(kind: u8) -> bool {
+    [TYPED, CLIPBOARD_TEXT].contains(&kind)
 }
 
 /// Messages that never wait behind those of another lane. On the network each lane has a stream of its own; between the daemon
@@ -993,8 +1008,9 @@ impl Clipboard {
             DRAG_END => Self::DragEnd,
             CLIPBOARD_TEXT => {
                 let number = reader.u64()?;
+                // Stays in the same place, which is wiped to its end.
                 contents.drain(..8);
-                let text = text(contents)?;
+                let text = secret(contents)?;
                 return Ok(Self::Text { number, text });
             }
             _ => return Err(Error::UnknownKind(kind)),
@@ -1048,9 +1064,13 @@ impl Clipboard {
                 })
             }
             Self::DragEnd => Writer::new(DRAG_END),
-            Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
-                .put(&number.to_le_bytes())
-                .put(text.as_bytes()),
+            // With room for all of it, so that the text is never moved and left behind.
+            Self::Text { number, text } => {
+                let text = text.expose().as_bytes();
+                Writer::sized(CLIPBOARD_TEXT, 8 + text.len())
+                    .put(&number.to_le_bytes())
+                    .put(text)
+            }
         }
     }
 }
@@ -1299,10 +1319,6 @@ impl Message for FromAgent {
             }
         }
     }
-
-    fn is_secret(&self) -> bool {
-        matches!(self, Self::Typed(_))
-    }
 }
 
 #[cfg(test)]
@@ -1352,7 +1368,7 @@ mod tests {
         }
         assert_eq!(Lane::from_number(4), None);
         let lane = |message: FromAgent| Lane::of(message.encode()[0]);
-        let text = "a copied line".to_owned();
+        let text = Secret::new("a copied line".to_owned());
         let bytes = Bytes::from_static(b"piece");
         let (transfer, number) = (1, 1);
         let text = FromAgent::Clipboard(Clipboard::Text { number, text });
@@ -1374,7 +1390,7 @@ mod tests {
             let bytes = message.encode();
             Passed::of(bytes[0], &bytes[HEADER..])
         };
-        let text = "a copied line".to_owned();
+        let text = Secret::new("a copied line".to_owned());
         let text = ToAgent::Clipboard(Clipboard::Text { number: 1, text });
         assert_eq!(of(text), Some(Passed::Text(13)));
         let (transfer, bytes) = (1, Bytes::from_static(b"piece"));
@@ -1458,7 +1474,7 @@ mod tests {
             Clipboard::Fetch { number: u64::MAX },
             Clipboard::Text {
                 number: 5,
-                text: "é\n".into(),
+                text: Secret::new("é\n".to_owned()),
             },
         ];
         for clipboard in clipboards {
@@ -1526,12 +1542,16 @@ mod tests {
     fn a_typed_line_is_secret_and_whole() {
         let longest = "ü".repeat(Secret::MAX / 2);
         let typed = FromAgent::Typed(Secret::new(longest));
-        assert!(typed.is_secret());
         // Never moved while it is written.
         let bytes = typed.encode();
         assert_eq!(bytes.capacity(), HEADER + Secret::MAX);
+        assert!(is_secret(bytes[0]));
         survives(typed);
-        assert!(!FromAgent::Open.is_secret());
+        let text = Secret::new("a copied line".to_owned());
+        let text = FromViewer::Clipboard(Clipboard::Text { number: 1, text }).encode();
+        assert_eq!(text.capacity(), text.len());
+        assert!(is_secret(text[0]));
+        assert!(!is_secret(FromAgent::Open.encode()[0]));
         assert_eq!(
             FromAgent::decode(TYPED, vec![0xff, b'a']),
             Err(Error::Malformed)
@@ -1635,7 +1655,7 @@ mod tests {
     fn logs_never_show_a_key_or_what_was_copied() {
         let text = Clipboard::Text {
             number: 5,
-            text: "secret".into(),
+            text: Secret::new("secret".to_owned()),
         };
         assert_eq!(
             format!("{:?}", ToViewer::Clipboard(text)),

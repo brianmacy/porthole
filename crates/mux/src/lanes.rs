@@ -4,6 +4,7 @@
 use std::{
     convert::Infallible,
     io::{self, IoSlice},
+    mem,
     pin::Pin,
     sync::Arc,
     task::{self, Poll, ready},
@@ -69,11 +70,7 @@ impl Packed {
     /// If it may be a password, it is wiped as soon as it was sent.
     pub fn new(message: &impl Message) -> Self {
         let (head, body) = message.parts();
-        let head = if message.is_secret() {
-            Bytes::from_owner(Zeroizing::new(head))
-        } else {
-            head.into()
-        };
+        let head = bytes(Zeroizing::new(head));
         Self { head, body }
     }
 
@@ -89,6 +86,15 @@ impl Packed {
     /// For the log, if it was passed on.
     pub fn tell(&self) -> Option<Passed> {
         Passed::of(self.head[0], &self.head[HEADER..])
+    }
+}
+
+/// A message, or the first part of it, without a copy. Wiped once nobody needs it any more, if it may hold a password.
+fn bytes(mut message: Zeroizing<Vec<u8>>) -> Bytes {
+    if message.first().is_some_and(|kind| proto::is_secret(*kind)) {
+        Bytes::from_owner(message)
+    } else {
+        mem::take(&mut *message).into()
     }
 }
 
@@ -110,11 +116,12 @@ pub async fn read_to_pass<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Re
             .await
             .map(Arrived::Message);
     }
-    let mut whole = Vec::with_capacity(HEADER + length);
+    // Filled where it is, and wiped here if reading fails or stops halfway, as in `contents`.
+    let mut whole = Zeroizing::new(Vec::with_capacity(HEADER + length));
     whole.extend_from_slice(&start);
     crate::fill(from, &mut whole, length).await?;
     Ok(Arrived::Unopened(Packed {
-        head: whole.into(),
+        head: bytes(whole),
         body: Bytes::new(),
     }))
 }
@@ -510,7 +517,7 @@ mod tests {
     }
 
     fn text(length: usize) -> Packed {
-        let text = "x".repeat(length);
+        let text = Secret::new("x".repeat(length));
         Packed::new(&FromViewer::Clipboard(Clipboard::Text { number: 1, text }))
     }
 

@@ -30,7 +30,8 @@ use mac_sys::{
 };
 use mux::{Buffered, HOST_NAME, Keys, Side, Socket, Transport};
 use proto::{
-    Bulk, Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Size, ToAgent, ToViewer,
+    Bulk, Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Secret, Size, ToAgent,
+    ToViewer,
 };
 use quinn::Endpoint;
 use rd_agent::{Outgoing, Pipeline, Report};
@@ -567,7 +568,7 @@ impl Session {
     pub fn paste(&self, bytes: usize) -> Result<()> {
         let text = Message::Text {
             number: 1,
-            text: "x".repeat(bytes),
+            text: Secret::new("x".repeat(bytes)),
         };
         self.copied.send(text).ok().context("the viewer has ended")
     }

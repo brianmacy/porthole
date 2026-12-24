@@ -18,7 +18,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clipboard::{Clipboard, Connection, Look};
 use mac_sys::{app, clipboard::Clipboard as Board};
-use proto::{Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, ToAgent, header};
+use proto::{
+    Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, Secret, ToAgent, header,
+};
 
 /// Options for a side.
 const OPEN: &str = "open";
@@ -232,7 +234,8 @@ impl Side {
     }
 
     fn paste(&self) -> Result<Option<String>> {
-        self.board.text(self.board.number()?, true)
+        let text = self.board.text(self.board.number()?, true)?;
+        Ok(text.map(|text| text.to_string()))
     }
 
     /// Waits until something new was copied here.
@@ -335,7 +338,7 @@ fn receive(from: &mut UnixStream) -> Result<ToAgent> {
 }
 
 fn nothing(number: u64) -> ToAgent {
-    let text = String::new();
+    let text = Secret::default();
     ToAgent::Clipboard(Message::Text { number, text })
 }
 
@@ -370,7 +373,7 @@ fn only_the_text_on_offer_can_be_fetched() -> Result<()> {
     send(&mut peer, Message::Fetch { number: number - 1 })?;
     ensure!(receive(&mut peer)? == nothing(number - 1));
     send(&mut peer, Message::Fetch { number })?;
-    let text = "for everyone".to_owned();
+    let text = Secret::new("for everyone".to_owned());
     ensure!(receive(&mut peer)? == ToAgent::Clipboard(Message::Text { number, text }));
     side.board.copy("a password", true)?;
     thread::sleep(QUIET);

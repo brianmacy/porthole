@@ -951,7 +951,7 @@ mod tests {
             }
 
             // Large things have streams of their own, which do not exist before.
-            let text = "x".repeat(Clipboard::MAX_TEXT);
+            let text = Secret::new("x".repeat(Clipboard::MAX_TEXT));
             let text = Clipboard::Text { number: 3, text };
             let up = FromAgent::Clipboard(text.clone());
             let there = async {
@@ -1011,7 +1011,7 @@ mod tests {
 
         // Only the first half of a text.
         let mut lane = open(&connection, VERSION, Lane::Text).await;
-        let text = "x".repeat(100_000);
+        let text = Secret::new("x".repeat(100_000));
         let text = FromViewer::Clipboard(Clipboard::Text { number: 1, text }).encode();
         lane.write_all(&text[..50_000]).await.unwrap();
         let input = proto::Input::Release;
@@ -1022,7 +1022,7 @@ mod tests {
         assert_eq!(there, ToAgent::Input(input));
 
         // Far more than the network takes while the viewer does not read it.
-        let text = "x".repeat(Clipboard::MAX_TEXT);
+        let text = Secret::new("x".repeat(Clipboard::MAX_TEXT));
         let text = FromAgent::Clipboard(Clipboard::Text { number: 1, text });
         mux::write(&mut agent, &text).await.unwrap();
         mux::write(&mut agent, &FromAgent::ClipboardReady)

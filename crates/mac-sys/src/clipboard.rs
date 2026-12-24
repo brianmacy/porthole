@@ -17,6 +17,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
 };
+use zeroize::Zeroizing;
 
 use crate::app;
 
@@ -146,8 +147,8 @@ pub enum Wanted {
 
 /// What it gets.
 pub enum Found {
-    /// The text.
-    Text(String),
+    /// The text. It may be a password, so our copy of it is wiped.
+    Text(Zeroizing<String>),
     /// A PNG file.
     Image(Vec<u8>),
     /// Where the file or folder is.
@@ -285,10 +286,14 @@ impl Clipboard {
         })
     }
 
-    /// The text. See [`Clipboard::contents`] for when there is none, or if macOS does not let us.
-    pub fn text(&self, number: i64, private: bool) -> Result<Option<String>> {
+    /// The text. See [`Clipboard::contents`] for when there is none, or if macOS does not let us. It may be a password, so our
+    /// copy of it is wiped.
+    pub fn text(&self, number: i64, private: bool) -> Result<Option<Zeroizing<String>>> {
         self.read(number, private, |board| {
-            Some(board.stringForType(text_kind())?.to_string())
+            // One block, so that no other copy is left behind. macOS's own cannot be wiped.
+            Some(Zeroizing::new(
+                board.stringForType(text_kind())?.to_string(),
+            ))
         })
     }
 

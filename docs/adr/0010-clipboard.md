@@ -67,6 +67,9 @@
 - macOS may ask once whether Porthole, or `Porthole Host`, may read the Desktop, Documents or Downloads folder.
 - Not at the login page or the lock screen, because the clipboard opens only after the login. A password has to be typed there.
 - A pasted password stays on the host's clipboard until something else is copied, even if the password manager clears yours.
+- Since 2026-12-24 Porthole wipes text from its own memory on both Macs as soon as it was sent or pasted, also when that stops
+  halfway, because it may be a password. It cannot wipe what macOS keeps of it: the clipboard itself and the buffers of its
+  sockets. Neither can it wipe quinn's buffers, in which the text lies for a moment while it is encrypted or decrypted.
 - At most 4 MiB of text. More cannot be pasted, and the log says so.
 - Once the connection has ended, what was copied on the other side can no longer be pasted.
 - macOS may ask whether Porthole, or `Porthole Host` on the host, may paste from other apps. Until somebody answers, the paste

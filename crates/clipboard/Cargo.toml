@@ -25,5 +25,9 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 name = "two_macs"
 harness = false
 
+[[test]]
+name = "wiped"
+harness = false
+
 [lints]
 workspace = true

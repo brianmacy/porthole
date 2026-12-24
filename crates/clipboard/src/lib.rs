@@ -22,7 +22,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
 use mac_sys::clipboard::{Clipboard as Board, Contents as Found, Found as Pasted, Wanted, wait};
-use proto::{Bulk, Clipboard as Message, Contents, Item, Large};
+use proto::{Bulk, Clipboard as Message, Contents, Item, Large, Secret};
 use rustix::process::{Pid, test_kill_process};
 use tokio::{
     sync::{
@@ -140,7 +140,7 @@ struct State {
     /// We are reading our clipboard for the other side.
     busy: bool,
     /// An app waits for this text.
-    waiting: Option<(u64, mpsc::Sender<String>)>,
+    waiting: Option<(u64, mpsc::Sender<Secret>)>,
     /// What we send.
     sending: Option<(u64, Arc<Credit>)>,
     /// What arrives or has arrived last.
@@ -504,7 +504,9 @@ impl Clipboard {
             elsewhere: false,
         };
         let own = self.board.promise(offered, move |wanted| match wanted {
-            Wanted::Text => clipboard.fetch(number).map(Pasted::Text),
+            Wanted::Text => clipboard
+                .fetch(number)
+                .map(|text| Pasted::Text(text.into())),
             Wanted::Image => {
                 let got = clipboard.get(promise, number, Large::Image, Into::Image)?;
                 match &*got {
@@ -815,7 +817,7 @@ impl Clipboard {
     }
 
     /// Asks the other side for its text. Runs on the main thread, for an app that pastes.
-    fn fetch(&self, number: u64) -> Option<String> {
+    fn fetch(&self, number: u64) -> Option<Secret> {
         let (send, text) = mpsc::channel();
         {
             let mut state = self.state();
@@ -827,7 +829,7 @@ impl Clipboard {
             peer.messages.send(Message::Fetch { number }).ok()?;
         }
         match text.recv_timeout(PATIENCE) {
-            Ok(text) => Some(text).filter(|text| !text.is_empty()),
+            Ok(text) => Some(text).filter(|text| !text.expose().is_empty()),
             Err(e) => {
                 warn!("could not paste: {e}");
                 None
@@ -870,7 +872,7 @@ impl Clipboard {
                 // Nobody listens only when the connection has just ended.
                 let _ = peer.messages.send(Message::Text {
                     number,
-                    text: String::new(),
+                    text: Secret::default(),
                 });
                 return;
             }
@@ -882,9 +884,10 @@ impl Clipboard {
         state.busy = false;
         // Reading may have taken long, because macOS asked the user.
         let text = found.map(|text| text.filter(|_| state.open).unwrap_or_default());
-        let text = text.and_then(check).unwrap_or_else(|e| {
+        let text = text.and_then(|text| check(text.into()));
+        let text = text.unwrap_or_else(|e| {
             warn!("could not copy: {e:#}");
-            String::new()
+            Secret::default()
         });
         let _ = peer.messages.send(Message::Text { number, text });
     }
@@ -909,8 +912,8 @@ fn read_image(from: &mut impl Read) -> Result<Vec<u8>> {
     Ok(png)
 }
 
-fn check(text: String) -> Result<String> {
-    let (length, limit) = (text.len(), Message::MAX_TEXT);
+fn check(text: Secret) -> Result<Secret> {
+    let (length, limit) = (text.expose().len(), Message::MAX_TEXT);
     ensure!(
         length <= limit,
         "{length} bytes of text are too much to paste on the other Mac, at most {limit}"
