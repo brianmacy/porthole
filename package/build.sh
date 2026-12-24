@@ -24,13 +24,15 @@ if [[ -z ${SECURE_TIMESTAMP:-} ]]; then
     BUNDLE_VERSION=$VERSION.$PORTHOLE_TEST_BUILD
 fi
 
-cargo build --release --workspace --locked ${FEATURES:+--features "$FEATURES"}
+# Without `bench`, whose feature of the daemon would be on here too.
+cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
 package/check-post-quantum.sh target/release/rdd
+package/check-serve-here.sh without target/release/{rdd,rd-agent,rd-viewer,rd-ssh}
 for part in daemon:rdd viewer:rd-viewer; do
     private=without
     [[ ,${FEATURES:-}, != *,"${part%%:*}"/private-udp,* ]] || private=with

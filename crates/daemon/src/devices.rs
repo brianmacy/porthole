@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fmt, fs,
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
@@ -33,7 +33,8 @@ pub struct Config {
 
 impl Config {
     /// The same, but with its files in `folder`.
-    pub fn within(self, folder: &Path) -> Self {
+    #[cfg(feature = "serve-here")]
+    pub fn within(self, folder: &std::path::Path) -> Self {
         Self {
             file: folder.join("devices.yaml"),
             new_code: folder.join("new-code.yaml"),
@@ -232,6 +233,8 @@ impl Devices {
 
 #[cfg(test)]
 pub mod tests {
+    use std::path::Path;
+
     use super::*;
 
     const ALICE: &str = "alice@example.com";

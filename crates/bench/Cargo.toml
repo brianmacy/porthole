@@ -10,7 +10,7 @@ license.workspace = true
 agent.workspace = true
 anyhow.workspace = true
 clipboard.workspace = true
-daemon.workspace = true
+daemon = { workspace = true, features = ["serve-here"] }
 engine.workspace = true
 mac-sys.workspace = true
 mux.workspace = true

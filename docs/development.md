@@ -132,6 +132,10 @@ Times differ between Macs, so CI doesn't check them. `limits` checks what doesn'
 memory a key, a scroll step and a switched window take. Its limits of memory are so close that one more copy of each
 update fails it. Raise a limit only on purpose.
 
+The daemon serves the benchmark without a tailnet, and lets its viewer in by itself. That code is behind the feature `serve-here`, which
+only `bench` turns on. Cargo then turns it on for everything it builds together with `bench`, so a release is built with
+`--exclude bench`. A daemon that has the feature refuses to run, and `package/check-serve-here.sh` finds it; `build.sh` and CI run that.
+
 ### Private calls of macOS
 
 Releases on GitHub and Homebrew are built with `viewer/private-udp` and `daemon/private-udp`. The viewer's quinn then sends and receives

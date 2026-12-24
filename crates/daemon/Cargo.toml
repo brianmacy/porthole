@@ -21,6 +21,8 @@ tracing.workspace = true
 [features]
 # See tailnet's.
 private-udp = ["tailnet/private-udp"]
+# Serves without a tailnet, to a viewer that it lets in by itself. Only for the benchmark: the program refuses to run with it.
+serve-here = []
 
 [dev-dependencies]
 engine.workspace = true

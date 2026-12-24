@@ -109,10 +109,18 @@ jobs:
       # Only post-quantum builds pass: rdd must hold the post-quantum handshake of Tailscale's tunnel and not the classical one.
       - name: Post-quantum
         run: |
-          cargo build --workspace --locked
+          # As in a release, without what only the benchmark needs.
+          cargo build --workspace --exclude bench --locked
           package/check-post-quantum.sh target/debug/rdd
+          package/check-serve-here.sh without target/debug/{rdd,rd-agent,rd-viewer,rd-ssh}
           # As for the App Store, which refuses private calls of macOS.
           package/check-private-calls.sh without target/debug/{rdd,rd-agent,rd-viewer,rd-ssh}
+      # Shows that the check above would notice it.
+      - name: What only the benchmark needs
+        run: |
+          cargo build -p daemon --features serve-here --locked
+          package/check-serve-here.sh with target/debug/rdd
+          ! target/debug/rdd run config/daemon.yaml || { echo "it runs" >&2; exit 1; }
       # Needs root, so it cannot be one of the tests above.
       - name: The service's user
         run: sudo package/test-service-user.sh
