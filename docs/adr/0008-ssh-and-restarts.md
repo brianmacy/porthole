@@ -47,7 +47,9 @@ end of a TCP connection inside the Mac, at `::1`, or at `127.0.0.1` if `::1` fai
   that trust only `127.0.0.1` do not, unless `::1` failed, which `rd-ssh` logs. sshd cannot be shown the real address: without an IP
   address macOS ends the session at its audit step, `fe80::1` on the loopback interface cannot connect without a listening socket,
   and the device's own address on the loopback interface would change this Mac's network.
-- One device can have 8 connections and all together 20. One whose other side is gone for 3 minutes ends.
+- One device can have 8 connections and all together 20. If there is no room, a new one takes the place of the one that has been
+  silent the longest, of its own device or, if all 20 are taken, of any. Only one that has sent nothing for 3 minutes has to go. A
+  client that is there answers `sshd` every minute, so a session in use or idle is never replaced.
 - Removing a user from the list ends their connections, because Apply Settings restarts `rdd`. Removing their device from the tailnet
   ends them too.
 - An ordinary `shutdown` by an administrator, a crash or a power failure still end at the disk password.

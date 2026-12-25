@@ -39,6 +39,7 @@ ssh:
   host_keys: [/etc/ssh/ssh_host_ed25519_key.pub]  # announced to the tailnet for `tailscale ssh`
   max_connections: 20
   max_per_device: 8                 # so that one device cannot lock out the others
+  silent_after_seconds: 180         # then a connection keeps its place only until a new one needs it. More than sshd's 60 s
 # Closing the viewer's window locks the Mac at once. A lost connection locks it after this time, unless the viewer is back
 # before. Whoever connects later sees only the lock screen until they have typed the password.
 lock_after_seconds: 30

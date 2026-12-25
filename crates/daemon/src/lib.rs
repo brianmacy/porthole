@@ -244,6 +244,13 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
         let config: Config = mux::load(&folder.join("daemon.yaml")).unwrap();
         Choices::load(&folder.join(config.choices)).unwrap();
+
+        // An idle client is heard only when it answers sshd, and a lost question is asked again.
+        let plist = std::fs::read_to_string(folder.join("../package/ssh.plist")).unwrap();
+        let (_, asks) = plist.split_once("ClientAliveInterval=").unwrap();
+        let (asks, _) = asks.split_once('<').unwrap();
+        let asks: u16 = asks.parse().unwrap();
+        assert!(config.ssh.silent_after_seconds > 2 * asks);
     }
 
     /// Runs one of the tests below in a process of its own.
