@@ -34,9 +34,10 @@
    The daemon passes everything outside the main lane on as it came, after checking its length.
 
    Priorities alone are not enough: once text fills QUIC's congestion window, a key waits for a confirmation, a whole round trip. So
-   one datagram of the window stays free until something is written to the main lane. The window never gets larger than quinn's own.
-   At 50 Mbit/s, 20 ms there and back and 2% loss, a key behind 4 MB of text took 34 ms (median) without it, and 12 ms with it, as on
-   an idle connection.
+   what is written to the main lane may go one datagram over the window, once until the next confirmation, and counts as on its way
+   like any other. TCP may send up to two segments over its window in a similar case (RFC 3042). At 50 Mbit/s, 20 ms there and back
+   and 2% loss, a key behind 4 MB of text took 34 ms (median) without it, and 13 ms with it, as on an idle connection. Keeping one
+   datagram of the window free instead made keys as fast, but text took 7% longer.
 
    Both sides agree on this with the protocol name of TLS: `rdd/2`, or `rdd/1` with an app from before, which gets everything but
    Bulk on one stream, as it always did. So either Mac can be updated first.

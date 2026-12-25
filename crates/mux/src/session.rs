@@ -29,7 +29,7 @@ use rustls::{
 };
 use serde::Deserialize;
 
-use crate::{Identity, Keys, window::WithReserve};
+use crate::{Identity, Keys, window::WithRoom};
 
 /// The name in the host's certificate. Only the key matters.
 pub const HOST_NAME: &str = "remote-desktop-host";
@@ -68,7 +68,7 @@ impl Transport {
             // Or heavy loss makes quinn use smaller packets for good.
             .min_mtu(self.mtu)
             .mtu_discovery_config(None)
-            .congestion_controller_factory(Arc::new(WithReserve::default()))
+            .congestion_controller_factory(Arc::new(WithRoom::default()))
             .max_idle_timeout(Some(quinn::VarInt::from_u32(self.idle_timeout_ms).into()))
             .keep_alive_interval(Some(Duration::from_secs(1)))
             // The viewer opens the only one.
