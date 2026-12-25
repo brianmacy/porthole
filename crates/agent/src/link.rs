@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clipboard::{Clipboard, Connection, Look};
+use clipboard::{Clipboard, Connection};
 use mac_sys::{
     animations,
     capture::{Capture, Captured, Event},
@@ -19,7 +19,8 @@ use mac_sys::{
     power::Awake,
     session::{self, State},
 };
-use proto::{Cursor, FromAgent, Size, ToAgent, Update};
+use mux::{Buffered, Socket};
+use proto::{Bulk, Cursor, FromAgent, Secret, Size, ToAgent, Update};
 
 use crate::menu::Presence;
 use serde::Deserialize;
@@ -28,7 +29,11 @@ use tokio::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
-    sync::{Notify, mpsc::unbounded_channel, oneshot, watch},
+    sync::{
+        Notify,
+        mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel},
+        oneshot, watch,
+    },
     task::spawn_blocking,
     time::sleep,
 };
@@ -48,6 +53,8 @@ use crate::{
 const RETRY: Duration = Duration::from_secs(1);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
+/// What the user does while the hands are busy with files. If there is more, it waits in the daemon.
+const ACTS: usize = 4096;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,7 +136,9 @@ async fn session(
     (deadline, presence): (&watch::Sender<Deadline>, &watch::Sender<Presence>),
     report_seconds: u64,
 ) -> Result<()> {
-    let (mut from_daemon, mut to_daemon) = stream.into_split();
+    mux::widen(&stream)?;
+    let (from_daemon, to_daemon) = stream.into_split();
+    let (mut from_daemon, mut to_daemon) = (Buffered::new(from_daemon), Socket::new(to_daemon));
     let first = tokio::select! {
         first = mux::read(&mut from_daemon) => first,
         left = seat.wait(false) => return left,
@@ -169,7 +178,7 @@ async fn session(
     if let Err(e) = &result {
         let reason = format!("{e:#}");
         // The daemon may be gone, which is then the reason itself.
-        if let Err(e) = mux::write(&mut to_daemon, &FromAgent::Failed { reason }).await {
+        if let Err(e) = to_daemon.write(&FromAgent::Failed { reason }).await {
             debug!("could not tell the daemon: {e}");
         }
     }
@@ -177,7 +186,7 @@ async fn session(
 }
 
 /// Why a session ended without a problem.
-enum End {
+pub enum End {
     /// The viewer's user has closed the window.
     Left,
     /// The worker or the display stopped without an error.
@@ -189,7 +198,7 @@ enum End {
 fn not_allowed(may_record: bool, may_control: bool) -> Option<String> {
     let missing: Vec<_> = [
         (may_record, "Screen & System Audio Recording"),
-        // Without it, the shortcut that locks the screen does nothing.
+        // Without it, nothing that the viewer's user types reaches the lock screen.
         (may_control, "Accessibility"),
     ]
     .into_iter()
@@ -208,7 +217,7 @@ async fn show(
     guarded: bool,
     (screen, seat, (clipboard, carrier)): (&Screen, &Seat, (&Arc<Clipboard>, &Arc<Carrier>)),
     pipeline: Pipeline<Captured>,
-    (from_daemon, to_daemon): (&mut OwnedReadHalf, &mut OwnedWriteHalf),
+    (from_daemon, to_daemon): (&mut Buffered<OwnedReadHalf>, &mut Socket<OwnedWriteHalf>),
 ) -> Result<End> {
     if let Some(reason) = not_allowed(mac_sys::capture::is_allowed(), mac_sys::input::is_allowed())
     {
@@ -233,11 +242,11 @@ async fn show(
     // What may be the password, while the desktop is hidden.
     let typed = RefCell::new(Typed::default());
     let (display, guard) = spawn_blocking({
-        let (screen, handler) = (screen.clone(), handler.clone());
+        let (screen, seat, handler) = (screen.clone(), seat.clone(), handler.clone());
         move || -> Result<_> {
             let display = screen.start(size)?;
             let guard = if guarded {
-                guard::capture(display, handler)?
+                guard::capture(display, &seat, handler)?
             } else {
                 None
             };
@@ -295,9 +304,23 @@ async fn show(
     };
     pipeline.end(Ok(()));
     let released = hands.release().await;
+    let freed = let_go(seat).await;
     let end = result?;
     released?;
+    freed?;
     Ok(end)
+}
+
+/// Releases what macOS still takes for held after a session, or the shortcut that locks the screen would not work.
+async fn let_go(seat: &Seat) -> Result<()> {
+    if !seat.is_ours()? {
+        return Ok(());
+    }
+    let held = spawn_blocking(mac_sys::input::let_go).await??;
+    if !held.is_empty() {
+        warn!(?held, "macOS still takes keys for held");
+    }
+    Ok(())
 }
 
 async fn pictures(
@@ -310,59 +333,32 @@ async fn pictures(
     ),
     seat: &Seat,
     open: oneshot::Receiver<()>,
-    from_daemon: &mut OwnedReadHalf,
-    to_daemon: &mut OwnedWriteHalf,
+    from_daemon: &mut Buffered<OwnedReadHalf>,
+    to_daemon: &mut Socket<OwnedWriteHalf>,
 ) -> Result<End> {
-    mux::write(to_daemon, &FromAgent::Started { size }).await?;
-    let (send, mut updates) = unbounded_channel::<Update>();
+    to_daemon.write(&FromAgent::Started { size }).await?;
+    let (send, updates) = unbounded_channel::<Update>();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
-    let (clipboard, mut copied, mut bulk) = clipboard.connect();
+    let (clipboard, copied, bulk) = clipboard.connect();
     let (visible, clipboard_ready) = (Cell::new(false), Notify::new());
-    let (pointer, mut pointers) = watch::channel(None);
-    let (ended, mut lines) = unbounded_channel();
-    let outgoing = async {
-        let mut open = Some(open);
-        loop {
-            let opened = async {
-                match &mut open {
-                    Some(open) => open.await,
-                    None => std::future::pending().await,
-                }
-            };
-            let message = tokio::select! {
-                update = updates.recv() => match update {
-                    Some(update) => FromAgent::Update(update),
-                    // The worker has stopped and says why.
-                    None => return Ok(End::Stopped),
-                },
-                result = opened => {
-                    open = None;
-                    // The capture failed, which ends the session too.
-                    if result.is_err() { continue }
-                    visible.set(true);
-                    FromAgent::Open
-                }
-                // Only the newest one counts.
-                Ok(()) = pointers.changed() => match pointers.borrow_and_update().clone() {
-                    Some(cursor) => FromAgent::Cursor(cursor),
-                    None => continue,
-                },
-                () = clipboard_ready.notified() => FromAgent::ClipboardReady,
-                Some(message) = copied.recv() => FromAgent::Clipboard(message),
-                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
-                Some(line) = lines.recv() => FromAgent::Typed(line),
-            };
-            mux::write(to_daemon, &message).await?;
-        }
+    let (pointer, pointers) = watch::channel(None);
+    let (ended, lines) = unbounded_channel();
+    let outgoing = Outgoing {
+        updates,
+        open,
+        pointers,
+        copied,
+        bulk,
+        lines,
     };
     // The mouse may have to wait for files, which arrive over the same connection.
-    let (act, mut acts) = unbounded_channel();
-    let act = |what| {
+    let (act, mut acts) = channel(ACTS);
+    let act = async |what| {
         // Nobody listens only when the session has just ended.
-        let _ = act.send(what);
+        let _ = act.send(what).await;
     };
     let incoming = async {
         loop {
@@ -382,12 +378,12 @@ async fn pictures(
                             }
                         }
                     }
-                    act(Act::Input(input));
+                    act(Act::Input(input)).await;
                 }
                 ToAgent::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                    act(Act::Drag { number, items });
+                    act(Act::Drag { number, items }).await;
                 }
-                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd),
+                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd).await,
                 ToAgent::Clipboard(message) => clipboard.receive(message).await,
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
@@ -398,7 +394,7 @@ async fn pictures(
     let pressed = hands.pressed();
     let gate = Gate::new(seat, hidden, &visible);
     let result: Result<End> = tokio::select! {
-        result = outgoing => result,
+        result = outgoing.send(to_daemon, &visible, &clipboard_ready) => result,
         result = hands.work(&clipboard, &mut acts, &gate) => result.map(|()| End::Stopped),
         never = hands::watch(pressed, &clipboard) => match never {},
         result = incoming => result,
@@ -407,6 +403,76 @@ async fn pictures(
     };
     pipeline.end(Ok(()));
     worker.await?.and(result)
+}
+
+/// What the daemon hears from here during a session.
+pub struct Outgoing {
+    /// The session ends when there will be no more.
+    pub updates: UnboundedReceiver<Update>,
+    /// Once the viewer's user may see everything.
+    pub open: oneshot::Receiver<()>,
+    /// What the mouse pointer looks like. Only the newest one counts.
+    pub pointers: watch::Receiver<Option<Cursor>>,
+    /// For the viewer's clipboard.
+    pub copied: UnboundedReceiver<proto::Clipboard>,
+    /// The same, but large.
+    pub bulk: Receiver<Bulk>,
+    /// What the viewer's user typed at the login page.
+    pub lines: UnboundedReceiver<Secret>,
+}
+
+impl Outgoing {
+    /// Sends everything, until there are no more updates. `visible` becomes true once the viewer's user may see everything.
+    pub async fn send(
+        self,
+        to_daemon: &mut Socket<OwnedWriteHalf>,
+        visible: &Cell<bool>,
+        clipboard_ready: &Notify,
+    ) -> Result<End> {
+        let Self {
+            mut updates,
+            open,
+            mut pointers,
+            mut copied,
+            mut bulk,
+            mut lines,
+        } = self;
+        let mut open = Some(open);
+        loop {
+            let opened = async {
+                match &mut open {
+                    Some(open) => open.await,
+                    None => std::future::pending().await,
+                }
+            };
+            let message = tokio::select! {
+                // What is small goes first.
+                biased;
+                result = opened => {
+                    open = None;
+                    // The capture failed, which ends the session too.
+                    if result.is_err() { continue }
+                    visible.set(true);
+                    FromAgent::Open
+                }
+                // Only the newest one counts.
+                Ok(()) = pointers.changed() => match pointers.borrow_and_update().clone() {
+                    Some(cursor) => FromAgent::Cursor(cursor),
+                    None => continue,
+                },
+                () = clipboard_ready.notified() => FromAgent::ClipboardReady,
+                Some(line) = lines.recv() => FromAgent::Typed(line),
+                Some(message) = copied.recv() => FromAgent::Clipboard(message),
+                update = updates.recv() => match update {
+                    Some(update) => FromAgent::Update(update),
+                    // The worker has stopped and says why.
+                    None => return Ok(End::Stopped),
+                },
+                Some(bulk) = bulk.recv() => FromAgent::Bulk(bulk),
+            };
+            to_daemon.write(&message).await?;
+        }
+    }
 }
 
 /// Tells the viewer what the mouse pointer looks like, but only once its user may see the desktop.
@@ -459,7 +525,7 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
                     animations = animations::Off::new().inspect_err(|e| warn!("{e:#}")).ok();
                 }
             }
-            (true, true) => clipboard.look(Look::Now).await,
+            (true, true) => clipboard.look().await,
             (true, false) => clipboard.close(),
             (false, false) => {}
         }

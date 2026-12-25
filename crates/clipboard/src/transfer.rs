@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc as blocking},
 };
 
+use bytes::Bytes;
 use proto::Bulk;
 use tokio::sync::mpsc::Sender;
 
@@ -81,7 +82,7 @@ impl<P: FnMut(u64)> Write for Outgoing<P> {
         let length = usize::try_from(allowed).map_or(length, |allowed| length.min(allowed));
         let piece = Bulk::Piece {
             transfer: self.transfer,
-            bytes: bytes[..length].to_vec(),
+            bytes: Bytes::copy_from_slice(&bytes[..length]),
         };
         // Also waits while the network is slower than the other side.
         self.peer.blocking_send(piece).map_err(|_| stopped())?;
@@ -120,7 +121,7 @@ impl Pieces {
 /// Reads what arrives.
 pub struct Incoming<M> {
     pub pieces: blocking::Receiver<Bulk>,
-    pub piece: Vec<u8>,
+    pub piece: Bytes,
     /// How much of the piece was read.
     pub read: usize,
     /// How much was read before the piece.
@@ -169,7 +170,7 @@ mod tests {
     use super::*;
 
     fn piece(length: usize) -> Bulk {
-        let bytes = vec![0; length];
+        let bytes = vec![0; length].into();
         Bulk::Piece { transfer: 1, bytes }
     }
 

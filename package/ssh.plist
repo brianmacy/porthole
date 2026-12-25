@@ -10,9 +10,10 @@
         <string>/usr/sbin/sshd</string>
         <string>-i</string>
         <string>-o</string><string>PermitRootLogin=no</string>
-        <!-- Ends a session when the other side has been gone for 3 minutes. Otherwise it would keep its place forever. -->
+        <!-- Asks a silent client every minute, and gives it up after 15 minutes without an answer, when it would ask for the 15th
+             time. A Mac may sleep that long and find its session again. -->
         <string>-o</string><string>ClientAliveInterval=60</string>
-        <string>-o</string><string>ClientAliveCountMax=3</string>
+        <string>-o</string><string>ClientAliveCountMax=14</string>
         <!-- Only key exchanges that a quantum computer cannot undo. -->
         <string>-o</string><string>KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512</string>
     </array>

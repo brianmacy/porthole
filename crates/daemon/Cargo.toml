@@ -18,9 +18,19 @@ tailnet.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 
+[features]
+# See tailnet's.
+private-udp = ["tailnet/private-udp"]
+# Serves without a tailnet, to a viewer that it lets in by itself. Only for the benchmark: the program refuses to run with it.
+serve-here = []
+
 [dev-dependencies]
 engine.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+# Named like the program, because the settings for the log name it.
+[lib]
+name = "rdd"
 
 [[bin]]
 name = "rdd"

@@ -13,7 +13,7 @@ use std::{fmt, io};
 use proto::Size;
 use zstd::bulk::{Compressor, Decompressor};
 
-use crate::picture::{Frame, Grid, Picture, Rect};
+use crate::picture::{Dirty, Frame, Grid, Picture, Rect};
 
 /// The fastest of zstd's normal levels.
 pub(crate) const LEVEL: i32 = 1;
@@ -63,6 +63,8 @@ pub struct Sent {
     pub replaced: usize,
     /// Tiles that are still different at the viewer, because the change was too big for one piece.
     pub left: usize,
+    /// Tiles that have changed where they should not have, found while looking [`Dirty::Anywhere`].
+    pub missed: usize,
 }
 
 /// The host's side.
@@ -75,17 +77,26 @@ pub struct Sender {
     tile_bytes: usize,
     /// Where the next piece of a big change begins, so that every part of the screen gets its turn.
     next: usize,
+    /// The tiles that may be different at the viewer.
+    suspects: Vec<bool>,
+    /// A change before and after compression. Kept, because macOS takes longer to hand out so much memory than we need to fill it.
+    plain: Vec<u8>,
+    packed: Vec<u8>,
 }
 
 impl Sender {
     /// The viewer starts with an empty [`Receiver`] of the same size.
     pub fn new(size: Size) -> Result<Self, Error> {
+        let grid = Grid::new(size.width(), size.height());
         Ok(Self {
-            grid: Grid::new(size.width(), size.height()),
+            grid,
             viewer: Picture::new(size.width(), size.height()),
             compressor: Compressor::new(LEVEL)?,
             tile_bytes: TILE_BYTES,
             next: 0,
+            suspects: vec![true; grid.tiles()],
+            plain: Vec::new(),
+            packed: Vec::new(),
         })
     }
 
@@ -97,11 +108,42 @@ impl Sender {
     /// What the viewer needs to show `now`, or `None` if it already does. A change that takes many more bytes than `piece`
     /// comes in several pieces. Call this again for the next one, with the newest frame.
     pub fn update(&mut self, now: &Frame<'_>, piece: usize) -> Result<Option<Sent>, Error> {
+        self.update_in(now, piece, &Dirty::Anywhere)
+    }
+
+    /// Remembers where to look the next time.
+    pub fn suspect(&mut self, dirty: &Dirty) {
+        if let Dirty::In(areas) = dirty {
+            for area in areas {
+                self.grid.mark(area, &mut self.suspects);
+            }
+        }
+    }
+
+    /// The same, but looks only where `now` is `dirty`: where it may differ from the frame of the last call.
+    pub fn update_in(
+        &mut self,
+        now: &Frame<'_>,
+        piece: usize,
+        dirty: &Dirty,
+    ) -> Result<Option<Sent>, Error> {
         let before = self.viewer.frame();
         if now.size() != before.size() {
             return Err(Error::WrongSize);
         }
-        let changed = self.grid.changed(now, &before);
+        self.suspect(dirty);
+        let before = self.viewer.frame();
+        let (changed, missed) = match dirty {
+            Dirty::In(_) => (self.grid.changed(now, &before, &self.suspects), 0),
+            Dirty::Anywhere => {
+                let everywhere = vec![true; self.grid.tiles()];
+                let changed = self.grid.changed(now, &before, &everywhere);
+                let missed = changed.iter().filter(|tile| !self.suspects[**tile]);
+                let missed = missed.count();
+                (changed, missed)
+            }
+        };
+        self.suspects.fill(false);
         if changed.is_empty() {
             return Ok(None);
         }
@@ -115,14 +157,18 @@ impl Sender {
         if left > 0 {
             let first = replaced.partition_point(|tile| *tile < self.next);
             replaced.rotate_left(first);
-            replaced.truncate(most);
+            for tile in replaced.drain(most..) {
+                self.suspects[tile] = true;
+            }
             self.next = replaced.last().map_or(0, |tile| tile + 1);
             // The viewer reads them in this order.
             replaced.sort_unstable();
         }
 
         // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
-        let mut body = (distance as i32).to_le_bytes().to_vec();
+        let body = &mut self.plain;
+        body.clear();
+        body.extend((distance as i32).to_le_bytes());
         for tiles in [&moved, &replaced] {
             let mut bits = vec![0_u8; self.grid.tiles().div_ceil(8)];
             for tile in tiles {
@@ -136,7 +182,11 @@ impl Sender {
                 body.extend_from_slice(now.row(area.x, y, area.width));
             }
         }
-        let body = self.compressor.compress(&body)?;
+        let longest = zstd::zstd_safe::compress_bound(body.len());
+        self.packed.clear();
+        self.packed.reserve(longest);
+        self.compressor.compress_to_buffer(body, &mut self.packed)?;
+        let body = self.packed.clone();
         if replaced.len() >= FEW {
             self.tile_bytes = body.len() / replaced.len();
         }
@@ -148,6 +198,7 @@ impl Sender {
             moved: moved.len(),
             replaced: replaced.len(),
             left,
+            missed,
         }))
     }
 }
@@ -157,6 +208,8 @@ pub struct Receiver {
     grid: Grid,
     picture: Picture,
     decompressor: Decompressor<'static>,
+    /// The last change, unpacked. Kept for the same reason as the sender's.
+    plain: Vec<u8>,
 }
 
 impl Receiver {
@@ -166,6 +219,7 @@ impl Receiver {
             grid: Grid::new(size.width(), size.height()),
             picture: Picture::new(size.width(), size.height()),
             decompressor: Decompressor::new()?,
+            plain: Vec::new(),
         })
     }
 
@@ -179,7 +233,20 @@ impl Receiver {
         let bits = self.grid.tiles().div_ceil(8);
         let all_pixels = self.picture.frame().size();
         let longest = DISTANCE + 2 * bits + all_pixels.0 * all_pixels.1 * 4;
-        let body = self.decompressor.decompress(body, longest)?;
+        let mut plain = std::mem::take(&mut self.plain);
+        plain.clear();
+        plain.reserve_exact(longest);
+        let result = self
+            .decompressor
+            .decompress_to_buffer(body, &mut plain)
+            .map_err(Error::from)
+            .and_then(|_| self.apply_plain(&plain));
+        self.plain = plain;
+        result
+    }
+
+    fn apply_plain(&mut self, body: &[u8]) -> Result<Vec<Rect>, Error> {
+        let bits = self.grid.tiles().div_ceil(8);
         let (distance, rest) = body.split_first_chunk().ok_or(Error::Malformed)?;
         let distance = i32::from_le_bytes(*distance) as isize;
         let (moved, rest) = rest.split_at_checked(bits).ok_or(Error::Malformed)?;
@@ -242,6 +309,69 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only what is said to be dirty is looked at, and a look at everything finds what was missed.
+    #[test]
+    fn looks_where_it_is_told_and_notices_what_was_missed() {
+        let mut sender = Sender::new(size()).unwrap();
+        let mut receiver = Receiver::new(size()).unwrap();
+        let mut pixels = text(0);
+        let mut send = |pixels: &[u8], piece, dirty: &Dirty| {
+            let frame = Frame::new(pixels, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+            let sent = sender.update_in(&frame, piece, dirty).unwrap();
+            if let Some(sent) = &sent {
+                receiver.apply(&sent.body).unwrap();
+            }
+            let same = receiver.picture().frame().row(0, 0, WIDTH) == &pixels[..WIDTH * 4]
+                && receiver.picture().fingerprint() == sender.fingerprint();
+            (
+                sent.map(|sent| (sent.replaced, sent.left, sent.missed)),
+                same,
+            )
+        };
+        let nothing = Dirty::In(Vec::new());
+        // The first one is looked at everywhere in any case, and its rest too, piece by piece.
+        let (mut sent, _) = send(&pixels, 1, &nothing);
+        while let Some((_, left, _)) = sent
+            && left > 0
+        {
+            (sent, _) = send(&pixels, 1, &nothing);
+        }
+        assert_eq!(send(&pixels, 1, &Dirty::Anywhere), (None, true));
+
+        // Two pixels, on the borders of tiles.
+        let at = |x: usize, y: usize| (y * WIDTH + x) * 4;
+        pixels[at(31, 0)] ^= 255;
+        pixels[at(WIDTH - 1, HEIGHT - 1)] ^= 255;
+        let area = |x, y| Rect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(send(&pixels, 1, &nothing), (None, false));
+        let first = Dirty::In(vec![area(31, 0), area(WIDTH, 0), area(0, usize::MAX)]);
+        assert_eq!(send(&pixels, 1, &first), (Some((1, 0, 0)), true));
+        assert_eq!(send(&pixels, 1, &Dirty::Anywhere), (Some((1, 0, 1)), true));
+        assert_eq!(send(&pixels, 1, &Dirty::Anywhere), (None, true));
+    }
+
+    #[test]
+    fn skipped_frames_add_up() {
+        let area = |x| Rect {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        let mut dirty = Dirty::In(vec![area(1)]);
+        dirty.add(Dirty::In(vec![area(2)]));
+        assert_eq!(dirty, Dirty::In(vec![area(1), area(2)]));
+        dirty.add(Dirty::In(vec![area(3); Dirty::MOST]));
+        assert_eq!(dirty, Dirty::Anywhere);
+        dirty.add(Dirty::In(Vec::new()));
+        assert_eq!(dirty, Dirty::Anywhere);
+    }
 
     /// Not a multiple of the tile size, so the edges are cut off.
     const WIDTH: usize = 700;

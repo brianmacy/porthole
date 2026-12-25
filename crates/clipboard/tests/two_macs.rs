@@ -1,6 +1,8 @@
 //! Each side is a program of its own, as macOS passes promised text from one program to another. They use clipboards that
 //! no other program knows.
 
+mod watchdog;
+
 use std::{
     env, fs,
     io::{Read, Write},
@@ -16,44 +18,73 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection, Look};
-use mac_sys::{app, clipboard::Clipboard as Board};
-use proto::{Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, ToAgent, header};
+use clipboard::{Clipboard, Connection, KNOWN};
+use mac_sys::{
+    app,
+    clipboard::{Clipboard as Board, pretend::use_old_way},
+};
+use proto::{
+    Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, Secret, ToAgent, header,
+};
+
+use watchdog::part;
 
 /// Options for a side.
 const OPEN: &str = "open";
 const SHARES_PRIVATE: &str = "shares private";
 /// The user works in the window of the other side.
 const IN_USE: &str = "in use";
+/// Without the private functions of macOS, see [`use_old_way`].
+const OLD_WAY: &str = "old way";
 
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Long enough for something to happen that must not.
 const QUIET: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
+    part("starting");
     let arguments: Vec<_> = env::args().collect();
     if let [_, role] = &arguments[..]
         && role == "drag"
     {
+        part("dragging");
         return drag();
     }
     if let [_, role, name, options @ ..] = &arguments[..]
         && role == "side"
     {
         let has = |option| options.iter().any(|one| one == option);
+        part("one of the two sides");
+        use_old_way(has(OLD_WAY));
         return side(name.clone(), has(OPEN), has(SHARES_PRIVATE), has(IN_USE));
     }
+    part("copied text can be pasted on the other mac");
     copied_text_can_be_pasted_on_the_other_mac()?;
-    universal_clipboard_does_not_get_in_the_way()?;
+    part("universal clipboard does not get in the way");
+    universal_clipboard_does_not_get_in_the_way(&[OPEN])?;
+    use_old_way(true);
+    part("universal clipboard does not get in the way, the old way");
+    universal_clipboard_does_not_get_in_the_way(&[OPEN, OLD_WAY])?;
+    use_old_way(false);
+    part("nothing is exchanged before the user has logged in");
     nothing_is_exchanged_before_the_user_has_logged_in()?;
+    part("only the text on offer can be fetched");
     only_the_text_on_offer_can_be_fetched()?;
+    part("passwords reach only the host");
     passwords_reach_only_the_host()?;
+    part("passwords stay while the user is away");
     passwords_stay_while_the_user_is_away()?;
+    part("pictures can be pasted on the other mac");
     pictures_can_be_pasted_on_the_other_mac()?;
+    part("files can be pasted on the other mac");
     files_can_be_pasted_on_the_other_mac()?;
+    part("large things are refused like text");
     large_things_are_refused_like_text()?;
+    part("nobody gets more than they ask for");
     nobody_gets_more_than_they_ask_for()?;
+    part("broken transfers give nothing");
     broken_transfers_give_nothing()?;
+    part("dragged files arrive");
     dragged_files_arrive()?;
     println!("test result: ok");
     Ok(())
@@ -205,7 +236,7 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
 
 async fn watch(connection: &Connection) -> Result<()> {
     loop {
-        connection.look(Look::Now).await;
+        connection.look().await;
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -232,7 +263,8 @@ impl Side {
     }
 
     fn paste(&self) -> Result<Option<String>> {
-        self.board.text(self.board.number()?, true)
+        let text = self.board.text(self.board.number()?, true)?;
+        Ok(text.ok().map(|text| text.to_string()))
     }
 
     /// Waits until something new was copied here.
@@ -243,7 +275,7 @@ impl Side {
             thread::sleep(Duration::from_millis(5));
         }
         // Emptying it counts too, so the promise may be a moment away.
-        while self.board.contents()?.is_none() {
+        while self.board.contents(self.board.number()?)?.is_none() {
             ensure!(started.elapsed() < PATIENCE, "nothing is there");
         }
         Ok(())
@@ -283,13 +315,24 @@ fn copied_text_can_be_pasted_on_the_other_mac() -> Result<()> {
 }
 
 /// Apple brings what was copied on the other Mac too, a moment after us.
-fn universal_clipboard_does_not_get_in_the_way() -> Result<()> {
+fn universal_clipboard_does_not_get_in_the_way(options: &[&str]) -> Result<()> {
     let (a, b) = UnixStream::pair()?;
-    let (a, b) = (Side::start("a", &[OPEN], a)?, Side::start("b", &[OPEN], b)?);
+    let (a, b) = (Side::start("a", options, a)?, Side::start("b", options, b)?);
+    // The old way waits before it asks what something is.
+    let wait = match b.board.why_not() {
+        None => {
+            println!("Universal Clipboard, the quick way");
+            QUIET
+        }
+        Some(why) => {
+            println!("Universal Clipboard, the old way: {why:#}");
+            KNOWN + Duration::from_secs(1)
+        }
+    };
     // Without an offer it stays where it is, and does not go back to where it may have come from.
     let copied = a.board.number()?;
     b.board.copy_from_elsewhere("from elsewhere")?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(a.board.number()? == copied, "it went back");
     ensure!(
         b.paste()?.as_deref() == Some("from elsewhere"),
@@ -302,17 +345,17 @@ fn universal_clipboard_does_not_get_in_the_way() -> Result<()> {
     let copied = a.board.number()?;
     for _ in 0..2 {
         b.board.copy_from_elsewhere("from Apple")?;
-        thread::sleep(QUIET);
+        thread::sleep(wait);
         ensure!(b.paste()?.as_deref() == Some("one"), "Apple's was kept");
     }
     ensure!(a.board.number()? == copied, "it came back");
 
     // What the user copies themself stays, even if Apple brings something right after that.
     b.board.copy("mine", false)?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(a.paste()?.as_deref() == Some("mine"), "nothing was offered");
     b.board.copy_from_elsewhere("from Apple")?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(
         b.paste()?.as_deref() == Some("from Apple"),
         "it was replaced"
@@ -335,7 +378,7 @@ fn receive(from: &mut UnixStream) -> Result<ToAgent> {
 }
 
 fn nothing(number: u64) -> ToAgent {
-    let text = String::new();
+    let text = Secret::default();
     ToAgent::Clipboard(Message::Text { number, text })
 }
 
@@ -370,7 +413,7 @@ fn only_the_text_on_offer_can_be_fetched() -> Result<()> {
     send(&mut peer, Message::Fetch { number: number - 1 })?;
     ensure!(receive(&mut peer)? == nothing(number - 1));
     send(&mut peer, Message::Fetch { number })?;
-    let text = "for everyone".to_owned();
+    let text = Secret::new("for everyone".to_owned());
     ensure!(receive(&mut peer)? == ToAgent::Clipboard(Message::Text { number, text }));
     side.board.copy("a password", true)?;
     thread::sleep(QUIET);
@@ -388,7 +431,10 @@ fn passwords_reach_only_the_host() -> Result<()> {
     host.changed(before)?;
     // The mark may come a moment after the text.
     thread::sleep(QUIET);
-    let private = host.board.contents()?.is_some_and(|it| it.private);
+    let private = host
+        .board
+        .contents(host.board.number()?)?
+        .is_some_and(|it| it.private);
     ensure!(private, "the mark got lost");
     ensure!(host.paste()?.as_deref() == Some("a password"));
 
@@ -437,7 +483,7 @@ fn pictures_can_be_pasted_on_the_other_mac() -> Result<()> {
             to.changed(before)?;
             let started = Instant::now();
             let found = to.board.image(to.board.number()?, false)?;
-            ensure!(found.as_ref() == Some(&png), "another picture arrived");
+            ensure!(found.as_ref() == Ok(&png), "another picture arrived");
             println!("picture of {length} bytes in {:?}", started.elapsed());
         }
     }
@@ -494,7 +540,10 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
         let before = to.board.number()?;
         from.board.copy_files(files)?;
         to.changed(before)?;
-        let offered = to.board.contents()?.map_or(0, |it| it.files);
+        let offered = to
+            .board
+            .contents(to.board.number()?)?
+            .map_or(0, |it| it.files);
         ensure!(offered == files.len(), "{offered} files were offered");
         let started = Instant::now();
         let found = to.board.files(to.board.number()?, true)?;
@@ -507,7 +556,7 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
         }
         // Pasting again needs no other transfer.
         let started = Instant::now();
-        ensure!(to.board.files(to.board.number()?, true)? == Some(found));
+        ensure!(to.board.files(to.board.number()?, true)? == Ok(found));
         ensure!(started.elapsed() < Duration::from_millis(200));
     }
     // They were copied, but are gone.
@@ -515,7 +564,7 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
     a.board
         .copy_files(&[small.clone(), folder.0.join("gone")])?;
     b.changed(before)?;
-    ensure!(b.board.files(b.board.number()?, true)?.is_none());
+    ensure!(b.board.files(b.board.number()?, true)?.is_err());
     Ok(())
 }
 
@@ -647,7 +696,7 @@ fn paste_from(
     });
     let started = Instant::now();
     let found = side.board.files(side.board.number()?, true)?;
-    ensure!(found.is_none(), "{name}: {found:?} arrived");
+    ensure!(found.is_err(), "{name}: {found:?} arrived");
     ensure!(started.elapsed() < PATIENCE, "{name}: that took too long");
     peer.join().expect("the other side works")?;
     let prefix = format!("porthole-paste-{}-", side.child.id());
@@ -662,7 +711,11 @@ fn paste_from(
 fn broken_transfers_give_nothing() -> Result<()> {
     let piece = |transfer, bytes: &[u8]| {
         let bytes = bytes.to_vec();
-        ToAgent::Bulk(Bulk::Piece { transfer, bytes }).encode()
+        ToAgent::Bulk(Bulk::Piece {
+            transfer,
+            bytes: bytes.into(),
+        })
+        .encode()
     };
     let done = |transfer, whole| ToAgent::Bulk(Bulk::Done { transfer, whole }).encode();
     paste_from("refused", move |peer, transfer| {

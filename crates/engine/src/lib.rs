@@ -9,6 +9,6 @@ mod pointer;
 mod update;
 
 pub use flow::Flow;
-pub use picture::{Frame, Picture, Rect};
+pub use picture::{Dirty, Frame, Picture, Rect};
 pub use pointer::{pack, unpack};
 pub use update::{Error, Receiver, Sender, Sent};

@@ -8,15 +8,23 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 quinn.workspace = true
 serde.workspace = true
 tailscale.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
+# See the feature below.
+ts_runtime = { workspace = true, optional = true }
+
+[features]
+# The node sends several datagrams with one call of the kernel, a private one of macOS. Off unless asked for: see package/build.sh.
+private-udp = ["dep:ts_runtime", "ts_runtime/apple-private-batching"]
 
 [dev-dependencies]
+mux.workspace = true
 serde-saphyr.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

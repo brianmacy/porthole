@@ -1,8 +1,12 @@
 //! Text, pictures and files on a clipboard of macOS, which calls it a pasteboard.
 
-use std::{cell::RefCell, path::PathBuf};
+#[cfg(feature = "pretend")]
+pub mod pretend;
+mod service;
 
-use anyhow::{Context, Result, ensure};
+use std::{cell::RefCell, fmt, path::PathBuf};
+
+use anyhow::{Context, Result, anyhow, ensure};
 use dispatch2::{MainThreadBound, run_on_main};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
@@ -17,7 +21,9 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSObject, NSObjectProtocol, NSString, NSURL, ns_string,
 };
+use zeroize::Zeroizing;
 
+use self::service::Service;
 use crate::app;
 
 /// What password managers, and programs that use the clipboard only for a moment, add to their contents.
@@ -146,13 +152,48 @@ pub enum Wanted {
 
 /// What it gets.
 pub enum Found {
-    /// The text.
-    Text(String),
+    /// The text. It may be a password, so our copy of it is wiped.
+    Text(Zeroizing<String>),
     /// A PNG file.
     Image(Vec<u8>),
     /// Where the file or folder is.
     File(PathBuf),
 }
+
+/// What Universal Clipboard has brought.
+#[derive(Debug, Clone, Copy)]
+pub struct Over {
+    /// Its number.
+    pub number: i64,
+    /// The number of the last that was copied on this Mac, if it is known.
+    pub here: Option<i64>,
+}
+
+/// Why there is nothing to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nothing {
+    /// Something else was copied since.
+    Changed,
+    /// It is marked as private.
+    Private,
+    /// macOS or the program that has it gives nothing.
+    Empty,
+}
+
+impl fmt::Display for Nothing {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str(match self {
+            Self::Changed => "something else was copied since",
+            Self::Private => "it is private",
+            Self::Empty => "macOS gives nothing",
+        })
+    }
+}
+
+impl std::error::Error for Nothing {}
+
+/// How many Universal Clipboard may have brought since the last copy on this Mac. Asking about one takes about 0.1 ms.
+const MOST: u64 = 100;
 
 type Source = std::rc::Rc<dyn Fn(Wanted) -> Option<Found>>;
 
@@ -207,10 +248,12 @@ define_class!(
     }
 );
 
-/// A clipboard. Its functions wait for the main thread.
+/// A clipboard. Most of its functions wait for the main thread.
 pub struct Clipboard {
     /// `None` is the one that the user knows.
     name: Option<String>,
+    /// The error says what this macOS lacks for that.
+    service: Result<Service>,
     /// Apple does not say that the clipboard keeps them.
     providers: MainThreadBound<RefCell<Vec<Retained<Provider>>>>,
 }
@@ -234,13 +277,32 @@ impl Clipboard {
 
     fn new(name: Option<String>) -> Self {
         let providers = run_on_main(|main| MainThreadBound::new(RefCell::default(), main));
-        Self { name, providers }
+        let mut clipboard = Self {
+            service: Err(anyhow!("not looked for yet")),
+            name,
+            providers,
+        };
+        clipboard.service = clipboard.find_service();
+        clipboard
+    }
+
+    fn find_service(&self) -> Result<Service> {
+        let service = Service::new(self.name.as_deref())?;
+        let appkit = self.with(|_, board| Ok(board.changeCount() as i64))?;
+        service.check(appkit, MOST)?;
+        Ok(service)
     }
 
     fn with<T: Send>(
         &self,
         run: impl FnOnce(MainThreadMarker, &NSPasteboard) -> Result<T> + Send,
     ) -> Result<T> {
+        // The service may answer nobody for up to 10 s. Nothing on the main thread may wait for that.
+        if let Ok(service) = &self.service
+            && MainThreadMarker::new().is_none()
+        {
+            service.wait();
+        }
         run_on_main(|main| {
             let class = NSPasteboard::class();
             // SAFETY: both methods return a clipboard, or nil for a program outside a login session, which Apple does
@@ -257,15 +319,65 @@ impl Clipboard {
         })
     }
 
-    /// Counts up whenever somebody copies something.
+    /// Counts up whenever somebody copies something. Does not need the main thread, except on a macOS that lacks a function.
     pub fn number(&self) -> Result<i64> {
-        self.with(|_, board| Ok(board.changeCount() as i64))
+        match &self.service {
+            Ok(service) => Ok(service.number()),
+            Err(_) => self.with(|_, board| Ok(board.changeCount() as i64)),
+        }
     }
 
-    /// What there is, or `None` if there is nothing for us. Does not read it. Programs empty the clipboard first, and may
-    /// need a moment until something is there, and another one until it is marked as private.
-    pub fn contents(&self) -> Result<Option<Contents>> {
-        self.with(|_, board| Ok(contents(board)))
+    /// Whether we can tell without waiting what Universal Clipboard has brought.
+    pub fn can_tell(&self) -> bool {
+        self.service.is_ok()
+    }
+
+    /// Why we cannot, if so.
+    pub fn why_not(&self) -> Option<&anyhow::Error> {
+        self.service.as_ref().err()
+    }
+
+    /// The number of the last that was copied on this Mac. It is lower than `number`, the clipboard's own, if Universal
+    /// Clipboard has brought that. `known` is an earlier answer, and `elsewhere` the last number that Universal Clipboard is
+    /// known to have had. Does not ask for the kind of contents, as [`Clipboard::contents`] does, nor wait for the main
+    /// thread. `None` if macOS does not tell.
+    pub fn last_here(
+        &self,
+        number: i64,
+        known: Option<i64>,
+        elsewhere: Option<i64>,
+    ) -> Option<i64> {
+        let service = self.service.as_ref().ok()?;
+        // None before a known one can be the last.
+        let lowest = known.unwrap_or(0).max(number.saturating_sub_unsigned(MOST));
+        for before in known.into_iter().chain((lowest..number).rev()) {
+            // What Universal Clipboard has announced stays there below a newer copy. If we have not seen which of the two came
+            // first, we take the newer one for Universal Clipboard's, as asking what that is could make everybody wait.
+            if elsewhere != Some(before) && service.is_there(before)? {
+                return Some(before);
+            }
+        }
+        Some(number)
+    }
+
+    /// What there is, or `None` if there is nothing for us, or something else was copied since `number`. Does not read it.
+    /// Programs empty the clipboard first, and may need a moment until something is there, and another one until it is marked
+    /// as private.
+    pub fn contents(&self, number: i64) -> Result<Option<Contents>> {
+        self.with(|_, board| {
+            Ok((self.number_now(board) == number)
+                .then(|| contents(board))
+                .flatten())
+        })
+    }
+
+    /// The same as [`Clipboard::number`], on the main thread. AppKit's own may be old, and what is asked after it may then be
+    /// about something from Universal Clipboard.
+    fn number_now(&self, board: &NSPasteboard) -> i64 {
+        match &self.service {
+            Ok(service) => service.number(),
+            Err(_) => board.changeCount() as i64,
+        }
     }
 
     /// Reads something, unless something else was copied since `number`. Private contents only if `private`. macOS may
@@ -275,43 +387,69 @@ impl Clipboard {
         number: i64,
         private: bool,
         read: impl FnOnce(&NSPasteboard) -> Option<T> + Send,
-    ) -> Result<Option<T>> {
+    ) -> Result<Result<T, Nothing>> {
         self.with(|_, board| {
-            let allowed = || contents(board).is_some_and(|it| private || !it.private);
-            let current = || board.changeCount() as i64 == number && allowed();
-            let found = current().then(|| read(board)).flatten();
-            // The user may have taken a while to answer.
-            Ok(found.filter(|_| current()))
+            let check = || {
+                if self.number_now(board) != number {
+                    return Err(Nothing::Changed);
+                }
+                match contents(board) {
+                    None => Err(Nothing::Empty),
+                    Some(it) if it.private && !private => Err(Nothing::Private),
+                    Some(_) => Ok(()),
+                }
+            };
+            Ok(check().and_then(|()| {
+                let found = read(board);
+                // The user may have taken a while to answer.
+                check()?;
+                found.ok_or(Nothing::Empty)
+            }))
         })
     }
 
-    /// The text. See [`Clipboard::contents`] for when there is none, or if macOS does not let us.
-    pub fn text(&self, number: i64, private: bool) -> Result<Option<String>> {
+    /// The text. See [`Clipboard::contents`] for when there is none, or if macOS does not let us. It may be a password, so our
+    /// copy of it is wiped.
+    pub fn text(&self, number: i64, private: bool) -> Result<Result<Zeroizing<String>, Nothing>> {
         self.read(number, private, |board| {
-            Some(board.stringForType(text_kind())?.to_string())
+            // One block, so that no other copy is left behind. macOS's own cannot be wiped.
+            Some(Zeroizing::new(
+                board.stringForType(text_kind())?.to_string(),
+            ))
         })
     }
 
     /// The picture as a PNG file.
-    pub fn image(&self, number: i64, private: bool) -> Result<Option<Vec<u8>>> {
+    pub fn image(&self, number: i64, private: bool) -> Result<Result<Vec<u8>, Nothing>> {
         self.read(number, private, png)
     }
 
     /// Where the files and folders are.
-    pub fn files(&self, number: i64, private: bool) -> Result<Option<Vec<PathBuf>>> {
+    pub fn files(&self, number: i64, private: bool) -> Result<Result<Vec<PathBuf>, Nothing>> {
         self.read(number, private, |board| {
             Some(files(board)).filter(|files| !files.is_empty())
         })
     }
 
     /// Puts `contents` there, which `source` finds only when somebody pastes them. It runs on the main thread, where the app
-    /// that pastes hangs for as long, at most [`Clipboard::PATIENCE`]. Returns the new number.
+    /// that pastes hangs for as long, at most [`Clipboard::PATIENCE`]. Returns the new number, or `None` if it was to go only
+    /// `over` something, and the user has copied something else since.
     pub fn promise(
         &self,
         contents: Contents,
+        over: Option<Over>,
         source: impl Fn(Wanted) -> Option<Found> + Send + 'static,
-    ) -> Result<i64> {
+    ) -> Result<Option<i64>> {
         self.with(move |main, board| {
+            if let Some(Over { number, here }) = over {
+                let stands = match (&self.service, here) {
+                    (Ok(service), Some(here)) => service.is_there(here) == Some(true),
+                    _ => board.changeCount() as i64 == number,
+                };
+                if !stands {
+                    return Ok(None);
+                }
+            }
             let source: Source = std::rc::Rc::new(source);
             let mut kinds = Vec::new();
             if contents.files > 0 {
@@ -346,7 +484,7 @@ impl Clipboard {
             let written = board.writeObjects(&NSArray::from_retained_slice(&items));
             ensure!(written, "macOS does not let us copy");
             self.providers.get(main).replace(providers);
-            Ok(board.changeCount() as i64)
+            Ok(Some(board.changeCount() as i64))
         })
     }
 

@@ -115,7 +115,21 @@ folders** that you copy in Finder.
 
 - **On your Mac:** copy, click into Porthole's window, and paste there. What you copied before you clicked into the window is
   known to the other Mac as soon as you do.
-- **On the other Mac:** copy there, and paste on your own Mac.
+- **On the other Mac:** copy there, and paste on your own Mac. If Apple's Universal Clipboard is on for both Macs, a paste can
+  rarely give nothing, when another app such as a clipboard history looks at the clipboard at the wrong moment. Wait 10 seconds and
+  paste again. On macOS 26 this happens more often, as Porthole then needs at least 2 seconds to put its own back.
+  If you do not need Universal Clipboard, you can switch it off on the other Mac, in Terminal. Apple's own copying from and to that
+  Mac then stops. Whether that changes anything else about Handoff is not checked. It worked at once on macOS 27.2.1:
+
+  ```bash
+  defaults write com.apple.coreservices.useractivityd ClipboardSharingEnabled -bool false
+  ```
+
+  To switch it on again:
+
+  ```bash
+  defaults delete com.apple.coreservices.useractivityd ClipboardSharingEnabled
+  ```
 - **Passwords from a password manager** go to the other Mac like any text, so you can copy a password from your own password manager
   and paste it into a login field there. A password copied on the other Mac does not come back to yours. Porthole does not ask
   first, but the other Mac can have it only while you work in its window: once you have switched to another window for a few
@@ -152,6 +166,16 @@ an email. Or drag them out of the window, onto your own Mac. It always copies, a
 SSH works from every device on your tailnet whose user is on the list, if **Allow Tailscale SSH** is on. `ssh YOU@HOST` and
 `tailscale ssh YOU@HOST` work with the other Mac's Tailscale name, and macOS then asks for your key or password as always. `scp`,
 `sftp` and `rsync` work the same way. Nothing listens on a port of the Mac itself.
+
+An idle session stays open, and one whose Mac sleeps or has no network goes on afterwards, if that takes less than 15 minutes. These
+end it:
+
+- Your Mac is away for longer than 15 minutes.
+- Porthole's service on the other Mac restarts, for an update or because of **Apply Settings**.
+- You have more than 8 sessions from one device, or there are more than 20 in all. A new one then takes the place of the one that has
+  been silent the longest, but only of one that has not answered for 3 minutes. If there is none, the new one is refused.
+
+For work that has to survive all of that, start it in `screen` on the other Mac.
 
 ## Restarting
 

@@ -27,6 +27,30 @@ pub struct Rect {
     pub height: usize,
 }
 
+/// Where a frame may differ from the one before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dirty {
+    /// Nobody knows.
+    Anywhere,
+    /// Only in these areas, which may reach beyond the edges.
+    In(Vec<Rect>),
+}
+
+impl Dirty {
+    /// More areas than this are not worth telling apart.
+    pub(crate) const MOST: usize = 256;
+
+    /// Adds what has changed since, when a frame is skipped.
+    pub fn add(&mut self, newer: Self) {
+        match (&mut *self, newer) {
+            (Self::In(areas), Self::In(more)) if areas.len() + more.len() <= Self::MOST => {
+                areas.extend(more);
+            }
+            _ => *self = Self::Anywhere,
+        }
+    }
+}
+
 /// A captured frame: 4 bytes per pixel, possibly with padding after each row.
 #[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
@@ -178,21 +202,41 @@ impl Grid {
         areas
     }
 
-    /// The tiles in which `now` differs from `before`, in order.
-    pub fn changed(&self, now: &Frame<'_>, before: &Frame<'_>) -> Vec<usize> {
+    /// Marks the tiles that `area` touches.
+    pub fn mark(&self, area: &Rect, tiles: &mut [bool]) {
+        let right = area.x.saturating_add(area.width).min(self.width);
+        let bottom = area.y.saturating_add(area.height).min(self.height);
+        if area.x >= right || area.y >= bottom {
+            return;
+        }
+        for row in area.y / TILE..bottom.div_ceil(TILE) {
+            let first = row * self.columns;
+            tiles[first + area.x / TILE..first + right.div_ceil(TILE)].fill(true);
+        }
+    }
+
+    /// The tiles in which `now` differs from `before`, in order. In each row it only looks from the first suspect to the last.
+    pub fn changed(&self, now: &Frame<'_>, before: &Frame<'_>, suspects: &[bool]) -> Vec<usize> {
         let mut tiles = Vec::new();
         let mut changed = vec![false; self.columns];
-        for (row, y) in (0..self.height).step_by(TILE).enumerate() {
+        let rows = suspects.chunks(self.columns);
+        for ((row, y), suspects) in (0..self.height).step_by(TILE).enumerate().zip(rows) {
+            let Some(first) = suspects.iter().position(|it| *it) else {
+                continue;
+            };
+            let last = suspects.iter().rposition(|it| *it).unwrap_or(first);
+            let x = first * TILE;
+            let width = self.width.min((last + 1) * TILE) - x;
             changed.fill(false);
             for line in y..self.height.min(y + TILE) {
-                let now = now.row(0, line, self.width);
-                let before = before.row(0, line, self.width);
+                let now = now.row(x, line, width);
+                let before = before.row(x, line, width);
                 // Nearly always equal, and quick to check in one go.
                 if now == before {
                     continue;
                 }
                 let pairs = now.chunks(TILE * PIXEL).zip(before.chunks(TILE * PIXEL));
-                for (changed, (now, before)) in changed.iter_mut().zip(pairs) {
+                for (changed, (now, before)) in changed[first..].iter_mut().zip(pairs) {
                     *changed |= now != before;
                 }
             }

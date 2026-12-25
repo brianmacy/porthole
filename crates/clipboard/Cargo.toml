@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 aws-lc-rs.workspace = true
 mac-sys.workspace = true
 proto.workspace = true
@@ -16,12 +17,22 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+dispatch2.workspace = true
+mac-sys = { workspace = true, features = ["pretend"] }
 mux.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 # macOS gives the clipboard to the main thread, which the usual tests do not have.
 [[test]]
 name = "two_macs"
+harness = false
+
+[[test]]
+name = "wiped"
+harness = false
+
+[[test]]
+name = "universal_clipboard"
 harness = false
 
 [lints]

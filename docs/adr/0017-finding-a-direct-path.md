@@ -156,7 +156,7 @@ Without "Block all", a port mapping helps in the third row too.
   the region, and one when the home region changes. It names the peer, not its address. The first line for a peer comes when a direct path is found, or
   after 5 s without one. A peer that was away gets a new line only if its way is another one than before.
 - **Porthole:** `daemon.yaml` lets these lines into the log. The viewer asks its own Tailscale app, which it already does for the list
-  of Macs, every 5 s while a window is connected. The title says **through Tailscale’s relay** while that is so.
+  of Macs, while a window is connected: 5 s after each new answer, then ever less often while it stays the same, at least every 80 s. The title says **through Tailscale’s relay** while that is so.
 - **Risk:** small. The log belongs to the service and administrators.
 
 ## 2b. Repairing one peer

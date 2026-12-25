@@ -117,7 +117,6 @@ impl Player {
     }
 }
 
-const SHIFT: u64 = 1 << 17;
 const CONTROL: u64 = 1 << 18;
 const OPTION: u64 = 1 << 19;
 const COMMAND: u64 = 1 << 20;
@@ -165,8 +164,6 @@ impl Typed {
         const ENTER: u16 = 76;
         // Such as the arrows, Home, End and Forward Delete, which move in the line or delete after where they are.
         const MOVING: [u16; 7] = [115, 117, 119, 123, 124, 125, 126];
-        // Shift, Control, Option, Command, Caps Lock and Fn.
-        const MODIFIERS: std::ops::RangeInclusive<u16> = 54..=63;
         match input {
             Input::Key { code, down, .. } => {
                 self.held.key(code, down);
@@ -175,7 +172,7 @@ impl Typed {
                 }
                 let modifiers = self.held.modifiers();
                 match code {
-                    RETURN | ENTER => return Some(self.end()),
+                    RETURN | ENTER => return self.end(),
                     // Another field, or an empty one.
                     TAB | ESCAPE => self.clear(),
                     // Such as Option-Delete, which deletes a word, though in a password field macOS does not show where it starts.
@@ -187,7 +184,9 @@ impl Typed {
                     }
                     _ if MOVING.contains(&code) => self.edited |= !self.line.is_empty(),
                     // Such as Command-A or Command-V.
-                    _ if !MODIFIERS.contains(&code) && modifiers & (COMMAND | CONTROL) != 0 => {
+                    _ if !input::MODIFIERS.contains(&code)
+                        && modifiers & (COMMAND | CONTROL) != 0 =>
+                    {
                         self.edited = true;
                     }
                     _ => match self.typing.key(code, self.held.modifiers()) {
@@ -205,9 +204,7 @@ impl Typed {
                 None
             }
             // Such as the arrow next to the password. The field keeps what is in it if it was not that.
-            Input::Button { down: true, .. } if !self.line.is_empty() || self.edited => {
-                Some(self.end())
-            }
+            Input::Button { down: true, .. } if !self.line.is_empty() || self.edited => self.end(),
             Input::Button { .. } | Input::Pointer { .. } | Input::Scroll { .. } => None,
             Input::Release => {
                 self.held = Held::default();
@@ -227,7 +224,12 @@ impl Typed {
         self.ended = None;
     }
 
-    fn end(&mut self) -> Ended {
+    /// `None` for nothing after something: another Return while the Mac still unlocks doesn't take the password's place.
+    fn end(&mut self) -> Option<Ended> {
+        if self.line.is_empty() && !self.edited && self.just_ended().is_some() {
+            self.clear();
+            return None;
+        }
         let ended = if self.edited {
             Ended::Edited
         } else {
@@ -237,12 +239,14 @@ impl Typed {
         };
         self.clear();
         self.ended = Some((Instant::now(), ended.clone()));
-        ended
+        Some(ended)
     }
 
     fn clear(&mut self) {
         self.line.zeroize();
         self.edited = false;
+        // An accent that waits for its letter belongs to this line.
+        self.typing = Typing::default();
     }
 }
 
@@ -265,22 +269,11 @@ impl Held {
         self.buttons.first().copied()
     }
 
-    /// The bits of `NSEventModifierFlags` for the held keys: one for the kind of key, one for exactly this key.
+    /// The bits of `NSEventModifierFlags` for the held keys.
     fn modifiers(&self) -> u64 {
-        let bits = |code: &u16| match code {
-            54 => COMMAND | 0x10,
-            55 => COMMAND | 0x08,
-            56 => SHIFT | 0x02,
-            57 => 1 << 16, // caps lock
-            58 => OPTION | 0x20,
-            59 => CONTROL | 0x01,
-            60 => SHIFT | 0x04,
-            61 => OPTION | 0x40,
-            62 => CONTROL | 0x2000,
-            63 => 1 << 23, // fn
-            _ => 0,
-        };
-        self.keys.iter().map(bits).fold(0, |all, bit| all | bit)
+        self.keys
+            .iter()
+            .fold(0, |all, &code| all | input::modifier(code))
     }
 }
 
@@ -399,6 +392,50 @@ mod tests {
         key(&mut typed, TAB);
         key(&mut typed, A);
         assert!(matches!(key(&mut typed, RETURN), Some(Ended::Line(_))));
+    }
+
+    /// A wrong password first and an impatient Return don't keep the right one from counting, and neither does Fn.
+    #[test]
+    fn the_right_password_counts_after_a_wrong_one() {
+        const A: u16 = 0;
+        const S: u16 = 1;
+        const E: u16 = 14;
+        const RETURN: u16 = 36;
+        const OPTION: u16 = 58;
+        const FN: u16 = 63;
+        let hold = |typed: &mut Typed, code, down| {
+            let key = Input::Key {
+                code,
+                down,
+                repeated: false,
+            };
+            assert!(typed.input(key).is_none());
+        };
+        let mut typing = Typing::default();
+        let mut right = String::new();
+        for code in [A, S] {
+            right.push_str(&typing.key(code, 0).unwrap());
+        }
+        for with_fn in [false, true] {
+            let mut typed = Typed::default();
+            if with_fn {
+                hold(&mut typed, FN, true);
+            }
+            key(&mut typed, S);
+            // Begins an accent on many layouts.
+            hold(&mut typed, OPTION, true);
+            key(&mut typed, E);
+            hold(&mut typed, OPTION, false);
+            assert_ne!(line(key(&mut typed, RETURN)).expose(), right);
+            key(&mut typed, A);
+            key(&mut typed, S);
+            assert_eq!(line(key(&mut typed, RETURN)).expose(), right);
+            assert!(key(&mut typed, RETURN).is_none());
+            let ended = typed.just_ended().cloned();
+            assert_eq!(line(ended).expose(), right);
+        }
+        // Some users have no password.
+        assert_eq!(line(key(&mut Typed::default(), RETURN)).expose(), "");
     }
 
     /// What may be a password is never moved, so no copy of it stays behind unwiped.

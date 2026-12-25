@@ -1,31 +1,40 @@
 //! Pictures of a display, through ScreenCaptureKit.
 
-use std::{ffi::c_void, ptr::NonNull, slice, sync::mpsc};
+use std::{
+    ffi::c_void,
+    ptr::NonNull,
+    slice,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
 
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
-use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained};
 use objc2::{
     AllocAnyThread, DefinedClass, define_class, msg_send,
     rc::Retained,
     runtime::{AnyObject, ProtocolObject},
 };
-use objc2_core_foundation::{CFRetained, Type};
+use objc2_core_foundation::{CFDictionary, CFRetained, CGRect, Type};
 use objc2_core_graphics as cg;
 use objc2_core_media::{CMClock, CMSampleBuffer, CMTime};
 use objc2_core_video as cv;
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
+    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSValue,
 };
 use objc2_screen_capture_kit::{
     SCContentFilter, SCFrameStatus, SCShareableContent, SCStream, SCStreamConfiguration,
-    SCStreamDelegate, SCStreamFrameInfoDisplayTime, SCStreamFrameInfoStatus, SCStreamOutput,
-    SCStreamOutputType, SCWindow,
+    SCStreamDelegate, SCStreamFrameInfoDirtyRects, SCStreamFrameInfoDisplayTime,
+    SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
 
 use crate::{REPLY_TIMEOUT, display, failure, raw_failure, wait_for};
 
-/// Pictures that macOS keeps at once. Two of them may be ours for a while: one being compared, one waiting.
+/// Pictures that macOS keeps at once. Two of them may be ours for a while: one that is compared or looked at once more, and one
+/// that waits.
 const PICTURES: isize = 5;
 
 /// Whether this program may record the screen.
@@ -63,6 +72,38 @@ pub struct Captured {
     sample: CFRetained<CMSampleBuffer>,
     /// When macOS showed it, on the clock of [`crate::now`].
     pub displayed: f64,
+    /// Where macOS says it differs from the picture before, in pixels. `None` if it does not say, and for the first one.
+    pub dirty: Option<Vec<Area>>,
+}
+
+/// A part of a picture, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Area {
+    /// From the left.
+    pub x: usize,
+    /// From the top.
+    pub y: usize,
+    /// Pixels per row.
+    pub width: usize,
+    /// Rows.
+    pub height: usize,
+}
+
+impl Area {
+    /// All pixels that are at least partly in there.
+    fn around(rect: CGRect) -> Self {
+        let CGRect { origin, size } = rect.standardize();
+        // Casting cuts off at 0.
+        let (x, y) = (origin.x.floor() as usize, origin.y.floor() as usize);
+        let right = (origin.x + size.width).ceil() as usize;
+        let bottom = (origin.y + size.height).ceil() as usize;
+        Self {
+            x,
+            y,
+            width: right.saturating_sub(x),
+            height: bottom.saturating_sub(y),
+        }
+    }
 }
 
 // SAFETY: reference counting of CoreMedia buffers is thread-safe, and nothing changes a delivered sample.
@@ -116,24 +157,64 @@ impl Captured {
 }
 
 /// What ScreenCaptureKit says about a frame under one of its `SCStreamFrameInfo` keys.
-fn number(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<NSNumber>> {
+fn info(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<AnyObject>> {
     // SAFETY: the sample is alive for the whole call.
     let attachments = unsafe { sample.sample_attachments_array(false) }?;
     // SAFETY: CFArray and NSArray are toll-free bridged, and Apple documents this array as holding one dictionary
     // per sample.
     let attachments: &NSArray<NSDictionary<NSString, AnyObject>> =
         unsafe { &*std::ptr::from_ref(&*attachments).cast() };
-    let value = attachments.firstObject()?.objectForKey(key)?;
-    value.downcast().ok()
+    attachments.firstObject()?.objectForKey(key)
 }
 
-/// `None` if nothing new is shown.
-fn new_picture(sample: &CMSampleBuffer) -> Option<Captured> {
+fn number(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<NSNumber>> {
+    info(sample, key)?.downcast().ok()
+}
+
+/// `None` if there is anything we do not understand.
+fn dirty(sample: &CMSampleBuffer) -> Option<Vec<Area>> {
+    // SAFETY: an immutable string constant exported by ScreenCaptureKit.
+    let key = unsafe { SCStreamFrameInfoDirtyRects };
+    let rects = info(sample, key)?.downcast::<NSArray>().ok()?;
+    areas(&rects)
+}
+
+/// Apple documents an `NSValue` for each, but describes other rectangles of a frame with dictionaries.
+fn areas(rects: &NSArray) -> Option<Vec<Area>> {
+    let area = |rect: Retained<AnyObject>| {
+        let rect = match rect.downcast::<NSValue>() {
+            Ok(value) => value.get_rect()?,
+            Err(other) => {
+                let entries = other.downcast::<NSDictionary>().ok()?;
+                let mut rect = CGRect::ZERO;
+                // SAFETY: NSDictionary and CFDictionary are toll-free bridged, and `rect` can be written to.
+                let is_rect = unsafe {
+                    let entries = &*Retained::as_ptr(&entries).cast::<CFDictionary>();
+                    cg::CGRectMakeWithDictionaryRepresentation(Some(entries), &raw mut rect)
+                };
+                is_rect.then_some(rect)?
+            }
+        };
+        Some(Area::around(rect))
+    };
+    rects.iter().map(area).collect()
+}
+
+/// `None` if nothing new is shown. `follows` says whether we know the picture before this one.
+fn new_picture(sample: &CMSampleBuffer, follows: &AtomicBool) -> Option<Captured> {
     // SAFETY: immutable string constants exported by ScreenCaptureKit.
     let (status, time) = unsafe { (SCStreamFrameInfoStatus, SCStreamFrameInfoDisplayTime) };
-    if SCFrameStatus(number(sample, status)?.as_isize()) != SCFrameStatus::Complete {
-        return None;
+    let status = number(sample, status).map(|status| SCFrameStatus(status.as_isize()));
+    match status {
+        Some(SCFrameStatus::Complete) => {}
+        // Nothing has changed.
+        Some(SCFrameStatus::Idle) => return None,
+        _ => {
+            follows.store(false, Ordering::Relaxed);
+            return None;
+        }
     }
+    let follows = follows.swap(true, Ordering::Relaxed);
     let ticks = number(sample, time).map(|time| time.as_u64());
     Some(Captured {
         sample: sample.retain(),
@@ -141,6 +222,7 @@ fn new_picture(sample: &CMSampleBuffer) -> Option<Captured> {
             // SAFETY: both only convert numbers.
             unsafe { CMClock::make_host_time_from_system_units(ticks).seconds() }
         }),
+        dirty: dirty(sample).filter(|_| follows),
     })
 }
 
@@ -149,7 +231,7 @@ type Handler = Box<dyn Fn(Event) + Send + Sync>;
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and Receiver does not implement Drop.
     #[unsafe(super(NSObject))]
-    #[ivars = Handler]
+    #[ivars = (Handler, AtomicBool)]
     struct Receiver;
 
     // SAFETY: NSObjectProtocol has no safety requirements.
@@ -159,8 +241,9 @@ define_class!(
     unsafe impl SCStreamOutput for Receiver {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn output(&self, _stream: &SCStream, sample: &CMSampleBuffer, _kind: SCStreamOutputType) {
-            if let Some(picture) = new_picture(sample) {
-                self.ivars()(Event::Frame(picture));
+            let (handler, follows) = self.ivars();
+            if let Some(picture) = new_picture(sample, follows) {
+                handler(Event::Frame(picture));
             }
         }
     }
@@ -169,7 +252,7 @@ define_class!(
     unsafe impl SCStreamDelegate for Receiver {
         #[unsafe(method(stream:didStopWithError:))]
         fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            self.ivars()(Event::Stopped(failure(error)));
+            self.ivars().0(Event::Stopped(failure(error)));
         }
     }
 );
@@ -212,10 +295,16 @@ impl Capture {
             .collect();
         let apps = NSArray::from_retained_slice(&apps);
         let (width, height) = display::pixels(id).context("the display has no size")?;
-        let receiver = Receiver::alloc().set_ivars(Box::new(handler) as Handler);
+        let receiver =
+            Receiver::alloc().set_ivars((Box::new(handler) as Handler, AtomicBool::new(false)));
         // SAFETY: plain NSObject init on a freshly allocated object.
         let receiver: Retained<Receiver> = unsafe { msg_send![super(receiver), init] };
-        let queue = DispatchQueue::new("remote-desktop.capture", DispatchQueueAttr::SERIAL);
+        let urgent = DispatchQueueAttr::with_qos_class(
+            DispatchQueueAttr::SERIAL,
+            DispatchQoS::UserInteractive,
+            0,
+        );
+        let queue = DispatchQueue::new("remote-desktop.capture", Some(&urgent));
         // SAFETY: all arguments are live objects of the declared types, and the color space name is an immutable
         // constant. `receiver` and `queue` are kept in `Self`, so they outlive the stream.
         let stream = unsafe {
@@ -319,4 +408,33 @@ fn shareable_content() -> Result<Retained<SCShareableContent>> {
         .recv_timeout(REPLY_TIMEOUT)
         .context("ScreenCaptureKit did not answer")?
         .context("the agent may not record the screen")
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_core_foundation::{CGPoint, CGSize};
+
+    use super::*;
+
+    #[test]
+    fn understands_both_ways_to_describe_an_area() {
+        let rect = CGRect::new(CGPoint::new(10.5, 20.0), CGSize::new(30.0, 40.2));
+        let expected = Area {
+            x: 10,
+            y: 20,
+            width: 31,
+            height: 41,
+        };
+        let value: Retained<AnyObject> = NSValue::new(rect).into();
+        let entries = cg::CGRectCreateDictionaryRepresentation(rect);
+        // SAFETY: CFDictionary and NSDictionary are toll-free bridged.
+        let entries: Retained<AnyObject> =
+            unsafe { Retained::retain(CFRetained::as_ptr(&entries).as_ptr().cast()).unwrap() };
+        let both = NSArray::from_retained_slice(&[value, entries]);
+        assert_eq!(areas(&both), Some(vec![expected; 2]));
+        // Something else means that we know nothing.
+        let other: Retained<AnyObject> = NSString::from_str("all of it").into();
+        assert_eq!(areas(&NSArray::from_retained_slice(&[other])), None);
+        assert_eq!(areas(&NSArray::new()), Some(Vec::new()));
+    }
 }

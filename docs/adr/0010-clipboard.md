@@ -1,8 +1,8 @@
 # ADR 0010: Copying between the Macs
 
 - **Status:** built on 2026-12-14, text first, then pictures and files. Pictures and files are tested between two programs on one
-  Mac. A file pasted from the MacBook to the Mac mini with Finder works. The other direction failed because of Universal Clipboard,
-  and is not tried again yet
+  Mac. A file pasted from the MacBook to the Mac mini with Finder works. The other direction failed because of Universal Clipboard.
+  Decision 7 was corrected for that on 2026-12-25, and is not tried between two real Macs yet
 - **Dragging files:** see [ADR 0013](0013-dragging-files.md)
 - **Code:** `crates/clipboard`, the same for host and viewer, and `mac-sys::clipboard`
 
@@ -27,9 +27,9 @@
    pass it on.
 7. **Universal Clipboard does not get in the way.** If both Macs belong to the same Apple Account and are near each other, it brings
    what you copied a second time, 1 to 3 s after Porthole, and replaces what Porthole has offered. For files that failed between the
-   Mac mini and the MacBook. So for 15 s after an offer Porthole puts its own back, also while you are in another window. To do
-   that it looks only at the kinds of contents, never at the contents. Porthole never offers what Universal Clipboard has
-   brought: it may be the other Mac's own, which would then be replaced by a promise of itself.
+   Mac mini and the MacBook. So for 15 s after an offer Porthole puts its own back, also while you are in another window. What you
+   copy yourself always wins. Porthole never offers what Universal Clipboard has brought: it may be the other Mac's own, which would
+   then be replaced by a promise of itself. How that works is described below.
 8. **The log of `rdd` has the size and the direction, never the contents.** The agent's log also has the name, size and SHA-256 hash
    of each copied file. `shasum -a 256` shows the same hash.
 9. **It can be switched off** in Porthole's settings, for all hosts. This works at once, also during a session, and stops what is on
@@ -57,16 +57,53 @@
    time.
 9. **A clipboard history that reads every copy** also transfers the files, as if you had pasted them.
 
+### Universal Clipboard
+
+When Universal Clipboard has something from the other Mac, macOS's clipboard service only knows that there is something. When the
+first program asks what kinds of contents it has, the service asks the other Mac, for up to 10 s, and until then it answers no
+program at all. An app that pastes meanwhile gets nothing, and Porthole cannot put its own back. Until 2026-12-25 Porthole's viewer
+probably was that first program itself.
+
+1. **Porthole never asks for the kinds** of something from Universal Clipboard. It asks the service whether the last thing copied on
+   this Mac is still the last one, which is answered at once. If it is, whatever is in front of it came from Universal Clipboard.
+   What Universal Clipboard has announced also stays valid below something that you copy after it. So both sides look at the
+   clipboard's number every 250 ms during the whole session, and remember which one was Universal Clipboard's.
+2. **It looks every 25 ms for 15 s after an offer**, because no notification of a change was found, and never on the main thread. That
+   has to be faster than you can switch to another app and paste.
+3. **It uses a private function of macOS**, `CFPasteboardGetIsGenerationLocalOnly`, with two more to reach the clipboard without the
+   main thread. They are looked up when Porthole starts, with all names in `mac-sys::clipboard::service`. If one is missing, counts
+   differently from AppKit or gives answers that we do not know, Porthole's log says which, and Porthole uses the old way:
+   it waits 2 s and then asks for the kinds.
+4. **When in doubt, your copy wins.** If the function gives an answer that we do not know, Porthole replaces nothing before the kinds
+   say that it came from another device.
+
+| macOS | Way |
+|---|---|
+| 27.3 | the quick one, checked |
+| 26.7.3, on GitHub's runner | not the quick one, as this macOS has no `CFPasteboardGetIsGenerationLocalOnly`. The test `two_macs` and Porthole's log say so |
+
+The old way puts Porthole's own back 2.3 s after the announcement, plus what the other Mac takes to answer, up to 10 s. Until then
+pasting gives nothing, or what Universal Clipboard has. Something that you copy within 15 s after an offer is offered to the other
+Mac 2 s later. The test `two_macs` runs both ways on every macOS, and `universal_clipboard`, with
+macOS's own service and a pretended other device, on macOS 27 and later.
+
 ## Limits
 
 - What you copy on an iPhone or iPad is not passed on.
-- For about 2 s after a copy on the other Mac, Universal Clipboard may have replaced it already and Porthole not yet put it back.
+- If another app, such as a clipboard history, asks for the kinds of what Universal Clipboard has brought within the about 25 ms
+  before Porthole has put its own back, pasting gives nothing until the other Mac has answered or 10 s are over. Porthole cannot
+  prevent that. Its log says when the clipboard did not answer for more than 0.5 s.
+- If something from Universal Clipboard and a copy of your own both came before Porthole looked, such as before you connected, it
+  cannot tell which is newer, and does not offer your copy. Copy it again.
 - At most 1000 files and folders at a time, with 200,000 files in them, and pictures of at most 256 MiB.
 - Resizing the window or losing the connection stops what is on its way. Pasting again after that needs copying again.
 - Shortening a file while it is copied stops the transfer.
 - macOS may ask once whether Porthole, or `Porthole Host`, may read the Desktop, Documents or Downloads folder.
 - Not at the login page or the lock screen, because the clipboard opens only after the login. A password has to be typed there.
 - A pasted password stays on the host's clipboard until something else is copied, even if the password manager clears yours.
+- Since 2026-12-24 Porthole wipes text from its own memory on both Macs as soon as it was sent or pasted, also when that stops
+  halfway, because it may be a password. It cannot wipe what macOS keeps of it: the clipboard itself and the buffers of its
+  sockets. Neither can it wipe quinn's buffers, in which the text lies for a moment while it is encrypted or decrypted.
 - At most 4 MiB of text. More cannot be pasted, and the log says so.
 - Once the connection has ended, what was copied on the other side can no longer be pasted.
 - macOS may ask whether Porthole, or `Porthole Host` on the host, may paste from other apps. Until somebody answers, the paste
@@ -91,4 +128,8 @@
 | A sender that stops early, sends too much, or says that something is missing | nothing is pasted, and nothing is left behind |
 | The viewer leaves while files are on their way | the agent still gets the message to lock the screen |
 | A viewer from before pictures and files | hears only of text |
+| Universal Clipboard brings something after an offer, and answers late, never or with an error (pretended, with macOS's own service) | Porthole's own is back within 50 ms of the announcement, 0.5 s at most is allowed, and it never asked for the kinds |
+| The same after something that you copied yourself, or that has nothing to do with an offer | stays, and Porthole does not ask |
+| Another app asks first, and the other device answers after 2 s | Porthole's windows go on, and its own is back after that |
+| Looking every 25 ms | about 1.3 % of one core during these 15 s, 0.5 % in Porthole and 0.8 % in macOS's clipboard service |
 | A program outside a login session, such as over SSH | an error instead of a crash |

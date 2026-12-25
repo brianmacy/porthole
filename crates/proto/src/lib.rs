@@ -5,8 +5,10 @@
 
 use std::{fmt, time::Duration};
 
+use bytes::{Buf, Bytes};
+
 /// The viewer must use this version, or at least [`OLDEST`].
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 /// Viewers that the host still understands, so that it can be updated first.
 pub const OLDEST: u16 = 3;
 /// The first version that has a [`Cursor`].
@@ -15,6 +17,8 @@ pub const WITH_CURSOR: u16 = 4;
 pub const WITH_FILES: u16 = 5;
 /// The first version that knows [`Clipboard::Drag`].
 pub const WITH_DRAGS: u16 = 6;
+/// The first version in which every [`Lane`] has a stream of its own.
+pub const WITH_LANES: u16 = 7;
 
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
@@ -103,7 +107,7 @@ pub struct Update {
     /// Counts up from 0 within a session.
     pub sequence: u64,
     /// Compressed change.
-    pub body: Vec<u8>,
+    pub body: Bytes,
 }
 
 /// What the host's mouse pointer looks like. The viewer draws it, so that it follows the hand at once.
@@ -134,7 +138,7 @@ impl Cursor {
         usize::from(self.width) * usize::from(self.height) * Self::PIXEL
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         let numbers = [self.width, self.height, self.x, self.y];
         let writer = numbers.iter().fold(Writer::new(CURSOR), |writer, number| {
             writer.put(&number.to_le_bytes())
@@ -307,8 +311,8 @@ pub enum Clipboard {
     Text {
         /// From the offer.
         number: u64,
-        /// Empty if it cannot be pasted any more.
-        text: String,
+        /// Empty if it cannot be pasted any more. Often a password, on its way from a password manager.
+        text: Secret,
     },
     /// Somebody pastes something large. Ends the transfer before.
     Get {
@@ -376,7 +380,9 @@ impl fmt::Debug for Clipboard {
                 contents,
             } => write!(f, "Offer({number}, private: {private}, {contents:?})"),
             Self::Fetch { number } => write!(f, "Fetch({number})"),
-            Self::Text { number, text } => write!(f, "Text({number}, {} bytes)", text.len()),
+            Self::Text { number, text } => {
+                write!(f, "Text({number}, {} bytes)", text.expose().len())
+            }
             Self::Get {
                 transfer,
                 number,
@@ -400,7 +406,7 @@ pub enum Bulk {
         /// From [`Clipboard::Get`].
         transfer: u64,
         /// At most [`Bulk::MAX_PIECE`].
-        bytes: Vec<u8>,
+        bytes: Bytes,
     },
     /// Nothing follows.
     Done {
@@ -541,7 +547,7 @@ pub enum FromAgent {
 pub struct Secret(zeroize::Zeroizing<String>);
 
 impl Secret {
-    /// The most bytes there may be.
+    /// The most bytes of a line that was typed.
     pub const MAX: usize = 1024;
 
     /// Takes `text` over.
@@ -552,6 +558,18 @@ impl Secret {
     /// The text itself.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<zeroize::Zeroizing<String>> for Secret {
+    fn from(text: zeroize::Zeroizing<String>) -> Self {
+        Self(text)
+    }
+}
+
+impl From<Secret> for zeroize::Zeroizing<String> {
+    fn from(secret: Secret) -> Self {
+        secret.0
     }
 }
 
@@ -569,12 +587,89 @@ pub trait Message: Sized {
     /// Reads the contents of a message.
     fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error>;
 
-    /// The whole message with its header.
-    fn encode(&self) -> Vec<u8>;
+    /// The whole message with its header, in two parts: the second is shared with the message and not copied, and may be empty.
+    fn parts(&self) -> (Vec<u8>, Bytes);
 
-    /// Whether the message may hold a password, so that whoever sends it wipes what [`Message::encode`] returns.
-    fn is_secret(&self) -> bool {
-        false
+    /// The whole message with its header.
+    fn encode(&self) -> Vec<u8> {
+        let (mut bytes, body) = self.parts();
+        bytes.extend_from_slice(&body);
+        bytes
+    }
+}
+
+/// Whether messages of this kind may hold a password, so that whoever sends one wipes the first of its [`Message::parts`], and
+/// whoever passes it on wipes all of it.
+pub fn is_secret(kind: u8) -> bool {
+    [TYPED, CLIPBOARD_TEXT].contains(&kind)
+}
+
+/// Messages that never wait behind those of another lane. On the network each lane has a stream of its own; between the daemon
+/// and the agent the first lane goes first. Within a lane everything stays in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// What the user does, and everything else that is small. The clipboard's offers are here, so that the host knows of new
+    /// text before the keys that paste it.
+    Main,
+    /// Updates, and which of them are shown.
+    Pictures,
+    /// Text from a clipboard, up to 4 MB.
+    Text,
+    /// [`Bulk`].
+    Bulk,
+}
+
+impl Lane {
+    /// All of them, the most urgent first.
+    pub const ALL: [Self; 4] = [Self::Main, Self::Pictures, Self::Text, Self::Bulk];
+
+    /// Where messages of this kind belong.
+    pub fn of(kind: u8) -> Self {
+        match kind {
+            UPDATE | SHOWN => Self::Pictures,
+            CLIPBOARD_TEXT => Self::Text,
+            BULK_PIECE | BULK_DONE => Self::Bulk,
+            _ => Self::Main,
+        }
+    }
+
+    /// The first byte of its stream.
+    pub fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// The lane whose stream starts with this.
+    pub fn from_number(number: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|lane| lane.number() == number)
+    }
+}
+
+/// What the daemon can tell about a message that it passes on without opening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passed {
+    /// So many bytes of text.
+    Text(usize),
+    /// So many bytes of something large.
+    Piece(usize),
+    /// Something large has ended.
+    Done {
+        /// Otherwise something is missing.
+        whole: bool,
+    },
+}
+
+impl Passed {
+    /// `None` if there is nothing to tell.
+    pub fn of(kind: u8, contents: &[u8]) -> Option<Self> {
+        let rest = contents.len().checked_sub(8)?;
+        match kind {
+            CLIPBOARD_TEXT => Some(Self::Text(rest)),
+            BULK_PIECE => Some(Self::Piece(rest)),
+            BULK_DONE => Some(Self::Done {
+                whole: contents.last() == Some(&1),
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -653,11 +748,16 @@ impl Writer {
         self.put(&text.as_bytes()[..end])
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(self) -> (Vec<u8>, Bytes) {
+        self.finish_with(&Bytes::new())
+    }
+
+    /// `body` belongs to the message too, but is not copied.
+    fn finish_with(mut self, body: &Bytes) -> (Vec<u8>, Bytes) {
         // Our own messages are far below 4 GB; the reader's limit refuses anything too long.
-        let length = u32::try_from(self.0.len() - HEADER).unwrap_or(u32::MAX);
+        let length = u32::try_from(self.0.len() - HEADER + body.len()).unwrap_or(u32::MAX);
         self.0[1..HEADER].copy_from_slice(&length.to_le_bytes());
-        self.0
+        (self.0, body.clone())
     }
 }
 
@@ -714,19 +814,24 @@ fn secret(contents: Vec<u8>) -> Result<Secret, Error> {
 }
 
 impl Update {
-    fn encode(&self) -> Vec<u8> {
-        let writer = Writer::new(UPDATE).put(&self.sequence.to_le_bytes());
-        writer.put(&self.body).finish()
+    fn parts(&self) -> (Vec<u8>, Bytes) {
+        Writer::new(UPDATE)
+            .put(&self.sequence.to_le_bytes())
+            .finish_with(&self.body)
     }
 
-    fn decode(mut contents: Vec<u8>) -> Result<Self, Error> {
-        let sequence = Reader(&contents).u64()?;
-        contents.drain(..8);
-        Ok(Self {
-            sequence,
-            body: contents,
-        })
+    fn decode(contents: Vec<u8>) -> Result<Self, Error> {
+        let (sequence, body) = numbered(contents)?;
+        Ok(Self { sequence, body })
     }
+}
+
+/// A number, and what follows it, which is not copied.
+fn numbered(contents: Vec<u8>) -> Result<(u64, Bytes), Error> {
+    let number = Reader(&contents).u64()?;
+    let mut rest = Bytes::from(contents);
+    rest.advance(size_of::<u64>());
+    Ok((number, rest))
 }
 
 impl Input {
@@ -903,8 +1008,9 @@ impl Clipboard {
             DRAG_END => Self::DragEnd,
             CLIPBOARD_TEXT => {
                 let number = reader.u64()?;
+                // Stays in the same place, which is wiped to its end.
                 contents.drain(..8);
-                let text = text(contents)?;
+                let text = secret(contents)?;
                 return Ok(Self::Text { number, text });
             }
             _ => return Err(Error::UnknownKind(kind)),
@@ -958,9 +1064,13 @@ impl Clipboard {
                 })
             }
             Self::DragEnd => Writer::new(DRAG_END),
-            Self::Text { number, text } => Writer::new(CLIPBOARD_TEXT)
-                .put(&number.to_le_bytes())
-                .put(text.as_bytes()),
+            // With room for all of it, so that the text is never moved and left behind.
+            Self::Text { number, text } => {
+                let text = text.expose().as_bytes();
+                Writer::sized(CLIPBOARD_TEXT, 8 + text.len())
+                    .put(&number.to_le_bytes())
+                    .put(text)
+            }
         }
     }
 }
@@ -974,18 +1084,15 @@ impl Message for Bulk {
         })
     }
 
-    fn decode(kind: u8, mut contents: Vec<u8>) -> Result<Self, Error> {
-        let mut reader = Reader(&contents);
-        let transfer = reader.u64()?;
+    fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
         match kind {
             BULK_PIECE => {
-                contents.drain(..8);
-                Ok(Self::Piece {
-                    transfer,
-                    bytes: contents,
-                })
+                let (transfer, bytes) = numbered(contents)?;
+                Ok(Self::Piece { transfer, bytes })
             }
             BULK_DONE => {
+                let mut reader = Reader(&contents);
+                let transfer = reader.u64()?;
                 let whole = reader.bool()?;
                 reader.finish(Self::Done { transfer, whole })
             }
@@ -993,16 +1100,16 @@ impl Message for Bulk {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         match self {
             Self::Piece { transfer, bytes } => Writer::new(BULK_PIECE)
                 .put(&transfer.to_le_bytes())
-                .put(bytes),
+                .finish_with(bytes),
             Self::Done { transfer, whole } => Writer::new(BULK_DONE)
                 .put(&transfer.to_le_bytes())
-                .put(&[(*whole).into()]),
+                .put(&[(*whole).into()])
+                .finish(),
         }
-        .finish()
     }
 }
 
@@ -1037,7 +1144,7 @@ impl Message for FromViewer {
         reader.finish(message)
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         match self {
             Self::Code { proof } => Writer::new(CODE).put(proof),
             Self::Hello { version, size } => {
@@ -1080,11 +1187,11 @@ impl Message for ToViewer {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         match self {
             Self::Welcome { size } => Writer::new(WELCOME).size(*size).finish(),
-            Self::Update(update) => update.encode(),
-            Self::Cursor(cursor) => cursor.encode(),
+            Self::Update(update) => update.parts(),
+            Self::Cursor(cursor) => cursor.parts(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
             Self::Goodbye { reason } => Writer::new(GOODBYE).text(reason).finish(),
@@ -1134,7 +1241,7 @@ impl Message for ToAgent {
         reader.finish(message)
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         match self {
             Self::Start {
                 size,
@@ -1150,7 +1257,7 @@ impl Message for ToAgent {
             Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
-            Self::Bulk(bulk) => return bulk.encode(),
+            Self::Bulk(bulk) => return bulk.parts(),
         }
         .finish()
     }
@@ -1192,15 +1299,15 @@ impl Message for FromAgent {
         }
     }
 
-    fn encode(&self) -> Vec<u8> {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
         match self {
             Self::Started { size } => Writer::new(STARTED).size(*size).finish(),
             Self::Open => Writer::new(OPEN).finish(),
-            Self::Update(update) => update.encode(),
-            Self::Cursor(cursor) => cursor.encode(),
+            Self::Update(update) => update.parts(),
+            Self::Cursor(cursor) => cursor.parts(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
-            Self::Bulk(bulk) => bulk.encode(),
+            Self::Bulk(bulk) => bulk.parts(),
             Self::Failed { reason } => Writer::new(GOODBYE).text(reason).finish(),
             // All of it, so that the password is never moved and left behind.
             Self::Typed(secret) => {
@@ -1211,10 +1318,6 @@ impl Message for FromAgent {
                     .finish()
             }
         }
-    }
-
-    fn is_secret(&self) -> bool {
-        matches!(self, Self::Typed(_))
     }
 }
 
@@ -1254,8 +1357,51 @@ mod tests {
     fn update() -> Update {
         Update {
             sequence: 7,
-            body: vec![1, 2, 3],
+            body: vec![1, 2, 3].into(),
         }
+    }
+
+    #[test]
+    fn every_lane_has_a_number_and_large_things_have_their_own() {
+        for lane in Lane::ALL {
+            assert_eq!(Lane::from_number(lane.number()), Some(lane));
+        }
+        assert_eq!(Lane::from_number(4), None);
+        let lane = |message: FromAgent| Lane::of(message.encode()[0]);
+        let text = Secret::new("a copied line".to_owned());
+        let bytes = Bytes::from_static(b"piece");
+        let (transfer, number) = (1, 1);
+        let text = FromAgent::Clipboard(Clipboard::Text { number, text });
+        let piece = FromAgent::Bulk(Bulk::Piece { transfer, bytes });
+        assert_eq!(lane(FromAgent::Update(update())), Lane::Pictures);
+        assert_eq!(lane(text), Lane::Text);
+        assert_eq!(lane(piece), Lane::Bulk);
+        assert_eq!(lane(FromAgent::ClipboardReady), Lane::Main);
+        // Before the keys that paste it.
+        let offer = FromViewer::Clipboard(offer(Contents::TEXT)).encode();
+        let key = FromViewer::Input(Input::Release).encode();
+        assert_eq!(Lane::of(offer[0]), Lane::Main);
+        assert_eq!(Lane::of(key[0]), Lane::Main);
+    }
+
+    #[test]
+    fn a_message_that_is_passed_on_tells_only_its_length() {
+        let of = |message: ToAgent| {
+            let bytes = message.encode();
+            Passed::of(bytes[0], &bytes[HEADER..])
+        };
+        let text = Secret::new("a copied line".to_owned());
+        let text = ToAgent::Clipboard(Clipboard::Text { number: 1, text });
+        assert_eq!(of(text), Some(Passed::Text(13)));
+        let (transfer, bytes) = (1, Bytes::from_static(b"piece"));
+        let piece = ToAgent::Bulk(Bulk::Piece { transfer, bytes });
+        assert_eq!(of(piece), Some(Passed::Piece(5)));
+        for whole in [true, false] {
+            let done = ToAgent::Bulk(Bulk::Done { transfer, whole });
+            assert_eq!(of(done), Some(Passed::Done { whole }));
+        }
+        assert_eq!(of(ToAgent::Shown { sequence: 1 }), None);
+        assert_eq!(Passed::of(CLIPBOARD_TEXT, &[1]), None);
     }
 
     #[test]
@@ -1328,7 +1474,7 @@ mod tests {
             Clipboard::Fetch { number: u64::MAX },
             Clipboard::Text {
                 number: 5,
-                text: "é\n".into(),
+                text: Secret::new("é\n".to_owned()),
             },
         ];
         for clipboard in clipboards {
@@ -1340,7 +1486,7 @@ mod tests {
         let bulks = [
             Bulk::Piece {
                 transfer: 1,
-                bytes: vec![7; Bulk::MAX_PIECE],
+                bytes: vec![7; Bulk::MAX_PIECE].into(),
             },
             Bulk::Done {
                 transfer: 1,
@@ -1396,12 +1542,16 @@ mod tests {
     fn a_typed_line_is_secret_and_whole() {
         let longest = "ü".repeat(Secret::MAX / 2);
         let typed = FromAgent::Typed(Secret::new(longest));
-        assert!(typed.is_secret());
         // Never moved while it is written.
         let bytes = typed.encode();
         assert_eq!(bytes.capacity(), HEADER + Secret::MAX);
+        assert!(is_secret(bytes[0]));
         survives(typed);
-        assert!(!FromAgent::Open.is_secret());
+        let text = Secret::new("a copied line".to_owned());
+        let text = FromViewer::Clipboard(Clipboard::Text { number: 1, text }).encode();
+        assert_eq!(text.capacity(), text.len());
+        assert!(is_secret(text[0]));
+        assert!(!is_secret(FromAgent::Open.encode()[0]));
         assert_eq!(
             FromAgent::decode(TYPED, vec![0xff, b'a']),
             Err(Error::Malformed)
@@ -1505,7 +1655,7 @@ mod tests {
     fn logs_never_show_a_key_or_what_was_copied() {
         let text = Clipboard::Text {
             number: 5,
-            text: "secret".into(),
+            text: Secret::new("secret".to_owned()),
         };
         assert_eq!(
             format!("{:?}", ToViewer::Clipboard(text)),

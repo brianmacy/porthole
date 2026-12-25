@@ -18,6 +18,30 @@
 5. No session resumption and no early data, so every connection proves both keys.
 6. The host asks the Tailscale allowlist before it starts any cryptography.
 
+7. **Nothing small waits behind anything large** (added 2026-12-23, version 7 of the messages). Four lanes have a QUIC stream each,
+   the most urgent first:
+
+   | Lane | To the host | To the viewer |
+   |---|---|---|
+   | Main, the stream of the hello | keys and mouse, what was copied, small messages of the clipboard | pointer shapes, small messages |
+   | Pictures | which updates are shown | updates |
+   | Text | a clipboard's text, up to 4 MB | the same |
+   | Bulk | pictures and files from the clipboard | the same |
+
+   What was copied stays in the lane of the keys, so that the host knows of it before the keys that paste it. Every stream but the
+   first starts with the number of its lane. The daemon and the agent share one socket, where each side sends the most urgent
+   message that waits. One that has begun is not interrupted, which for the longest text means a millisecond or two.
+   The daemon passes everything outside the main lane on as it came, after checking its length.
+
+   Priorities alone are not enough: once text fills QUIC's congestion window, a key waits for a confirmation, a whole round trip. So
+   what is written to the main lane may go one datagram over the window, once until the next confirmation, and counts as on its way
+   like any other. TCP may send up to two segments over its window in a similar case (RFC 3042). At 50 Mbit/s, 20 ms there and back
+   and 2% loss, a key behind 4 MB of text took 34 ms (median) without it, and 13 ms with it, as on an idle connection. Keeping one
+   datagram of the window free instead made keys as fast, but text took 7% longer.
+
+   Both sides agree on this with the protocol name of TLS: `rdd/2`, or `rdd/1` with an app from before, which gets everything but
+   Bulk on one stream, as it always did. So either Mac can be updated first.
+
 ## Results
 
 | Connect to first answer, 50 connections each | p50 | p95 | Worst | Bytes sent + received |

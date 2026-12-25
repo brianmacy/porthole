@@ -47,7 +47,12 @@ end of a TCP connection inside the Mac, at `::1`, or at `127.0.0.1` if `::1` fai
   that trust only `127.0.0.1` do not, unless `::1` failed, which `rd-ssh` logs. sshd cannot be shown the real address: without an IP
   address macOS ends the session at its audit step, `fe80::1` on the loopback interface cannot connect without a listening socket,
   and the device's own address on the loopback interface would change this Mac's network.
-- One device can have 8 connections and all together 20. One whose other side is gone for 3 minutes ends.
+- One device can have 8 connections and all together 20. If there is no room, a new one takes the place of the one that has been
+  silent the longest, of its own device or, if all 20 are taken, of any. Only one that has sent nothing for 3 minutes has to go. A
+  client that is there answers `sshd` every minute, so a session in use or idle is never replaced.
+- **What ends a session:** a client that does not answer for 15 minutes, a new connection that needs its place as above, and a restart
+  of `rdd`, for an update or by Apply Settings. Up to 0.1.8 `sshd` gave up a silent client after 4 minutes, so a Mac that had slept
+  for longer lost its sessions (issue 74).
 - Removing a user from the list ends their connections, because Apply Settings restarts `rdd`. Removing their device from the tailnet
   ends them too.
 - An ordinary `shutdown` by an administrator, a crash or a power failure still end at the disk password.
@@ -71,6 +76,7 @@ end of a TCP connection inside the Mac, at `::1`, or at `127.0.0.1` if `::1` fai
 | On the mini: the host's key unreadable, the list of devices broken, something in place of the agent's socket, sshd's public key missing, the folder `run` missing | SSH through the node works each time. The screen comes back by itself within about 10 s of the repair, or is not affected |
 | On the mini, without a screen and with FileVault on: `restart.sh` over SSH through the node | nobody had to touch the Mac. The node was back 16 s after macOS had started, with SSH and the agent at the login page |
 | On the mini, with "Block all incoming connections" on: SSH and `scp` through the node, an open session and a new one | all work, the open session directly and not through DERP. macOS's own SSH port is closed |
+| On the MacBook, through two whole test nodes, `rd-ssh` and macOS's `sshd`, with the client paused as if it slept (2026-12-24) | `sshd` as in 0.1.8: goes on after 150 s and 210 s, ended after 241 s. As now: goes on after 10 and 14 minutes, ended after 901 s |
 | Log in with a password on the mini | open |
 
 ## Not chosen

@@ -26,6 +26,7 @@ What comes next for connections from away is in the [connectivity plan](connecti
 | `host` | who may connect to a Mac and how its service is doing, for the service and the app's settings |
 | `tailnet` | the Tailscale node and the allowlist. Uses our [fork of tailscale-rs](https://github.com/brianmacy/tailscale-rs) |
 | `mac-sys` | every macOS call, and the only `unsafe` code |
+| `bench` | a whole session in one program, to measure it. See [Measuring](#measuring) |
 
 ## Building
 
@@ -113,6 +114,35 @@ drawn window frame, are the pictures in the README.
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
 
+### Measuring
+
+```bash
+cargo bench -p bench                  # about 2 minutes, best with nothing else running
+cargo bench -p bench -- busy lossy    # only some parts: here, busy, away, lossy, texts
+cargo test -p bench --test limits     # what a session may cost, also in CI
+```
+
+Both run the agent's pipeline, the daemon, QUIC over this Mac's own network, and the viewer up to Metal in one program, as in the
+product. A screen that draws itself takes the place of macOS's capture, and no window opens. The benchmark prints the time from a key
+press to the changed pixel and from a changed screen to its display, processor time, kernel calls and memory for each, and the same
+through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500 datagrams lost, and keys also with one of 50 lost.
+`texts` measures how long 4 MB of text take through that network. `busy` measures while two other programs for each core take all the processor time they get.
+
+Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
+memory a key, a scroll step and a switched window take. Its limits of memory are so close that one more copy of each
+update fails it. Raise a limit only on purpose.
+
+The daemon serves the benchmark without a tailnet, and lets its viewer in by itself. That code is behind the feature `serve-here`, which
+only `bench` turns on. Cargo then turns it on for everything it builds together with `bench`, so a release is built with
+`--exclude bench`. A daemon that has the feature refuses to run, and `package/check-serve-here.sh` finds it, as it does the pretended clipboard that only tests use (the feature `pretend` of `mac-sys`); `build.sh` and CI run that.
+
+### Private calls of macOS
+
+Releases on GitHub and Homebrew are built with `viewer/private-udp` and `daemon/private-udp`. The viewer's quinn then sends and receives
+several datagrams with one call of the kernel, and the host's Tailscale node sends them so, through `sendmsg_x` and `recvmsg_x`, which are
+private on macOS. Apple's App Store refuses such apps, so both features are off by default, and a build for the App Store must stay
+without them. `package/check-private-calls.sh` checks that; `build.sh` and CI run it.
+
 ### Taillight
 
 The viewer asks the Tailscale apps that `tailnet.ask` in [config/viewer.yaml](../config/viewer.yaml) names, in that order, and
@@ -122,7 +152,7 @@ through its library (`taillight-client`). The second needs the `taillight` featu
 
 ```bash
 cargo test -p viewer --features taillight
-FEATURES=viewer/taillight package/build.sh
+FEATURES=viewer/taillight,viewer/private-udp,daemon/private-udp package/build.sh   # as a release
 ```
 
 The library asks Taillight's extension over XPC, on its Mach service, which answers only programs signed by its team
@@ -141,6 +171,7 @@ Taillight's extension.
 | `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
 | `crashes_in_a_task` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
+| `crates/clipboard/tests/universal_clipboard.rs` | a login session too. It runs macOS's own clipboard service inside the test, with Apple's functions for that, and does not touch your clipboard | does nothing there, and prints `NOT TESTED: checked on macOS 27 only`: those functions may differ on GitHub's macOS 26 runner. There `two_macs.rs` checks how Porthole gets along with Universal Clipboard, in the old way only, as macOS 26.7.3 has no `CFPasteboardGetIsGenerationLocalOnly`. If a newer macOS lacks those functions, the test passes and prints `NOT TESTED` too. If it lacks what Porthole's quick way needs, the test checks the old way only, and prints `THE QUICK WAY IS NOT TESTED` with the reason |
 
 Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the three that are ignored are marked
 with their reason in the code, and the table above is the list.

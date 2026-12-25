@@ -32,6 +32,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// The same, but with its files in `folder`.
+    #[cfg(feature = "serve-here")]
+    pub fn within(self, folder: &std::path::Path) -> Self {
+        Self {
+            file: folder.join("devices.yaml"),
+            new_code: folder.join("new-code.yaml"),
+            ..self
+        }
+    }
+
     fn seconds(&self) -> u64 {
         u64::from(self.new_code_minutes) * 60
     }

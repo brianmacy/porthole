@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clipboard::{Clipboard, Look, Progress};
+use clipboard::{Clipboard, Progress};
 use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
@@ -20,9 +20,9 @@ use mac_sys::{
     drag::{self, Offer},
     window::{Answers, Event, Message, Painter, Question, Window},
 };
-use mux::{Code, HOST_NAME, Identity, Keys, Transport};
-use proto::{FromViewer, Input, Size, ToViewer, Update, VERSION};
-use quinn::{Connection, ConnectionError, Endpoint, SendStream};
+use mux::{Code, HOST_NAME, Identity, Keys, Lanes, Packed, Transport};
+use proto::{FromViewer, Input, Lane, Size, ToViewer, Update};
+use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
     task::spawn_blocking,
@@ -38,6 +38,9 @@ use crate::{
 /// For the first answer of a host.
 const PATIENCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
+/// The longest wait before the next try with a host that answers but cannot show anything. Each one is twice as long as the one
+/// before.
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 /// The window counts as resized when its size has not changed for this long.
 const RESIZED: Duration = Duration::from_millis(300);
 /// Connections that end sooner than this did not work, even if there was a picture.
@@ -54,8 +57,11 @@ const WORTH_TELLING: u64 = 10_000_000;
 const TELL_EVERY: Duration = Duration::from_millis(500);
 /// How long the title says that copying has failed.
 const TELL_FAILURE: Duration = Duration::from_secs(10);
-/// How often to ask Tailscale how the host is reached. Also before the first time, since a direct way takes a moment to find.
-const ASK_WAY_EVERY: Duration = Duration::from_secs(5);
+/// When to ask Tailscale how the host is reached, for the first time and after each new answer, since a direct way takes a moment
+/// to find. Tailscale's app has to be asked by starting a program, so while the answer stays the same, each wait is twice as long
+/// as the one before, up to [`ASK_WAY_AT_LEAST`].
+const ASK_WAY: Duration = Duration::from_secs(5);
+const ASK_WAY_AT_LEAST: Duration = Duration::from_secs(80);
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
 
@@ -258,6 +264,8 @@ async fn run(
     let mut code = None;
     // Tries again in a row, after the last connection that worked.
     let mut retries = 0_u32;
+    // How often in a row the host said why it shows nothing.
+    let mut refusals = 0_u32;
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -337,8 +345,12 @@ async fn run(
                     }));
                 }
                 retries = if next == Next::Retry { retries + 1 } else { 0 };
+                refusals = if e.is::<Goodbye>() { refusals + 1 } else { 0 };
                 if next == Next::Retry {
-                    sleep(RETRY).await;
+                    let closed = async { !pressed(&mut events, &mut input).await };
+                    if timeout(wait(refusals), closed).await == Ok(true) {
+                        break;
+                    }
                 } else if pressed(&mut events, &mut input).await {
                     connecting(&name);
                 } else {
@@ -442,6 +454,11 @@ enum Next {
 /// no words.
 fn is_quiet(next: Next, retries: u32) -> bool {
     next == Next::Retry && retries == 0
+}
+
+/// How long to wait before the next try, after a host has said so many times in a row why it shows nothing.
+fn wait(refusals: u32) -> Duration {
+    SLOWEST_RETRY.min(RETRY * (1 << refusals.saturating_sub(1).min(8)))
 }
 
 /// Connections in a row that ended soon.
@@ -669,7 +686,7 @@ async fn show(
         mux::write(&mut to_host, &FromViewer::Code { proof }).await?;
     }
     let hello = FromViewer::Hello {
-        version: VERSION,
+        version: mux::version(connection),
         size,
     };
     mux::write(&mut to_host, &hello).await?;
@@ -688,39 +705,192 @@ async fn show(
 
     // Nothing typed before there was a picture may reach the host.
     while input.try_recv().is_ok() {}
-    let (to_painter, updates) = mpsc::channel(WAITING);
-    let (shown, confirmations) = mpsc::unbounded_channel();
-    let painting = spawn_blocking({
-        let painter = painter.clone();
-        move || paint(size, &mut painter.blocking_lock(), updates, &shown)
-    });
     let progress = sharing.clipboard.progress();
     let (clipboard, copied, bulk) = sharing.clipboard.connect();
-    let clipboard = &clipboard;
     let ready = &AtomicBool::new(false);
-    let incoming = async move {
+    let (send_way, way) = watch::channel(None);
+    let set_title = |title: &str| window.set_title(title);
+    let front = Front {
+        window,
+        sharing,
+        clipboard: &clipboard,
+        ready,
+    };
+    let streams = Streams {
+        connection,
+        to_host,
+        from_host,
+    };
+    let desk = (&clipboard, copied, bulk);
+    tokio::select! {
+        result = streams.run(size, painter, &front, desk, input) => result,
+        never = share(&clipboard, sharing, ready, window) => match never {},
+        never = tell(set_title, &target.name, progress, way) => match never {},
+        never = follow_way(target, send_way) => match never {},
+    }
+}
+
+/// What the host says besides pictures.
+pub trait Listener {
+    /// The host's clipboard can be used from now on.
+    fn clipboard_ready(&self) -> impl Future<Output = ()> + Send;
+    /// The user drags files on the host.
+    fn dragged(&self, number: u64, items: &[proto::Item]);
+    /// The mouse pointer looks like this from now on.
+    fn pointer(&self, image: &Image) -> Result<()>;
+}
+
+/// The window of a session, and what belongs to it.
+struct Front<'a> {
+    window: &'a Window,
+    sharing: &'a Sharing,
+    clipboard: &'a clipboard::Connection,
+    ready: &'a AtomicBool,
+}
+
+impl Listener for Front<'_> {
+    /// What the user copied before they logged in, too.
+    async fn clipboard_ready(&self) {
+        self.ready.store(true, Ordering::Relaxed);
+        // Not in the condition, whose lock would be kept while waiting.
+        let on = *self.sharing.on.borrow();
+        if on {
+            self.clipboard.open(true).await;
+        }
+    }
+
+    fn dragged(&self, number: u64, items: &[proto::Item]) {
+        if *self.sharing.on.borrow() {
+            let offer = offer(&self.sharing.clipboard, number, items);
+            self.window.offer_files(Some(offer));
+        }
+    }
+
+    fn pointer(&self, image: &Image) -> Result<()> {
+        self.window.set_pointer(image)
+    }
+}
+
+/// Where the pictures go.
+pub trait Canvas: Send + 'static {
+    /// See [`Painter::start`].
+    fn start(&mut self, width: usize, height: usize) -> Result<()>;
+    /// See [`Painter::upload`].
+    fn upload(
+        &mut self,
+        at: (usize, usize),
+        size: (usize, usize),
+        bytes: &[u8],
+        stride: usize,
+    ) -> Result<()>;
+    /// See [`Painter::present`].
+    fn present(&mut self) -> Result<bool>;
+}
+
+impl Canvas for Painter {
+    fn start(&mut self, width: usize, height: usize) -> Result<()> {
+        self.start(width, height)
+    }
+
+    fn upload(
+        &mut self,
+        at: (usize, usize),
+        size: (usize, usize),
+        bytes: &[u8],
+        stride: usize,
+    ) -> Result<()> {
+        self.upload(at, size, bytes, stride)
+    }
+
+    fn present(&mut self) -> Result<bool> {
+        self.present()
+    }
+}
+
+/// A connection after the host's welcome.
+pub struct Streams<'a> {
+    /// For what has streams of its own.
+    pub connection: &'a Connection,
+    /// On which the hello went.
+    pub to_host: SendStream,
+    /// On which the welcome came.
+    pub from_host: RecvStream,
+}
+
+/// The clipboard during a connection, and what it sends.
+type Desk<'a> = (
+    &'a clipboard::Connection,
+    mpsc::UnboundedReceiver<proto::Clipboard>,
+    mpsc::Receiver<proto::Bulk>,
+);
+
+impl Streams<'_> {
+    /// Paints what arrives, and sends what the user does, until something fails.
+    pub async fn run<C: Canvas>(
+        self,
+        size: Size,
+        painter: &Arc<Mutex<C>>,
+        listener: &(impl Listener + Sync),
+        (clipboard, copied, bulk): Desk<'_>,
+        input: &mut mpsc::UnboundedReceiver<Event>,
+    ) -> Result<()> {
+        let Self {
+            connection,
+            mut to_host,
+            mut from_host,
+        } = self;
+        let (to_painter, updates) = mpsc::channel(WAITING);
+        let (shown, confirmations) = mpsc::unbounded_channel();
+        let painting = spawn_blocking({
+            let painter = painter.clone();
+            move || paint(size, &mut *painter.blocking_lock(), updates, &shown)
+        });
+        let incoming = Incoming {
+            to_painter,
+            listener,
+            clipboard,
+        };
+        let (lanes, [mut main, mut others @ ..]) = Lanes::on(connection);
+        let result: Result<()> = tokio::select! {
+            result = incoming.take_all(&mut from_host) => result,
+            // One for each lane.
+            result = incoming.take_another(connection) => result,
+            result = incoming.take_another(connection) => result,
+            result = incoming.take_another(connection) => result,
+            result = report(&lanes, confirmations, input, (clipboard, copied), size) => result,
+            result = main.send(&mut to_host) => result,
+            result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
+            result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
+        };
+        // The painter stops when there will be no more.
+        drop(incoming);
+        painting.await?.and(result)
+    }
+}
+
+/// Takes what the host sends, from several streams at once.
+struct Incoming<'a, L> {
+    to_painter: mpsc::Sender<Update>,
+    listener: &'a L,
+    clipboard: &'a clipboard::Connection,
+}
+
+impl<L: Listener + Sync> Incoming<'_, L> {
+    async fn take_all(&self, from: &mut RecvStream) -> Result<()> {
         loop {
-            match mux::read(&mut from_host).await? {
+            match mux::read(from).await? {
                 ToViewer::Update(update) => {
-                    if to_painter.send(update).await.is_err() {
+                    if self.to_painter.send(update).await.is_err() {
                         // The painter says why.
                         return Ok(());
                     }
                 }
-                // What the user copied before they logged in, too.
-                ToViewer::ClipboardReady => {
-                    ready.store(true, Ordering::Relaxed);
-                    if *sharing.on.borrow() {
-                        clipboard.open(true).await;
-                    }
-                }
+                ToViewer::ClipboardReady => self.listener.clipboard_ready().await,
                 ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                    if *sharing.on.borrow() {
-                        window.offer_files(Some(offer(&sharing.clipboard, number, &items)));
-                    }
+                    self.listener.dragged(number, &items);
                 }
-                ToViewer::Clipboard(message) => clipboard.receive(message).await,
-                ToViewer::Cursor(cursor) => window.set_pointer(&Image {
+                ToViewer::Clipboard(message) => self.clipboard.receive(message).await,
+                ToViewer::Cursor(cursor) => self.listener.pointer(&Image {
                     width: cursor.width,
                     height: cursor.height,
                     x: cursor.x,
@@ -731,25 +901,18 @@ async fn show(
                 ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
             }
         }
-    };
-    let pieces = async {
-        let mut from_host = connection.accept_uni().await?;
-        loop {
-            clipboard.receive_bulk(mux::read(&mut from_host).await?);
+    }
+
+    /// The next stream that the host opens.
+    async fn take_another(&self, connection: &Connection) -> Result<()> {
+        let (lane, mut from) = mux::accept(connection).await?;
+        if lane != Lane::Bulk {
+            return self.take_all(&mut from).await;
         }
-    };
-    let (send_way, way) = watch::channel(None);
-    let set_title = |title: &str| window.set_title(title);
-    let result: Result<()> = tokio::select! {
-        result = incoming => result,
-        result = report(&mut to_host, confirmations, input, (clipboard, copied), size) => result,
-        never = share(clipboard, sharing, ready, window) => match never {},
-        never = tell(set_title, &target.name, progress, way) => match never {},
-        never = follow_way(target, send_way) => match never {},
-        result = mux::send_bulk(connection, bulk) => result,
-        result = pieces => result,
-    };
-    painting.await?.and(result)
+        loop {
+            self.clipboard.receive_bulk(mux::read(&mut from).await?);
+        }
+    }
 }
 
 /// Files that the user drags on the host, for this Mac.
@@ -793,16 +956,28 @@ async fn share(
             }
         }
         let in_use = sharing.in_use.load(Ordering::Relaxed);
-        let how = if in_use { Look::Gently } else { Look::Keep };
-        clipboard.look(how).await;
+        if in_use {
+            clipboard.look().await;
+        } else {
+            clipboard.watch().await;
+        }
+    }
+}
+
+fn next_wait(last: Duration, is_new: bool) -> Duration {
+    if is_new {
+        ASK_WAY
+    } else {
+        ASK_WAY_AT_LEAST.min(last * 2)
     }
 }
 
 /// Asks again and again how the host is reached. Sends every answer, also if it is the same.
 async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infallible {
     let sources = tailnet::sources(&target.tailnet);
+    let mut wait = ASK_WAY;
     loop {
-        sleep(ASK_WAY_EVERY).await;
+        sleep(wait).await;
         let way = match tailnet::way(&sources, target.address.ip()).await {
             Ok(way) => way,
             Err(e) => {
@@ -811,6 +986,7 @@ async fn follow_way(target: &Target, send: watch::Sender<Option<Way>>) -> Infall
             }
         };
         let before = send.send_replace(way);
+        wait = next_wait(wait, way != before);
         if way != before {
             info!(?way, "the way to the host");
         }
@@ -884,7 +1060,7 @@ fn describe(progress: Progress) -> Option<String> {
 
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
-    to_host: &mut SendStream,
+    to_host: &Lanes,
     mut shown: mpsc::UnboundedReceiver<u64>,
     input: &mut mpsc::UnboundedReceiver<Event>,
     (clipboard, mut copied): (
@@ -894,22 +1070,23 @@ async fn report(
     size: Size,
 ) -> Result<()> {
     let mut scrolled = Scrolled::default();
+    let mut ahead = None;
     loop {
         let message = tokio::select! {
             // The host has to know about new text before the user can paste it.
             biased;
             Some(message) = copied.recv() => FromViewer::Clipboard(message),
-            event = input.recv() => {
+            event = next(input, &mut ahead) => {
                 let event = match event {
                     Some(Event::Entered) => {
-                        clipboard.look(Look::Now).await;
+                        clipboard.look().await;
                         continue;
                     }
                     Some(Event::FilesEntered(files, x, y)) => {
                         // The host takes them where the mouse is.
                         let at = translate(Event::Pointer(x, y), size, &mut scrolled);
                         if let Some(input) = at {
-                            mux::write(to_host, &FromViewer::Input(input)).await?;
+                            to_host.push(Packed::new(&FromViewer::Input(input)))?;
                         }
                         // Sent before whatever the user does next.
                         clipboard.drag(files).await;
@@ -932,8 +1109,30 @@ async fn report(
                 None => return Ok(()),
             },
         };
-        mux::write(to_host, &message).await?;
+        // Never waits, so that text does not hold up the keys.
+        to_host.push(Packed::new(&message))?;
     }
+}
+
+/// The next event. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
+async fn next(
+    input: &mut mpsc::UnboundedReceiver<Event>,
+    ahead: &mut Option<Event>,
+) -> Option<Event> {
+    let mut event = match ahead.take() {
+        Some(event) => event,
+        None => input.recv().await?,
+    };
+    while let Event::Pointer(..) = event {
+        match input.try_recv() {
+            Ok(newer @ Event::Pointer(..)) => event = newer,
+            other => {
+                *ahead = other.ok();
+                break;
+            }
+        }
+    }
+    Some(event)
 }
 
 /// Parts of points that the host has not scrolled yet. Slow fingers move less than a whole one at a time.
@@ -1016,7 +1215,7 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
 /// Applies updates until there are no more. Skips ahead when several are waiting.
 fn paint(
     size: Size,
-    painter: &mut Painter,
+    painter: &mut impl Canvas,
     mut updates: mpsc::Receiver<Update>,
     shown: &mpsc::UnboundedSender<u64>,
 ) -> Result<()> {
@@ -1057,6 +1256,48 @@ mod tests {
     use mux::Side;
 
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_last_of_several_moves_counts() {
+        let (send, mut input) = mpsc::unbounded_channel();
+        let click = |down| Event::Button {
+            button: 0,
+            down,
+            clicks: 1,
+        };
+        for event in [
+            Event::Pointer(0.1, 0.1),
+            Event::Pointer(0.2, 0.2),
+            click(true),
+            Event::Pointer(0.3, 0.3),
+            Event::Pointer(0.4, 0.4),
+            click(false),
+        ] {
+            send.send(event).unwrap();
+        }
+        drop(send);
+        let mut ahead = None;
+        let mut heard = Vec::new();
+        while let Some(event) = next(&mut input, &mut ahead).await {
+            heard.push(match event {
+                Event::Pointer(x, _) => x,
+                Event::Button { down, .. } => f64::from(down),
+                _ => panic!("something else"),
+            });
+        }
+        // A click stays where the mouse was.
+        assert_eq!(heard, [0.2, 1.0, 0.4, 0.0]);
+    }
+
+    #[test]
+    fn asks_for_the_way_ever_less_often_until_it_changes() {
+        let mut wait = ASK_WAY;
+        let waits = [true, false, false, false, false, false, true].map(|is_new| {
+            wait = next_wait(wait, is_new);
+            wait.as_secs()
+        });
+        assert_eq!(waits, [5, 10, 20, 40, 80, 80, 5]);
+    }
 
     #[test]
     fn the_title_tells_only_of_large_things() {
@@ -1124,6 +1365,12 @@ mod tests {
 
         send_way.send_replace(Some(Way::Direct));
         assert_eq!(shown.recv().await.unwrap(), "attic");
+    }
+
+    #[test]
+    fn a_host_that_refuses_is_asked_less_and_less() {
+        let waits = [0, 1, 2, 3, 5, 6, u32::MAX].map(|refusals| wait(refusals).as_secs());
+        assert_eq!(waits, [1, 1, 2, 4, 16, 30, 30]);
     }
 
     #[test]

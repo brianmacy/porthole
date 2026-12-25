@@ -1,0 +1,639 @@
+//! A whole session in one program: the agent's pipeline, the daemon, QUIC, and the viewer up to Metal, all as in the product.
+//! Only the ends are ours: a screen that draws itself instead of macOS's capture, and a listener instead of the window.
+
+mod road;
+mod screen;
+
+use std::{
+    cell::Cell,
+    env, fs,
+    path::{Path, PathBuf},
+    process,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        mpsc as blocking,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use clipboard::Clipboard;
+use engine::Rect;
+use mac_sys::{
+    clipboard::Clipboard as Board,
+    cursor::Image,
+    heap::Counted,
+    usage::{self, Usage},
+    window::{Event, Painter},
+};
+use mux::{Buffered, HOST_NAME, Keys, Side, Socket, Transport};
+use proto::{
+    Bulk, Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Secret, Size, ToAgent,
+    ToViewer,
+};
+use quinn::Endpoint;
+use rd_agent::{Outgoing, Pipeline, Report};
+use rd_viewer::{Canvas, Listener, Streams};
+use rustix::time::{ClockId, clock_gettime};
+use tokio::{
+    net::UnixStream,
+    runtime::Runtime,
+    sync::{Notify, mpsc, oneshot, watch},
+    task::spawn_blocking,
+};
+
+use crate::screen::{Screen, Seen, Shot};
+pub use crate::{road::Road, screen::Change};
+
+#[global_allocator]
+static HEAP: Counted = Counted::new();
+
+/// Anything that takes longer than this has failed.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What has happened, all on the clock of [`mac_sys::now`].
+#[derive(Default)]
+struct Log {
+    seen: Mutex<Events>,
+    changed: Condvar,
+    /// Large contents that have arrived at the host, in bytes.
+    bulk: AtomicU64,
+    /// Seconds that drawing the screen took, which macOS and the apps do in the product.
+    drawing: Mutex<f64>,
+}
+
+#[derive(Default)]
+struct Events {
+    /// When each picture appeared on the host's screen. Their numbers count from 1.
+    displayed: Vec<f64>,
+    /// When each key reached the host, and the picture that shows it.
+    keys: Vec<(f64, u32)>,
+    /// When the viewer showed which picture.
+    shown: Vec<(f64, u32)>,
+    /// When the viewer got a new mouse pointer.
+    pointers: Vec<f64>,
+    /// When text arrived at the host.
+    texts: Vec<f64>,
+    /// Mouse moves that reached the host.
+    moves: u32,
+}
+
+impl Log {
+    fn events(&self) -> MutexGuard<'_, Events> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, change: impl FnOnce(&mut Events)) {
+        change(&mut self.events());
+        self.changed.notify_all();
+    }
+
+    /// Waits until `find` finds something.
+    fn wait<T>(&self, what: &str, find: impl Fn(&Events) -> Option<T>) -> Result<T> {
+        let started = Instant::now();
+        let mut events = self.events();
+        loop {
+            if let Some(found) = find(&events) {
+                return Ok(found);
+            }
+            let left = PATIENCE.checked_sub(started.elapsed());
+            let left = left.with_context(|| format!("{what} did not arrive"))?;
+            events = self
+                .changed
+                .wait_timeout(events, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// When a picture was shown that is at least as new as `number`.
+fn shown(events: &Events, number: u32) -> Option<f64> {
+    let found = events.shown.partition_point(|(_, shown)| *shown < number);
+    events.shown.get(found).map(|(at, _)| *at)
+}
+
+/// The viewer's painter, or none, and what it shows.
+struct Watching {
+    painter: Option<Painter>,
+    size: (usize, usize),
+    seen: Seen,
+    log: Arc<Log>,
+}
+
+impl Canvas for Watching {
+    fn start(&mut self, width: usize, height: usize) -> Result<()> {
+        self.size = (width, height);
+        self.painter
+            .as_mut()
+            .map_or(Ok(()), |painter| painter.start(width, height))
+    }
+
+    fn upload(
+        &mut self,
+        (x, y): (usize, usize),
+        (width, height): (usize, usize),
+        bytes: &[u8],
+        stride: usize,
+    ) -> Result<()> {
+        let area = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        self.seen.look(self.size, &area, bytes, stride);
+        self.painter.as_mut().map_or(Ok(()), |painter| {
+            painter.upload((x, y), (width, height), bytes, stride)
+        })
+    }
+
+    fn present(&mut self) -> Result<bool> {
+        let presented = self.painter.as_mut().map_or(Ok(true), Painter::present)?;
+        let shown = (mac_sys::now(), self.seen.number());
+        self.log.add(|events| events.shown.push(shown));
+        Ok(presented)
+    }
+}
+
+/// Instead of the viewer's window.
+struct Ears(Arc<Log>);
+
+impl Listener for Ears {
+    async fn clipboard_ready(&self) {}
+
+    fn dragged(&self, _: u64, _: &[proto::Item]) {}
+
+    fn pointer(&self, _: &Image) -> Result<()> {
+        self.0.add(|events| events.pointers.push(mac_sys::now()));
+        Ok(())
+    }
+}
+
+/// What the host's apps do.
+enum Act {
+    Key,
+    Change(Change),
+}
+
+/// How a session is measured.
+#[derive(Debug, Clone, Copy)]
+pub struct Setup {
+    /// Of the host's screen.
+    pub size: (u16, u16),
+    /// Whether the viewer paints with Metal. Without a window, so nothing appears on the screen.
+    pub paints: bool,
+    /// Between the viewer and the host, or this Mac's own network at full speed.
+    pub road: Option<Road>,
+}
+
+/// A session that runs.
+pub struct Session {
+    log: Arc<Log>,
+    input: mpsc::UnboundedSender<Event>,
+    acts: blocking::Sender<Act>,
+    /// What the viewer's clipboard sends.
+    copied: mpsc::UnboundedSender<Message>,
+    bulk: mpsc::Sender<Bulk>,
+    pointer: watch::Sender<Option<Cursor>>,
+    /// Why the session ended, if it did.
+    ended: Arc<Mutex<Option<String>>>,
+    /// Kept until the end.
+    _open: oneshot::Sender<()>,
+    /// The last one of it has to go on the main thread.
+    _board: Arc<Clipboard>,
+    /// Both sides end when it goes.
+    stop: Option<watch::Sender<()>>,
+    sides: Vec<thread::JoinHandle<()>>,
+    runtimes: Vec<Runtime>,
+    folder: PathBuf,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop = None;
+        for side in self.sides.drain(..) {
+            if side.join().is_err() {
+                eprintln!("a side of the session has crashed");
+            }
+        }
+        for runtime in self.runtimes.drain(..) {
+            runtime.shutdown_background();
+        }
+        if let Err(e) = fs::remove_dir_all(&self.folder) {
+            eprintln!("could not remove {}: {e}", self.folder.display());
+        }
+    }
+}
+
+/// Draws what the apps do, and shows it to the capture.
+fn draw(size: Size, acts: &blocking::Receiver<Act>, pipeline: &Pipeline<Shot>, log: &Log) {
+    let mut screen = Screen::new(size);
+    while let Ok(act) = acts.recv() {
+        let arrived = mac_sys::now();
+        let change = match act {
+            Act::Key => Change::Letter,
+            Act::Change(change) => change,
+        };
+        let number = screen.change(change);
+        // Only if the pipeline keeps more pictures than macOS has.
+        let shot = screen.shot().expect("a free picture");
+        let displayed = rd_agent::Picture::displayed(&shot);
+        log.add(|events| {
+            events.displayed.push(displayed);
+            if matches!(act, Act::Key) {
+                events.keys.push((arrived, number));
+            }
+        });
+        let time = clock_gettime(ClockId::ThreadCPUTime);
+        *log.drawing.lock().unwrap_or_else(PoisonError::into_inner) =
+            time.tv_sec as f64 + time.tv_nsec as f64 / 1e9;
+        pipeline.show(shot);
+    }
+    pipeline.end(Ok(()));
+}
+
+/// The host's agent, with a screen of its own.
+async fn host(
+    socket: PathBuf,
+    log: Arc<Log>,
+    (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
+    outgoing: impl FnOnce(mpsc::UnboundedReceiver<proto::Update>) -> Outgoing,
+) -> Result<()> {
+    let socket = UnixStream::connect(socket).await?;
+    mux::widen(&socket)?;
+    let (from_daemon, to_daemon) = socket.into_split();
+    let (mut from_daemon, mut to_daemon) = (Buffered::new(from_daemon), Socket::new(to_daemon));
+    let ToAgent::Start { size, .. } = mux::read(&mut from_daemon).await? else {
+        bail!("no start");
+    };
+    to_daemon.write(&FromAgent::Started { size }).await?;
+    let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+    let (send, updates) = mpsc::unbounded_channel();
+    let worker = spawn_blocking({
+        let pipeline = pipeline.clone();
+        move || pipeline.run(size, &send)
+    });
+    thread::spawn({
+        let (pipeline, log) = (pipeline.clone(), log.clone());
+        move || {
+            // As the thread on which macOS delivers pictures.
+            mux::hurry();
+            draw(size, &todo, &pipeline, &log)
+        }
+    });
+    let incoming = async {
+        loop {
+            match mux::read(&mut from_daemon).await? {
+                ToAgent::Shown { sequence } => pipeline.shown(sequence),
+                ToAgent::Input(Input::Key { down: true, .. }) => acts.send(Act::Key)?,
+                ToAgent::Input(Input::Pointer { .. }) => log.add(|events| events.moves += 1),
+                ToAgent::Clipboard(Message::Text { .. }) => {
+                    log.add(|events| events.texts.push(mac_sys::now()));
+                }
+                ToAgent::Bulk(Bulk::Piece { bytes, .. }) => {
+                    log.bulk.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
+                ToAgent::Lock => return Ok(()),
+                _ => {}
+            }
+        }
+    };
+    let (visible, ready) = (Cell::new(false), Notify::new());
+    let result = tokio::select! {
+        result = outgoing(updates).send(&mut to_daemon, &visible, &ready) => result.map(drop),
+        result = incoming => result,
+    };
+    pipeline.end(Ok(()));
+    worker.await?.and(result)
+}
+
+/// The viewer, up to its window.
+async fn viewer(
+    (address, transport): (std::net::SocketAddr, Transport),
+    folder: PathBuf,
+    size: Size,
+    canvas: Watching,
+    (clipboard, copied, bulk): (
+        clipboard::Connection,
+        mpsc::UnboundedReceiver<Message>,
+        mpsc::Receiver<Bulk>,
+    ),
+    mut input: mpsc::UnboundedReceiver<Event>,
+) -> Result<()> {
+    let keys = Keys::open(&folder, Side::Viewer)?;
+    let host = Keys::open(&folder, Side::Host)?.identity();
+    let mut endpoint = Endpoint::client((std::net::Ipv4Addr::LOCALHOST, 0).into())?;
+    endpoint.set_default_client_config(mux::viewer_config(&keys, Some(host), &transport)?);
+    let connection = endpoint.connect(address, HOST_NAME)?.await?;
+    let (mut to_host, mut from_host) = connection.open_bi().await?;
+    let version = mux::version(&connection);
+    mux::write(&mut to_host, &FromViewer::Hello { version, size }).await?;
+    let welcome = mux::read::<ToViewer>(&mut from_host).await?;
+    ensure!(welcome == ToViewer::Welcome { size }, "{welcome:?}");
+    let ears = Ears(canvas.log.clone());
+    let canvas = Arc::new(tokio::sync::Mutex::new(canvas));
+    let streams = Streams {
+        connection: &connection,
+        to_host,
+        from_host,
+    };
+    streams
+        .run(size, &canvas, &ears, (&clipboard, copied, bulk), &mut input)
+        .await
+}
+
+impl Session {
+    /// Starts a session, and waits until the viewer shows the first picture. Only on the main thread, which macOS's clipboard
+    /// needs.
+    pub fn start(setup: Setup) -> Result<Self> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = env::temp_dir().join(format!("porthole-bench-{}-{number}", process::id()));
+        fs::create_dir_all(&folder)?;
+        let size = Size::new(setup.size.0, setup.size.1)?;
+        let log = Arc::new(Log::default());
+        // As in the product, where each is a program of its own.
+        let runtimes = (0..3).map(|_| mux::runtime());
+        let runtimes = runtimes.collect::<std::io::Result<Vec<_>>>()?;
+        let [here, there, network] = &runtimes[..] else {
+            bail!("three runtimes");
+        };
+        let settings = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/daemon.yaml");
+        let (address, transport) = {
+            let _inside = network.enter();
+            rdd::serve_here(&folder, &settings)?
+        };
+        let address = match setup.road {
+            Some(road) => network.block_on(road.open(address))?,
+            None => address,
+        };
+        let ended = Arc::new(Mutex::new(None));
+        let end = |who: &'static str| {
+            let (ended, log) = (ended.clone(), log.clone());
+            move |result: Result<()>| {
+                let why = result.map_or_else(|e| format!("{who}: {e:#}"), |()| who.to_owned());
+                ended
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert(why);
+                log.changed.notify_all();
+            }
+        };
+
+        let (open, opened) = oneshot::channel();
+        let (pointer, pointers) = watch::channel(None);
+        // Nothing comes from the host's clipboard.
+        let (_, copied) = mpsc::unbounded_channel();
+        let (_, bulk) = mpsc::channel(1);
+        let (_, lines) = mpsc::unbounded_channel();
+        let outgoing = move |updates| Outgoing {
+            updates,
+            open: opened,
+            pointers,
+            copied,
+            bulk,
+            lines,
+        };
+        let (acts, todo) = blocking::channel();
+        let (stop, stopped) = watch::channel(());
+        let host = {
+            let (socket, log, acts) = (folder.join("agent.sock"), log.clone(), acts.clone());
+            let (done, handle, mut stopped) =
+                (end("the host"), there.handle().clone(), stopped.clone());
+            // Its future stays on one thread, as in the product.
+            thread::spawn(move || {
+                mux::hurry();
+                handle.block_on(async {
+                    tokio::select! {
+                        result = host(socket, log, (acts, todo), outgoing) => done(result),
+                        _ = stopped.changed() => {}
+                    }
+                });
+            })
+        };
+
+        let canvas = Watching {
+            painter: setup.paints.then(Painter::new).transpose()?,
+            size: (0, 0),
+            seen: Seen::default(),
+            log: log.clone(),
+        };
+        // Never looked at, and no other program knows it.
+        let board = Board::named(&format!("porthole-bench-{}", process::id()));
+        let board = Clipboard::new(board, false);
+        let (clipboard, _, _) = board.connect();
+        let (copied, from_clipboard) = mpsc::unbounded_channel();
+        let (bulk, pieces) = mpsc::channel(4);
+        let (input, events) = mpsc::unbounded_channel();
+        let watching = viewer(
+            (address, transport),
+            folder.clone(),
+            size,
+            canvas,
+            (clipboard, from_clipboard, pieces),
+            events,
+        );
+        let viewer = {
+            let (done, handle, mut stopped) = (end("the viewer"), here.handle().clone(), stopped);
+            thread::spawn(move || {
+                mux::hurry();
+                handle.block_on(async {
+                    tokio::select! {
+                        result = watching => done(result),
+                        _ = stopped.changed() => {}
+                    }
+                });
+            })
+        };
+
+        let session = Self {
+            log,
+            input,
+            acts,
+            copied,
+            bulk,
+            pointer,
+            ended,
+            _open: open,
+            _board: board,
+            stop: Some(stop),
+            sides: vec![host, viewer],
+            runtimes,
+            folder,
+        };
+        session.change(Change::Switch)?;
+        Ok(session)
+    }
+
+    fn wait<T>(&self, what: &str, find: impl Fn(&Events) -> Option<T>) -> Result<T> {
+        self.log.wait(what, find).with_context(|| {
+            let ended = self.ended.lock().unwrap_or_else(PoisonError::into_inner);
+            ended.clone().unwrap_or_else(|| "it still runs".to_owned())
+        })
+    }
+
+    fn act(&self, act: Act) -> Result<()> {
+        self.acts.send(act).ok().context("the host has ended")
+    }
+
+    /// The host's screen changes. Returns the seconds until the viewer showed all of it.
+    pub fn change(&self, change: Change) -> Result<f64> {
+        let number = self.log.events().displayed.len();
+        self.act(Act::Change(change))?;
+        self.wait("a picture", |events| {
+            let displayed = events.displayed.get(number)?;
+            Some(shown(events, number as u32 + 1)? - displayed)
+        })
+    }
+
+    /// The host's screen changes `count` times, `hertz` times per second, whether the viewer keeps up or not. Returns for each
+    /// time the seconds until the viewer showed that or something newer.
+    pub fn changes(&self, change: Change, count: usize, hertz: f64) -> Result<Vec<f64>> {
+        let first = self.log.events().displayed.len();
+        let started = Instant::now();
+        for step in 0..count {
+            self.act(Act::Change(change))?;
+            let next = started + Duration::from_secs_f64((step + 1) as f64 / hertz);
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+        self.wait("the last picture", |events| {
+            shown(events, (first + count) as u32)
+        })?;
+        let events = self.log.events();
+        let numbers = first..first + count;
+        let delay =
+            |number: usize| Some(shown(&events, number as u32 + 1)? - events.displayed[number]);
+        numbers.map(|it| delay(it).context("never shown")).collect()
+    }
+
+    fn press(&self) -> Result<(f64, usize)> {
+        let before = self.log.events().keys.len();
+        let pressed = mac_sys::now();
+        for down in [true, false] {
+            let key = Event::Key {
+                code: 0,
+                down,
+                repeated: false,
+            };
+            self.input.send(key).ok().context("the viewer has ended")?;
+        }
+        Ok((pressed, before))
+    }
+
+    /// The viewer's user presses a key. Returns the seconds until the host's app had it, and until the viewer showed the letter.
+    pub fn key(&self) -> Result<(f64, f64)> {
+        let (pressed, before) = self.press()?;
+        let (arrived, shown) = self.wait("a letter", |events| {
+            let (arrived, number) = events.keys.get(before)?;
+            Some((*arrived, shown(events, *number)?))
+        })?;
+        Ok((arrived - pressed, shown - pressed))
+    }
+
+    /// The host's mouse pointer changes. Returns the seconds until the viewer has it.
+    pub fn pointer(&self) -> Result<f64> {
+        let before = self.log.events().pointers.len();
+        let (width, height) = (32, 32);
+        let pixels = vec![before as u8; usize::from(width) * usize::from(height) * 4];
+        let changed = mac_sys::now();
+        self.pointer.send_replace(Some(Cursor {
+            width,
+            height,
+            x: 0,
+            y: 0,
+            body: engine::pack(&pixels)?,
+        }));
+        self.wait("a pointer", |events| events.pointers.get(before).copied())
+            .map(|arrived| arrived - changed)
+    }
+
+    /// The viewer's user moves the mouse `count` times at once.
+    pub fn moves(&self, count: usize) -> Result<()> {
+        for step in 0..count {
+            let at = Event::Pointer(step as f64 / count as f64, 0.5);
+            self.input.send(at).ok().context("the viewer has ended")?;
+        }
+        Ok(())
+    }
+
+    /// How many mouse moves the host has got until now.
+    pub fn moved(&self) -> u32 {
+        self.log.events().moves
+    }
+
+    /// Text of the viewer's clipboard sets out for the host.
+    pub fn paste(&self, bytes: usize) -> Result<()> {
+        let text = Message::Text {
+            number: 1,
+            text: Secret::new("x".repeat(bytes)),
+        };
+        self.copied.send(text).ok().context("the viewer has ended")
+    }
+
+    /// Waits until the host has got so many texts in all.
+    pub fn pasted(&self, count: usize) -> Result<()> {
+        self.wait("the text", |events| {
+            (events.texts.len() >= count).then_some(())
+        })
+    }
+
+    /// Copies files to the host for as long as the returned value lives.
+    pub fn copy_files(&self) -> Copying {
+        let bulk = self.bulk.clone();
+        let (running, stop) = watch::channel(());
+        thread::spawn(move || {
+            let piece = Bulk::Piece {
+                transfer: 1,
+                bytes: vec![7; Bulk::MAX_PIECE].into(),
+            };
+            while stop.has_changed().is_ok() && bulk.blocking_send(piece.clone()).is_ok() {}
+        });
+        Copying { _running: running }
+    }
+
+    /// Bytes of files that the host has got until now.
+    pub fn copied(&self) -> u64 {
+        self.log.bulk.load(Ordering::Relaxed)
+    }
+
+    /// What `work` uses.
+    pub fn cost<T>(&self, work: impl FnOnce(&Self) -> Result<T>) -> Result<(T, Cost)> {
+        let drawing = || {
+            *self
+                .log
+                .drawing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let (usage, drawn, heap) = (usage::now()?, drawing(), HEAP.handed_out());
+        let result = work(self)?;
+        let mut used = usage::now()?.since(usage);
+        used.processor -= drawing() - drawn;
+        let now = HEAP.handed_out();
+        let cost = Cost {
+            usage: used,
+            blocks: now.0 - heap.0,
+            bytes: now.1 - heap.1,
+        };
+        Ok((result, cost))
+    }
+}
+
+/// Files on their way.
+pub struct Copying {
+    _running: watch::Sender<()>,
+}
+
+/// What some work has cost viewer, daemon and agent together.
+#[derive(Debug, Clone, Copy)]
+pub struct Cost {
+    /// Without drawing the host's screen.
+    pub usage: Usage,
+    /// Pieces of memory asked for.
+    pub blocks: u64,
+    /// Bytes in them. Every copy of a picture that is made on the way is in here.
+    pub bytes: u64,
+}

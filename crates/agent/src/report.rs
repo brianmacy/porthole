@@ -23,6 +23,7 @@ pub struct Report {
 }
 
 impl Report {
+    /// Logs every so many `seconds`, or never if that is 0.
     pub fn new(seconds: u64) -> Self {
         Self {
             every: Duration::from_secs(seconds),
@@ -41,6 +42,7 @@ impl Report {
         self.every.is_zero()
     }
 
+    /// Counts a picture.
     pub fn captured(&mut self) {
         self.captured += 1;
     }
@@ -58,6 +60,7 @@ impl Report {
         self.on_the_way.push_back((sequence, displayed));
     }
 
+    /// The viewer has confirmed this one. `window` is how much may be on the way.
     pub fn shown(&mut self, sequence: u64, window: usize) {
         while let Some((_, displayed)) = self.on_the_way.pop_front_if(|(s, _)| *s <= sequence) {
             self.total.push((mac_sys::now() - displayed) * 1000.0);

@@ -21,19 +21,23 @@ undocumented_unsafe_blocks = "deny"
 [workspace.dependencies]
 # Taillight's client: only the `taillight` feature of the viewer uses it.
 taillight-client = { git = "https://github.com/brianmacy/taillight", tag = "v0.1.1" }
+agent = { version = "0.1.5", path = "crates/agent" }
 clipboard = { version = "0.1.5", path = "crates/clipboard" }
+daemon = { version = "0.1.5", path = "crates/daemon" }
 engine = { version = "0.1.5", path = "crates/engine" }
 host = { version = "0.1.5", path = "crates/host" }
 mac-sys = { version = "0.1.5", path = "crates/mac-sys" }
 mux = { version = "0.1.5", path = "crates/mux" }
 proto = { version = "0.1.5", path = "crates/proto" }
 tailnet = { version = "0.1.5", path = "crates/tailnet" }
+viewer = { version = "0.1.5", path = "crates/viewer" }
 
 # Our fork, see docs/adr/0003.
 # Never with its feature `classical-fallback`: rdd must connect only with post-quantum handshakes, see docs/adr/0009.
 anyhow = "1.0.100"
 aws-lc-rs = { version = "1.17", default-features = false, features = ["aws-lc-sys"] }
 block2 = "0.6.2"
+bytes = "1.12"
 dispatch2 = "0.3.1"
 libc = "0.2"
 objc2 = "0.6.5"
@@ -50,15 +54,26 @@ objc2-screen-capture-kit = "0.3.2"
 objc2-security = "0.3.2"
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
+# quinn does not pass on a type that its congestion controllers need.
+quinn-proto = { version = "0.11.19", default-features = false }
+# What quinn sends and receives with. Named only for a feature of ours.
+quinn-udp = { version = "0.5.16", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "1.1", features = ["process"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 serde_json = "1.0"
-tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.32" }
+tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
+# A part of it, at the same tag. Named only for a feature of ours.
+ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = "1.9"
 zstd = { version = "0.14.5", default-features = false }
+
+# `panic` stays "unwind", so that a task that panics is an error for whoever waits for it, and the rest can clean up.
+[profile.release]
+lto = "fat"
+codegen-units = 1

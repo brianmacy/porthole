@@ -1,12 +1,16 @@
 # ADR 0002: Lock on connect without leaking the desktop
 
-- **Status:** accepted (2026-12-13), with the lock time limit raised from 1 s to 2 s
+- **Status:** accepted (2026-12-13), with the lock time limit raised from 1 s to 2 s. How to lock was decided anew on 2026-12-25
 - **Spike:** S8, code in [spikes/s7-login](https://github.com/brianmacy/porthole/tree/f468c856ecd1692e4e0ecada6eabe1af2cf10399/spikes/s7-login) (`lock-test`), removed since
 - **Test Mac:** Mac mini M1, macOS 26.6.2, display is a JetKVM
 
 ## Decision
 
-1. Lock with Control-Command-Q, posted with `CGEventPost`. No private API is needed.
+1. Lock with `SACLockScreenImmediate`, a private function that is looked up while running. Only if it is missing, or the screen is
+   not locked within 2 s, press Control-Command-Q with `CGEventPost`, up to three times. Until 2026-12-25 the shortcut was the only
+   way, to need no private API. But whether it works depends on what else macOS takes for held, and locking must not depend on a
+   simulated key. The function needs no key. It took 27 and 31 ms, where the shortcut took about 0.8 s. It hides the desktop no
+   sooner on the whole display, which doesn't matter: the capture in point 3 is what keeps the desktop from the viewer.
 2. Then release Control and Command, and set the modifiers of every key event explicitly. Otherwise macOS keeps
    treating both as held, and typed letters never reach the password field.
 3. Until the user has logged in, capture only windows owned by `com.apple.loginwindow`, using a ScreenCaptureKit
@@ -33,7 +37,7 @@ overlapping, and were watched for 1.5 s after each lock.
 | loginwindow only | **0 of 7,218**; 1,297 of them arrived while the whole display still showed the desktop |
 
 - All 99 unlocks worked, typed by our own program. Control and Command were still held after every lock until released.
-- Earlier, the private `SACLockScreenImmediate` locked in 31 ms but leaked for 302 ms, so it would not be safer.
+- Earlier, the private `SACLockScreenImmediate` locked in 31 ms but leaked for 302 ms on the whole display, as the shortcut does.
 - The "locked" flag (`CGSSessionScreenIsLocked`) turns true while the lock screen is still fading in.
 - Waiting for an opaque loginwindow window to cover the display does not help. It did so 5 to 7 ms after the flag, about
   300 ms before the last leaked frame.
@@ -92,6 +96,20 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   session ends. Both copies are wiped when they go.
   Before, an unlock counted if the viewer's user had only pressed Return in the 30 s before, so somebody at the Mac could unlock it
   for them.
+- **Another Return after the password doesn't count** (since 0.1.9). An empty line no longer takes the place of what was ended just
+  before it, here and at the login page. Before, somebody who pressed Return again while the Mac was still unlocking was told that
+  the password did not come from them. An accent that was begun but not finished also no longer changes the next line.
+- **Keys carry only what the viewer's user holds** (since 0.1.9). macOS marks some keys by itself: the arrows with Fn and the keypad
+  bit, the keypad with that bit, F1 to F20, Home and their like with Fn. The agent now takes those marks from the key's number. Before,
+  it took them from macOS's guess for a new event, which also has every modifier that macOS takes for held, so a Fn that macOS
+  wrongly took for held stayed in every key after that, and Control-Command-Q did not lock. Before each lock and at the end of each
+  session, the agent also releases every modifier that macOS takes for held, and if the Mac still does not lock, the log and the
+  viewer name them. It was seen once, on the mini without a keyboard: macOS kept taking the flags of a posted arrow key for held, for
+  as long as the agent went on. On a Mac with a keyboard or mouse in use, real input most likely corrects that, so a test has to be
+  made on one without. There the state was right again after somebody had used a real keyboard and mouse. Not tested yet: whether
+  the agent's release alone also corrects it.
+- **Failed locks are tried again more and more slowly** (since 0.1.9): the waits grow from 1 s to 30 s, both when the agent locks by
+  itself and when the viewer connects again after the host has said why it shows nothing. The agent never stops trying.
 - macOS has to say twice in a row that the screen is unlocked, also before a session starts without the lock screen (since
   2026-12-23). An answer without the usual fields, or with a lock state that is not a number, counts as locked.
 - **Nothing reaches a desktop that somebody else has unlocked** (since 2026-12-21). While the desktop is hidden, the agent looks
@@ -112,10 +130,11 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host
-  would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far.
+  would have locked only after 30 s. Now it arrives at once. Tried on the mini only from the lock screen so far. Since 2026-12-24 it
+  also passes everything that the viewer still has waiting in the daemon, of which nothing is done any more.
 - On 2026-12-15, `SACLockScreenImmediate`, called by a signed test app that had no permissions at all, locked the mini in 27 ms.
-  It is still not used: without Accessibility, typing does not reach the password field either, so a lock alone lets nobody back
-  in. Only somebody at the Mac itself can allow Accessibility.
+  A session still needs Accessibility: without it, typing does not reach the password field, so a lock alone lets nobody back in.
+  Only somebody at the Mac itself can allow it.
 - Known gap: if the connection is lost in the second or two between logging in at the login page and the first picture of the
   desktop, nothing locks that desktop until the next viewer connects or macOS does it.
 
@@ -134,5 +153,5 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 ## Sources
 
 - Our own test logs and Apple's ScreenCaptureKit and CoreGraphics headers.
-- `CGSSessionScreenIsLocked` and `SACLockScreenImmediate` are undocumented and known from general knowledge. The second
-  was used only for comparison. No third-party source code was read.
+- `CGSSessionScreenIsLocked` and `SACLockScreenImmediate` are undocumented and known from general knowledge. No third-party
+  source code was read.

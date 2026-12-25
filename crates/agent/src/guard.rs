@@ -24,11 +24,13 @@ use crate::seat::Seat;
 const LISTED_WITHIN: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(50);
 const RETRY: Duration = Duration::from_secs(1);
+/// Each wait is twice as long as the one before, up to this. Every attempt types a shortcut into the desktop.
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 /// In a row, before the screen counts as unlocked.
 const ANSWERS: u32 = 2;
 
 /// Locks if necessary and captures the lock screen alone. `None` at the login page, which has nothing to hide.
-pub fn capture<H>(display: u32, handler: impl Fn() -> H) -> Result<Option<Capture>>
+pub fn capture<H>(display: u32, seat: &Seat, handler: impl Fn() -> H) -> Result<Option<Capture>>
 where
     H: Fn(Event) + Send + Sync + 'static,
 {
@@ -36,7 +38,7 @@ where
         return Ok(None);
     }
     let started = Instant::now();
-    session::lock()?;
+    session::lock(|| seat.is_ours())?;
     let locked = started.elapsed();
     loop {
         match Capture::start(display, Content::LockScreen, handler()) {
@@ -89,6 +91,7 @@ pub type Deadline = Option<tokio::time::Instant>;
 
 /// Locks whenever a deadline passes. Returns when nobody can set one any more.
 pub async fn lock_when_left(mut deadlines: watch::Receiver<Deadline>, seat: Seat) {
+    let mut retry = RETRY;
     loop {
         let deadline = *deadlines.borrow_and_update();
         let passed = async {
@@ -113,9 +116,16 @@ pub async fn lock_when_left(mut deadlines: watch::Receiver<Deadline>, seat: Seat
         drop(locking);
         if let Err(e) = locked {
             error!("could not lock: {e:#}");
-            sleep(RETRY).await;
+            tokio::select! {
+                () = sleep(retry) => retry = SLOWEST_RETRY.min(2 * retry),
+                changed = deadlines.changed() => match changed {
+                    Ok(()) => retry = RETRY,
+                    Err(_) => return,
+                },
+            }
             continue;
         }
+        retry = RETRY;
         if deadlines.changed().await.is_err() {
             return;
         }
@@ -127,7 +137,11 @@ pub async fn lock(seat: &Seat) -> Result<()> {
     if !seat.is_ours()? {
         return Ok(());
     }
-    spawn_blocking(session::lock)
+    let ours = {
+        let seat = seat.clone();
+        move || seat.is_ours()
+    };
+    spawn_blocking(move || session::lock(ours))
         .await
         .map_err(|e| anyhow!(e))??;
     info!("locked");
