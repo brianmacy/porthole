@@ -377,7 +377,7 @@ pub async fn watch(mut pressed: watch::Receiver<bool>, clipboard: &Connection) -
                 if now != last {
                     last = now;
                     match files(now).await? {
-                        Some(files) if !files.is_empty() => clipboard.drag(files).await,
+                        Ok(files) if !files.is_empty() => clipboard.drag(files).await,
                         _ => {}
                     }
                 }

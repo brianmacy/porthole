@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clipboard::{Clipboard, Look, Progress};
+use clipboard::{Clipboard, Progress};
 use engine::Receiver;
 use mac_sys::{
     clipboard::Clipboard as Board,
@@ -956,8 +956,11 @@ async fn share(
             }
         }
         let in_use = sharing.in_use.load(Ordering::Relaxed);
-        let how = if in_use { Look::Gently } else { Look::Keep };
-        clipboard.look(how).await;
+        if in_use {
+            clipboard.look().await;
+        } else {
+            clipboard.watch().await;
+        }
     }
 }
 
@@ -1076,7 +1079,7 @@ async fn report(
             event = next(input, &mut ahead) => {
                 let event = match event {
                     Some(Event::Entered) => {
-                        clipboard.look(Look::Now).await;
+                        clipboard.look().await;
                         continue;
                     }
                     Some(Event::FilesEntered(files, x, y)) => {

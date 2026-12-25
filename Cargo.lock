@@ -405,6 +405,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "bytes",
+ "dispatch2",
  "mac-sys",
  "mux",
  "proto",

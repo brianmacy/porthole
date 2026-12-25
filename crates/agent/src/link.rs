@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clipboard::{Clipboard, Connection, Look};
+use clipboard::{Clipboard, Connection};
 use mac_sys::{
     animations,
     capture::{Capture, Captured, Event},
@@ -525,7 +525,7 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
                     animations = animations::Off::new().inspect_err(|e| warn!("{e:#}")).ok();
                 }
             }
-            (true, true) => clipboard.look(Look::Now).await,
+            (true, true) => clipboard.look().await,
             (true, false) => clipboard.close(),
             (false, false) => {}
         }

@@ -6,6 +6,11 @@ version.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Only for tests: puts a pretended Universal Clipboard into macOS's clipboard service. `package/check-serve-here.sh` checks that no
+# release has it.
+pretend = []
+
 [dependencies]
 anyhow.workspace = true
 block2.workspace = true

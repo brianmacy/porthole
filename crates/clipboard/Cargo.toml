@@ -17,6 +17,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+dispatch2.workspace = true
+mac-sys = { workspace = true, features = ["pretend"] }
 mux.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
@@ -27,6 +29,10 @@ harness = false
 
 [[test]]
 name = "wiped"
+harness = false
+
+[[test]]
+name = "universal_clipboard"
 harness = false
 
 [lints]

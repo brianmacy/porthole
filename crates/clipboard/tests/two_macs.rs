@@ -16,7 +16,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection, Look};
+use clipboard::{Clipboard, Connection};
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{
     Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, Secret, ToAgent, header,
@@ -207,7 +207,7 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
 
 async fn watch(connection: &Connection) -> Result<()> {
     loop {
-        connection.look(Look::Now).await;
+        connection.look().await;
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -235,7 +235,7 @@ impl Side {
 
     fn paste(&self) -> Result<Option<String>> {
         let text = self.board.text(self.board.number()?, true)?;
-        Ok(text.map(|text| text.to_string()))
+        Ok(text.ok().map(|text| text.to_string()))
     }
 
     /// Waits until something new was copied here.
@@ -246,7 +246,7 @@ impl Side {
             thread::sleep(Duration::from_millis(5));
         }
         // Emptying it counts too, so the promise may be a moment away.
-        while self.board.contents()?.is_none() {
+        while self.board.contents(self.board.number()?)?.is_none() {
             ensure!(started.elapsed() < PATIENCE, "nothing is there");
         }
         Ok(())
@@ -391,7 +391,10 @@ fn passwords_reach_only_the_host() -> Result<()> {
     host.changed(before)?;
     // The mark may come a moment after the text.
     thread::sleep(QUIET);
-    let private = host.board.contents()?.is_some_and(|it| it.private);
+    let private = host
+        .board
+        .contents(host.board.number()?)?
+        .is_some_and(|it| it.private);
     ensure!(private, "the mark got lost");
     ensure!(host.paste()?.as_deref() == Some("a password"));
 
@@ -440,7 +443,7 @@ fn pictures_can_be_pasted_on_the_other_mac() -> Result<()> {
             to.changed(before)?;
             let started = Instant::now();
             let found = to.board.image(to.board.number()?, false)?;
-            ensure!(found.as_ref() == Some(&png), "another picture arrived");
+            ensure!(found.as_ref() == Ok(&png), "another picture arrived");
             println!("picture of {length} bytes in {:?}", started.elapsed());
         }
     }
@@ -497,7 +500,10 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
         let before = to.board.number()?;
         from.board.copy_files(files)?;
         to.changed(before)?;
-        let offered = to.board.contents()?.map_or(0, |it| it.files);
+        let offered = to
+            .board
+            .contents(to.board.number()?)?
+            .map_or(0, |it| it.files);
         ensure!(offered == files.len(), "{offered} files were offered");
         let started = Instant::now();
         let found = to.board.files(to.board.number()?, true)?;
@@ -510,7 +516,7 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
         }
         // Pasting again needs no other transfer.
         let started = Instant::now();
-        ensure!(to.board.files(to.board.number()?, true)? == Some(found));
+        ensure!(to.board.files(to.board.number()?, true)? == Ok(found));
         ensure!(started.elapsed() < Duration::from_millis(200));
     }
     // They were copied, but are gone.
@@ -518,7 +524,7 @@ fn files_can_be_pasted_on_the_other_mac() -> Result<()> {
     a.board
         .copy_files(&[small.clone(), folder.0.join("gone")])?;
     b.changed(before)?;
-    ensure!(b.board.files(b.board.number()?, true)?.is_none());
+    ensure!(b.board.files(b.board.number()?, true)?.is_err());
     Ok(())
 }
 
@@ -650,7 +656,7 @@ fn paste_from(
     });
     let started = Instant::now();
     let found = side.board.files(side.board.number()?, true)?;
-    ensure!(found.is_none(), "{name}: {found:?} arrived");
+    ensure!(found.is_err(), "{name}: {found:?} arrived");
     ensure!(started.elapsed() < PATIENCE, "{name}: that took too long");
     peer.join().expect("the other side works")?;
     let prefix = format!("porthole-paste-{}-", side.child.id());

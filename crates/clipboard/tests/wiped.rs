@@ -3,7 +3,7 @@
 use std::{process, thread, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use clipboard::{Clipboard, Look};
+use clipboard::Clipboard;
 use mac_sys::{app, clipboard::Clipboard as Board, heap::Watched};
 use proto::{Clipboard as Message, Contents, Secret};
 use tokio::{sync::mpsc::UnboundedReceiver, task::spawn_blocking, time::timeout};
@@ -48,7 +48,7 @@ async fn copy_and_paste() -> Result<()> {
     // From here to the other Mac.
     let board = Board::named(&name);
     board.copy(NEEDLE, true)?;
-    connection.look(Look::Now).await;
+    connection.look().await;
     let Message::Offer { number, .. } = next(&mut messages).await? else {
         bail!("no offer");
     };
@@ -70,7 +70,7 @@ async fn copy_and_paste() -> Result<()> {
     let before = board.number()?;
     connection.receive(offer).await;
     let promised = async {
-        while board.number()? == before || board.contents()?.is_none() {
+        while board.number()? == before || board.contents(board.number()?)?.is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         anyhow::Ok(())

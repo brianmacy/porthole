@@ -115,7 +115,21 @@ folders** that you copy in Finder.
 
 - **On your Mac:** copy, click into Porthole's window, and paste there. What you copied before you clicked into the window is
   known to the other Mac as soon as you do.
-- **On the other Mac:** copy there, and paste on your own Mac.
+- **On the other Mac:** copy there, and paste on your own Mac. If Apple's Universal Clipboard is on for both Macs, a paste can
+  rarely give nothing, when another app such as a clipboard history looks at the clipboard at the wrong moment. Wait 10 seconds and
+  paste again.
+  If you do not need Universal Clipboard, you can switch it off on the other Mac, in Terminal. Apple's own copying from and to that
+  Mac then stops. Whether that changes anything else about Handoff is not checked. It worked at once on macOS 27.2.1:
+
+  ```bash
+  defaults write com.apple.coreservices.useractivityd ClipboardSharingEnabled -bool false
+  ```
+
+  To switch it on again:
+
+  ```bash
+  defaults delete com.apple.coreservices.useractivityd ClipboardSharingEnabled
+  ```
 - **Passwords from a password manager** go to the other Mac like any text, so you can copy a password from your own password manager
   and paste it into a login field there. A password copied on the other Mac does not come back to yours. Porthole does not ask
   first, but the other Mac can have it only while you work in its window: once you have switched to another window for a few
