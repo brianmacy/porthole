@@ -1,6 +1,8 @@
 //! Each side is a program of its own, as macOS passes promised text from one program to another. They use clipboards that
 //! no other program knows.
 
+mod watchdog;
+
 use std::{
     env, fs,
     io::{Read, Write},
@@ -25,6 +27,8 @@ use proto::{
     Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, Secret, ToAgent, header,
 };
 
+use watchdog::part;
+
 /// Options for a side.
 const OPEN: &str = "open";
 const SHARES_PRIVATE: &str = "shares private";
@@ -38,33 +42,49 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(500);
 
 fn main() -> Result<()> {
+    part("starting");
     let arguments: Vec<_> = env::args().collect();
     if let [_, role] = &arguments[..]
         && role == "drag"
     {
+        part("dragging");
         return drag();
     }
     if let [_, role, name, options @ ..] = &arguments[..]
         && role == "side"
     {
         let has = |option| options.iter().any(|one| one == option);
+        part("one of the two sides");
         use_old_way(has(OLD_WAY));
         return side(name.clone(), has(OPEN), has(SHARES_PRIVATE), has(IN_USE));
     }
+    part("copied text can be pasted on the other mac");
     copied_text_can_be_pasted_on_the_other_mac()?;
+    part("universal clipboard does not get in the way");
     universal_clipboard_does_not_get_in_the_way(&[OPEN])?;
     use_old_way(true);
+    part("universal clipboard does not get in the way, the old way");
     universal_clipboard_does_not_get_in_the_way(&[OPEN, OLD_WAY])?;
     use_old_way(false);
+    part("nothing is exchanged before the user has logged in");
     nothing_is_exchanged_before_the_user_has_logged_in()?;
+    part("only the text on offer can be fetched");
     only_the_text_on_offer_can_be_fetched()?;
+    part("passwords reach only the host");
     passwords_reach_only_the_host()?;
+    part("passwords stay while the user is away");
     passwords_stay_while_the_user_is_away()?;
+    part("pictures can be pasted on the other mac");
     pictures_can_be_pasted_on_the_other_mac()?;
+    part("files can be pasted on the other mac");
     files_can_be_pasted_on_the_other_mac()?;
+    part("large things are refused like text");
     large_things_are_refused_like_text()?;
+    part("nobody gets more than they ask for");
     nobody_gets_more_than_they_ask_for()?;
+    part("broken transfers give nothing");
     broken_transfers_give_nothing()?;
+    part("dragged files arrive");
     dragged_files_arrive()?;
     println!("test result: ok");
     Ok(())

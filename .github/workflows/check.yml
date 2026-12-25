@@ -96,6 +96,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # Which tests this can run is in docs/development.md. A test that cannot run here must fail, not be skipped.
       - name: Tests
+        # About 1.5 minutes, or 5 without the cache. A test that hangs should not take the whole job's time.
+        timeout-minutes: 10
         run: cargo test --workspace --locked
       # The viewer again with what only releases have. It asks Taillight too: its side runs in the test, over XPC.
       - name: Tests with the features of a release

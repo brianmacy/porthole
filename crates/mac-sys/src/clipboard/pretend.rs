@@ -20,13 +20,16 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Bool},
 };
 use objc2_app_kit::NSPasteboard;
-use objc2_foundation::{NSArray, NSError, NSObject, NSString, ns_string};
+use objc2_foundation::{NSArray, NSError, NSObject, NSProcessInfo, NSString, ns_string};
 
 use super::{Clipboard, service::find};
 
 const USE: &CStr = c"__CFPasteboardSetRemotePasteboardClass";
 const START: &CStr = c"__CFPasteboardStartInProcessServer";
 const ANNOUNCE: &CStr = c"_CFPasteboardRemotePasteboardBecameAvailable";
+
+/// The oldest macOS on which Apple's functions for tests were checked. On an older one they may take something else.
+const CHECKED_FROM: isize = 27;
 
 /// See [`use_old_way`].
 pub(super) static OLD_WAY: AtomicBool = AtomicBool::new(false);
@@ -167,6 +170,12 @@ pub struct UniversalClipboard {
 }
 
 impl UniversalClipboard {
+    /// Whether [`UniversalClipboard::start`] was checked on a macOS as old as this one.
+    pub fn is_checked_here() -> bool {
+        let version = NSProcessInfo::processInfo().operatingSystemVersion();
+        version.majorVersion >= CHECKED_FROM
+    }
+
     /// From now on [`Clipboard::general`] is one that only this program knows. Call it first in `main`, as
     /// a program cannot change to it later.
     /// `None` if this macOS cannot do that.

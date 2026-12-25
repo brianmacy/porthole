@@ -2,6 +2,8 @@
 //! waits for the other Mac, and then nobody can use the clipboard for up to 10 s. Runs with macOS's own clipboard service inside
 //! this program, and a pretended other device.
 
+mod watchdog;
+
 use std::{
     process,
     sync::Arc,
@@ -26,6 +28,8 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+use watchdog::part;
+
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Long enough for something to happen that must not.
 const QUIET: Duration = Duration::from_millis(500);
@@ -40,10 +44,16 @@ const STOPPED: Duration = Duration::from_millis(250);
 
 /// macOS gives the clipboard to the main thread.
 fn main() -> Result<()> {
+    if !UniversalClipboard::is_checked_here() {
+        println!("NOT TESTED: checked on macOS 27 only");
+        return Ok(());
+    }
+    part("starting Apple's clipboard service in this program");
     let Some(apple) = UniversalClipboard::start()? else {
         println!("NOT TESTED: this macOS has no functions to pretend a Universal Clipboard");
         return Ok(());
     };
+    part("starting the test");
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
         let result = runtime.block_on(run(apple));
@@ -61,7 +71,9 @@ async fn run(apple: UniversalClipboard) -> Result<()> {
     // A supported way too, for a macOS that lacks what we need.
     use_old_way(true);
     let mut test = Test::new(apple).await?;
+    part("the old way brings the promise back");
     test.the_old_way_brings_the_promise_back().await?;
+    part("the old way keeps what the user copies");
     test.the_old_way_keeps_what_the_user_copies().await?;
     println!("the old way: ok");
     if let Some(why) = why_not {
@@ -76,12 +88,17 @@ async fn run(apple: UniversalClipboard) -> Result<()> {
         Reply::Text(Duration::from_secs(1)),
         Reply::Text(Duration::ZERO),
     ] {
+        part("the promise is back at once");
         test.the_promise_is_back_at_once(reply).await?;
     }
+    part("what the user copies wins");
     test.what_the_user_copies_wins().await?;
+    part("something from elsewhere stays");
     test.something_from_elsewhere_stays().await?;
+    part("the other side gets only what was offered");
     test.the_other_side_gets_only_what_was_offered().await?;
     // The last, as nothing about the clipboard works while it hangs.
+    part("nothing on the main thread waits");
     test.nothing_on_the_main_thread_waits().await
 }
 

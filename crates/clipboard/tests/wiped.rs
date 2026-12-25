@@ -1,5 +1,7 @@
 //! Text that goes from one clipboard to another is wiped from our memory on both Macs: it may be a password.
 
+mod watchdog;
+
 use std::{process, thread, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -16,6 +18,7 @@ static HEAP: Watched = Watched::new(NEEDLE.as_bytes());
 
 /// macOS gives the clipboard to the main thread.
 fn main() -> Result<()> {
+    watchdog::part("all of it");
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
         let result = runtime.block_on(copy_and_paste());
