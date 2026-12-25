@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use anyhow::Result;
 use tailscale::netstack::{TcpListener, TcpStream};
+use tracing::warn;
 
 use crate::gate::Gate;
 
@@ -34,6 +35,8 @@ impl TailnetListener {
             if self.gate.look_up(from.ip()).await {
                 return Ok((stream, from));
             }
+            // The gate says why, but only when that changes.
+            warn!(%from, "refused a connection");
         }
     }
 }
