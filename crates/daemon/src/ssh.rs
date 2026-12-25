@@ -180,11 +180,7 @@ async fn relay(client: impl AsyncRead + AsyncWrite, socket: &Path, heard: impl F
 
 #[cfg(test)]
 mod tests {
-    use tokio::{
-        io::{DuplexStream, duplex},
-        net::UnixListener,
-        time::advance,
-    };
+    use tokio::{io::duplex, net::UnixListener, time::advance};
 
     use super::*;
 
@@ -254,13 +250,9 @@ mod tests {
         let socket = std::env::temp_dir().join(format!("rdd-{}-places.sock", std::process::id()));
         let listener = UnixListener::bind(&socket).unwrap();
         let places = Arc::new(Places::default());
-        let config = Config {
-            silent_after_seconds: 1,
-            ..CONFIG
-        };
         let connect = || {
             let (client, theirs) = duplex(100);
-            let place = places.take(DEVICES[0], &config)?;
+            let place = places.take(DEVICES[0], &CONFIG)?;
             let task = tokio::spawn(serve_one(theirs, socket.clone().into(), place));
             Some((client, task))
         };
@@ -271,16 +263,18 @@ mod tests {
             sshds.push(listener.accept().await.unwrap().0);
         }
         assert!(connect().is_none());
-        let speak = async |client: &mut DuplexStream| client.write_all(b"here").await.unwrap();
-        for _ in 0..12 {
-            speak(&mut answers).await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let limit = Duration::from_secs(CONFIG.silent_after_seconds.into());
+        for connection in places.0.lock().unwrap().iter() {
+            *connection.heard.lock().unwrap() -= limit;
         }
+        answers.write_all(b"here").await.unwrap();
+        sshds[0].read_exact(&mut [0; 4]).await.unwrap();
         let _third = connect().unwrap();
         second.await.unwrap();
         // Its client is told, if it ever comes back.
         assert_eq!(sleeps.read(&mut [0]).await.unwrap(), 0);
-        speak(&mut answers).await;
+        answers.write_all(b"here").await.unwrap();
+        sshds[0].read_exact(&mut [0; 4]).await.unwrap();
         assert!(!first.is_finished());
         fs::remove_file(&socket).unwrap();
     }
