@@ -198,7 +198,7 @@ pub enum End {
 fn not_allowed(may_record: bool, may_control: bool) -> Option<String> {
     let missing: Vec<_> = [
         (may_record, "Screen & System Audio Recording"),
-        // Without it, the shortcut that locks the screen does nothing.
+        // Without it, nothing that the viewer's user types reaches the lock screen.
         (may_control, "Accessibility"),
     ]
     .into_iter()
@@ -242,11 +242,11 @@ async fn show(
     // What may be the password, while the desktop is hidden.
     let typed = RefCell::new(Typed::default());
     let (display, guard) = spawn_blocking({
-        let (screen, handler) = (screen.clone(), handler.clone());
+        let (screen, seat, handler) = (screen.clone(), seat.clone(), handler.clone());
         move || -> Result<_> {
             let display = screen.start(size)?;
             let guard = if guarded {
-                guard::capture(display, handler)?
+                guard::capture(display, &seat, handler)?
             } else {
                 None
             };
@@ -304,9 +304,23 @@ async fn show(
     };
     pipeline.end(Ok(()));
     let released = hands.release().await;
+    let freed = let_go(seat).await;
     let end = result?;
     released?;
+    freed?;
     Ok(end)
+}
+
+/// Releases what macOS still takes for held after a session, or the shortcut that locks the screen would not work.
+async fn let_go(seat: &Seat) -> Result<()> {
+    if !seat.is_ours()? {
+        return Ok(());
+    }
+    let held = spawn_blocking(mac_sys::input::let_go).await??;
+    if !held.is_empty() {
+        warn!(?held, "macOS still takes keys for held");
+    }
+    Ok(())
 }
 
 async fn pictures(

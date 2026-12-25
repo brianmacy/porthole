@@ -38,6 +38,9 @@ use crate::{
 /// For the first answer of a host.
 const PATIENCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(1);
+/// The longest wait before the next try with a host that answers but cannot show anything. Each one is twice as long as the one
+/// before.
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 /// The window counts as resized when its size has not changed for this long.
 const RESIZED: Duration = Duration::from_millis(300);
 /// Connections that end sooner than this did not work, even if there was a picture.
@@ -261,6 +264,8 @@ async fn run(
     let mut code = None;
     // Tries again in a row, after the last connection that worked.
     let mut retries = 0_u32;
+    // How often in a row the host said why it shows nothing.
+    let mut refusals = 0_u32;
     loop {
         events.mark_unchanged();
         let size = wanted(&window)?;
@@ -340,8 +345,12 @@ async fn run(
                     }));
                 }
                 retries = if next == Next::Retry { retries + 1 } else { 0 };
+                refusals = if e.is::<Goodbye>() { refusals + 1 } else { 0 };
                 if next == Next::Retry {
-                    sleep(RETRY).await;
+                    let closed = async { !pressed(&mut events, &mut input).await };
+                    if timeout(wait(refusals), closed).await == Ok(true) {
+                        break;
+                    }
                 } else if pressed(&mut events, &mut input).await {
                     connecting(&name);
                 } else {
@@ -445,6 +454,11 @@ enum Next {
 /// no words.
 fn is_quiet(next: Next, retries: u32) -> bool {
     next == Next::Retry && retries == 0
+}
+
+/// How long to wait before the next try, after a host has said so many times in a row why it shows nothing.
+fn wait(refusals: u32) -> Duration {
+    SLOWEST_RETRY.min(RETRY * (1 << refusals.saturating_sub(1).min(8)))
 }
 
 /// Connections in a row that ended soon.
@@ -1348,6 +1362,12 @@ mod tests {
 
         send_way.send_replace(Some(Way::Direct));
         assert_eq!(shown.recv().await.unwrap(), "attic");
+    }
+
+    #[test]
+    fn a_host_that_refuses_is_asked_less_and_less() {
+        let waits = [0, 1, 2, 3, 5, 6, u32::MAX].map(|refusals| wait(refusals).as_secs());
+        assert_eq!(waits, [1, 1, 2, 4, 16, 30, 30]);
     }
 
     #[test]

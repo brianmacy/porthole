@@ -487,9 +487,14 @@ struct LastLine {
 }
 
 impl LastLine {
+    /// Nothing doesn't take the place of something: maybe another Return while the Mac still logs in.
     fn keep(&self, line: Secret) {
-        *self.line.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((tokio::time::Instant::now(), line));
+        let mut last = self.line.lock().unwrap_or_else(PoisonError::into_inner);
+        if line.expose().is_empty() && last.is_some() {
+            return;
+        }
+        *last = Some((tokio::time::Instant::now(), line));
+        drop(last);
         self.kept.notify_one();
     }
 
@@ -1070,6 +1075,13 @@ mod tests {
         last.keep(line("first"));
         assert_eq!(last.take(), Some(line("first")));
         assert!(last.take().is_none());
+        // Another Return, once with something before it and once without.
+        last.keep(line("wrong"));
+        last.keep(line("right"));
+        last.keep(line(""));
+        assert_eq!(last.take(), Some(line("right")));
+        last.keep(line(""));
+        assert_eq!(last.take(), Some(line("")));
         last.keep(line("old"));
         tokio::time::advance(UNLOCKS_WITHIN).await;
         assert!(last.take().is_none());
