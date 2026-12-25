@@ -64,9 +64,9 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 serde_json = "1.0"
-tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.34" }
+tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
 # A part of it, at the same tag. Named only for a feature of ours.
-ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.34" }
+ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
