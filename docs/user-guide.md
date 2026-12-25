@@ -153,6 +153,16 @@ SSH works from every device on your tailnet whose user is on the list, if **Allo
 `tailscale ssh YOU@HOST` work with the other Mac's Tailscale name, and macOS then asks for your key or password as always. `scp`,
 `sftp` and `rsync` work the same way. Nothing listens on a port of the Mac itself.
 
+An idle session stays open, and one whose Mac sleeps or has no network goes on afterwards, if that takes less than 15 minutes. These
+end it:
+
+- Your Mac is away for longer than 15 minutes.
+- Porthole's service on the other Mac restarts, for an update or because of **Apply Settings**.
+- You have more than 8 sessions from one device, or there are more than 20 in all. A new one then takes the place of the one that has
+  been silent the longest, but only of one that has not answered for 3 minutes. If there is none, the new one is refused.
+
+For work that has to survive all of that, start it in `screen` on the other Mac.
+
 ## Restarting
 
 Choose **Restart…** in the Mac's ⋯ menu, or the Mac under **Restart** in the menu bar, and type your user name on that Mac. Terminal opens, and macOS asks there for
