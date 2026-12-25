@@ -6,7 +6,7 @@ use std::{
     mem,
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Duration,
@@ -15,7 +15,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use block2::{DynBlock, RcBlock};
 use objc2::{
-    AnyThread, ClassType, define_class, msg_send,
+    AnyThread, ClassType, DefinedClass, Message, define_class, msg_send,
     rc::Retained,
     runtime::{AnyClass, AnyObject, Bool},
 };
@@ -27,6 +27,14 @@ use super::{Clipboard, service::find};
 const USE: &CStr = c"__CFPasteboardSetRemotePasteboardClass";
 const START: &CStr = c"__CFPasteboardStartInProcessServer";
 const ANNOUNCE: &CStr = c"_CFPasteboardRemotePasteboardBecameAvailable";
+
+/// See [`use_old_way`].
+pub(super) static OLD_WAY: AtomicBool = AtomicBool::new(false);
+
+/// Whether each [`Clipboard`] made from now on does without the private functions, as on a macOS that lacks them.
+pub fn use_old_way(yes: bool) {
+    OLD_WAY.store(yes, Ordering::Relaxed);
+}
 
 /// What the other device answers when somebody asks for the kinds of contents.
 #[derive(Debug, Clone, Copy)]
@@ -40,17 +48,64 @@ pub enum Reply {
 static REPLY: Mutex<Reply> = Mutex::new(Reply::Fails(Duration::ZERO));
 static ASKED: AtomicUsize = AtomicUsize::new(0);
 
-type Kinds = DynBlock<dyn Fn(*mut NSArray<NSArray<NSString>>, *mut NSError)>;
+type Kinds = DynBlock<dyn Fn(*mut NSArray<Item>, *mut NSError)>;
 type Data = DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>;
 
 /// A block that another thread calls.
-struct Later(RcBlock<dyn Fn(*mut NSArray<NSArray<NSString>>, *mut NSError)>);
+struct Later(RcBlock<dyn Fn(*mut NSArray<Item>, *mut NSError)>);
 
 // SAFETY: macOS lets the answer come on any thread.
 unsafe impl Send for Later {}
 
 fn failure() -> Retained<NSError> {
     NSError::new(-120, ns_string!("UAContinuityErrorDomain"))
+}
+
+define_class!(
+    // One kind of contents, as Universal Clipboard describes it.
+    // SAFETY: NSObject has no subclassing requirements, and Kind does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[ivars = Retained<NSString>]
+    struct Kind;
+
+    impl Kind {
+        // SAFETY: what the clipboard service calls.
+        #[unsafe(method_id(type))]
+        fn kind(&self) -> Retained<NSString> {
+            self.ivars().clone()
+        }
+    }
+);
+
+define_class!(
+    // One thing that was copied.
+    // SAFETY: NSObject has no subclassing requirements, and Item does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[ivars = Retained<NSArray<Kind>>]
+    struct Item;
+
+    impl Item {
+        // SAFETY: what the clipboard service calls.
+        #[unsafe(method_id(types))]
+        fn kinds(&self) -> Retained<NSArray<Kind>> {
+            self.ivars().clone()
+        }
+    }
+);
+
+impl Item {
+    /// Text from another device.
+    fn text() -> Retained<Self> {
+        let kinds = [super::text_kind(), super::elsewhere_kind()].map(|kind| {
+            let kind = Kind::alloc().set_ivars(kind.retain());
+            // SAFETY: plain NSObject init.
+            let kind: Retained<Kind> = unsafe { msg_send![super(kind), init] };
+            kind
+        });
+        let item = Self::alloc().set_ivars(NSArray::from_retained_slice(&kinds));
+        // SAFETY: plain NSObject init.
+        unsafe { msg_send![super(item), init] }
+    }
 }
 
 define_class!(
@@ -89,8 +144,7 @@ define_class!(
                 let (Reply::Fails(after) | Reply::Text(after)) = reply;
                 thread::sleep(after);
                 if let Reply::Text(_) = reply {
-                    let kinds = NSArray::from_slice(&[super::text_kind(), super::elsewhere_kind()]);
-                    let items = NSArray::from_retained_slice(&[kinds]);
+                    let items = NSArray::from_retained_slice(&[Item::text()]);
                     answer.0.call((Retained::as_ptr(&items).cast_mut(), std::ptr::null_mut()));
                 } else {
                     let error = failure();

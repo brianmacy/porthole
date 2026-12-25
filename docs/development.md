@@ -171,7 +171,7 @@ Taillight's extension.
 | `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
 | `crashes_in_a_task` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
-| `crates/clipboard/tests/universal_clipboard.rs` | a login session too. It runs macOS's own clipboard service inside the test, with Apple's functions for that, and does not touch your clipboard | run. If a macOS lacks those functions, the test passes and prints `NOT TESTED` |
+| `crates/clipboard/tests/universal_clipboard.rs` | a login session too. It runs macOS's own clipboard service inside the test, with Apple's functions for that, and does not touch your clipboard | run. If a macOS lacks those functions, the test passes and prints `NOT TESTED`. If it lacks what Porthole's quick way needs, the test checks the old way only, and prints `THE QUICK WAY IS NOT TESTED` with the reason |
 
 Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the three that are ignored are marked
 with their reason in the code, and the table above is the list.

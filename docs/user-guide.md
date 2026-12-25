@@ -117,7 +117,7 @@ folders** that you copy in Finder.
   known to the other Mac as soon as you do.
 - **On the other Mac:** copy there, and paste on your own Mac. If Apple's Universal Clipboard is on for both Macs, a paste can
   rarely give nothing, when another app such as a clipboard history looks at the clipboard at the wrong moment. Wait 10 seconds and
-  paste again.
+  paste again. On macOS 26 this happens more often, as Porthole then needs at least 2 seconds to put its own back.
   If you do not need Universal Clipboard, you can switch it off on the other Mac, in Terminal. Apple's own copying from and to that
   Mac then stops. Whether that changes anything else about Handoff is not checked. It worked at once on macOS 27.2.1:
 

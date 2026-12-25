@@ -8,6 +8,7 @@ use std::{
     sync::OnceLock,
 };
 
+use anyhow::{Context, Result, anyhow, ensure};
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 
 const CREATE: &CStr = c"CFPasteboardCreate";
@@ -20,12 +21,14 @@ const GENERAL: &CStr = c"kCFPasteboardGeneral";
 /// The error for a number that is not the current one.
 const NOT_CURRENT: i32 = -6;
 
-/// What the last function returns: only the error matters here.
+/// What the last function returns: only the error and the number, which it repeats, matter here.
 #[repr(C)]
+#[derive(Debug)]
 struct Answer {
     error: i32,
     number: isize,
-    is_local_only: bool,
+    /// Not a `bool`, as it can be anything after an error.
+    is_local_only: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -47,31 +50,39 @@ pub(super) fn find(name: &CStr) -> Option<*mut c_void> {
     (!found.is_null()).then_some(found)
 }
 
+/// The same, but says which one is missing.
+fn need(name: &CStr) -> Result<*mut c_void> {
+    find(name).with_context(|| format!("it has no {}", name.to_string_lossy()))
+}
+
 impl Functions {
-    fn get() -> Option<Self> {
-        static FOUND: OnceLock<Option<Functions>> = OnceLock::new();
-        *FOUND.get_or_init(|| {
-            let found = (find(CREATE)?, find(COUNT)?, find(IS_LOCAL_ONLY)?);
-            let general = find(GENERAL)?.cast::<Option<&'static CFString>>();
-            // SAFETY: CoreFoundation is never unloaded. The functions take and return what is declared above, as their code
-            // in macOS 27.3 shows, and the constant is a pointer to a string.
-            unsafe {
-                Some(Self {
-                    create: mem::transmute::<
-                        *mut c_void,
-                        unsafe extern "C" fn(*const c_void, &CFString) -> *mut CFType,
-                    >(found.0),
-                    count: mem::transmute::<*mut c_void, unsafe extern "C" fn(&CFType) -> isize>(
-                        found.1,
-                    ),
-                    is_local_only: mem::transmute::<
-                        *mut c_void,
-                        unsafe extern "C" fn(&CFType, isize) -> Answer,
-                    >(found.2),
-                    general: (*general)?,
-                })
-            }
-        })
+    fn get() -> Result<Self> {
+        static FOUND: OnceLock<Result<Functions, String>> = OnceLock::new();
+        let found = FOUND.get_or_init(|| Self::look_up().map_err(|e| e.to_string()));
+        found.clone().map_err(|why| anyhow!(why))
+    }
+
+    fn look_up() -> Result<Self> {
+        let found = (need(CREATE)?, need(COUNT)?, need(IS_LOCAL_ONLY)?);
+        let general = need(GENERAL)?.cast::<Option<&'static CFString>>();
+        // SAFETY: CoreFoundation is never unloaded. The functions take and return what is declared above, as their code
+        // in macOS 27.3 shows, and the constant is a pointer to a string.
+        unsafe {
+            Ok(Self {
+                create: mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(*const c_void, &CFString) -> *mut CFType,
+                >(found.0),
+                count: mem::transmute::<*mut c_void, unsafe extern "C" fn(&CFType) -> isize>(
+                    found.1,
+                ),
+                is_local_only: mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(&CFType, isize) -> Answer,
+                >(found.2),
+                general: (*general).context("its clipboard has no name")?,
+            })
+        }
     }
 }
 
@@ -87,17 +98,42 @@ unsafe impl Send for Service {}
 unsafe impl Sync for Service {}
 
 impl Service {
-    /// `None` is the clipboard that the user knows. Returns `None` if this macOS lacks the functions, or there is no clipboard.
-    pub(super) fn new(name: Option<&str>) -> Option<Self> {
+    /// `None` is the clipboard that the user knows. The error says what this macOS lacks.
+    pub(super) fn new(name: Option<&str>) -> Result<Self> {
+        #[cfg(feature = "pretend")]
+        ensure!(
+            !super::pretend::OLD_WAY.load(std::sync::atomic::Ordering::Relaxed),
+            "a test does without it"
+        );
         let functions = Functions::get()?;
         let name = name.map(CFString::from_str);
         let name = name.as_deref().unwrap_or(functions.general);
         // SAFETY: the function returns a new object, or null.
         let board = unsafe {
             let board = (functions.create)(ptr::null(), name);
-            CFRetained::from_raw(ptr::NonNull::new(board)?)
+            CFRetained::from_raw(ptr::NonNull::new(board).context("there is no clipboard")?)
         };
-        Some(Self { functions, board })
+        Ok(Self { functions, board })
+    }
+
+    /// Whether the functions do what we know from macOS 27, as others may have changed them. `appkit` is the clipboard's number
+    /// there, and `most` how far it may be off: it can be old, and something may be copied in between.
+    pub(super) fn check(&self, appkit: i64, most: u64) -> Result<()> {
+        let number = self.number();
+        ensure!(
+            number.abs_diff(appkit) < most,
+            "its clipboard has number {number}, but {appkit} in AppKit"
+        );
+        // Something may be copied in between, but hardly twice.
+        let is_current_there = || self.is_there(self.number()) == Some(true);
+        let never = number.saturating_add_unsigned(most);
+        ensure!(
+            (is_current_there() || is_current_there()) && self.is_there(never) == Some(false),
+            "it says {:?} about the clipboard's number {number}, and {:?} about {never}, which is not there",
+            self.ask(number),
+            self.ask(never)
+        );
+        Ok(())
     }
 
     /// What AppKit knows as the clipboard's number, which can be old.
@@ -122,13 +158,17 @@ impl Service {
     /// announced. There can be both at once, and the higher number is the clipboard's own. `None` if macOS gives another
     /// answer than we know.
     pub(super) fn is_there(&self, number: i64) -> Option<bool> {
-        // SAFETY: a clipboard and any number.
-        let answer = unsafe { (self.functions.is_local_only)(&self.board, number as isize) };
+        let answer = self.ask(number);
         match answer.error {
             0 if answer.number as i64 == number => Some(true),
             NOT_CURRENT => Some(false),
             _ => None,
         }
+    }
+
+    fn ask(&self, number: i64) -> Answer {
+        // SAFETY: a clipboard and any number.
+        unsafe { (self.functions.is_local_only)(&self.board, number as isize) }
     }
 
     /// Returns once the service answers again.

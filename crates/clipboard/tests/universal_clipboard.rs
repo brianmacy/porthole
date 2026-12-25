@@ -10,13 +10,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clipboard::{Clipboard, Connection, POLL};
+use clipboard::{Clipboard, Connection, KNOWN, POLL};
 use dispatch2::run_on_main;
 use mac_sys::{
     app,
     clipboard::{
         Clipboard as Board,
-        pretend::{Reply, UniversalClipboard},
+        pretend::{Reply, UniversalClipboard, use_old_way},
     },
 };
 use proto::{Clipboard as Message, Contents, Secret};
@@ -57,11 +57,19 @@ fn main() -> Result<()> {
 }
 
 async fn run(apple: UniversalClipboard) -> Result<()> {
-    ensure!(
-        Board::general().can_tell(),
-        "this macOS does not tell what Universal Clipboard brings"
-    );
+    let why_not = Board::general().why_not().map(|why| format!("{why:#}"));
+    // A supported way too, for a macOS that lacks what we need.
+    use_old_way(true);
     let mut test = Test::new(apple).await?;
+    test.the_old_way_brings_the_promise_back().await?;
+    test.the_old_way_keeps_what_the_user_copies().await?;
+    println!("the old way: ok");
+    if let Some(why) = why_not {
+        println!("THE QUICK WAY IS NOT TESTED, this macOS cannot do it: {why}");
+        return Ok(());
+    }
+    use_old_way(false);
+    let mut test = Test::new(test.apple).await?;
     for reply in [
         Reply::Fails(HANGS),
         Reply::Fails(Duration::ZERO),
@@ -134,6 +142,49 @@ impl Test {
             .receive(Message::Text { number, text })
             .await;
         Ok(app.await???.to_string())
+    }
+
+    /// It asks what there is, and so waits for the other device's reply.
+    async fn the_old_way_brings_the_promise_back(&mut self) -> Result<()> {
+        for takes in [Duration::ZERO, Duration::from_secs(1)] {
+            let ours = self.offer().await?;
+            self.apple.announce(Reply::Text(takes));
+            let started = Instant::now();
+            // The next number is Universal Clipboard's, and the one after that ours again.
+            while self.board.number()? < ours + 2 {
+                let latest = KNOWN + takes + Duration::from_secs(1);
+                ensure!(started.elapsed() < latest, "{takes:?}: not back in time");
+                sleep(Duration::from_millis(10)).await;
+            }
+            println!("the old way: back after {:?}", started.elapsed());
+            let pasted = self.paste().await?;
+            ensure!(pasted == format!("text {}", self.offers), "other text");
+            self.apple.withdraw();
+            self.settled().await?;
+        }
+        Ok(())
+    }
+
+    async fn the_old_way_keeps_what_the_user_copies(&mut self) -> Result<()> {
+        for announced in [false, true] {
+            let ours = self.offer().await?;
+            if announced {
+                self.apple.announce(Reply::Text(Duration::ZERO));
+                while self.board.number()? == ours {
+                    sleep(Duration::from_millis(1)).await;
+                }
+            }
+            self.board.copy("mine", false)?;
+            let number = self.settled().await?;
+            sleep(KNOWN + Duration::from_secs(1)).await;
+            ensure!(self.board.number()? == number, "it was replaced");
+            ensure!(self.board.text(number, false)??.as_str() == "mine");
+            self.connection.look().await;
+            self.offered(number).await?;
+            self.apple.withdraw();
+            self.settled().await?;
+        }
+        Ok(())
     }
 
     async fn the_promise_is_back_at_once(&mut self, reply: Reply) -> Result<()> {
@@ -231,15 +282,7 @@ impl Test {
                 self.connection.look().await;
                 sleep(POLL).await;
             }
-            let now = self.board.number()?;
-            if now != number {
-                eprintln!("{:?}", self.board.text(now, true));
-            }
-            ensure!(
-                now == number,
-                "it was replaced: {number} is now {now}, L{}",
-                line!()
-            );
+            ensure!(self.board.number()? == number, "it was replaced");
             ensure!(self.messages.try_recv().is_err(), "it was offered");
         }
         // What the user copies while that is there is offered.

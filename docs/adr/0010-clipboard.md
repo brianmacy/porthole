@@ -71,12 +71,20 @@ probably was that first program itself.
 2. **It looks every 25 ms for 15 s after an offer**, because no notification of a change was found, and never on the main thread. That
    has to be faster than you can switch to another app and paste.
 3. **It uses a private function of macOS**, `CFPasteboardGetIsGenerationLocalOnly`, with two more to reach the clipboard without the
-   main thread. They are looked up when Porthole starts, with all names in `mac-sys::clipboard::service`. If one is missing, or counts
-   differently from AppKit, Porthole says so in its log and works as before: it waits 2 s and then asks for the kinds.
+   main thread. They are looked up when Porthole starts, with all names in `mac-sys::clipboard::service`. If one is missing, counts
+   differently from AppKit or gives answers that we do not know, Porthole's log says which, and Porthole uses the old way:
+   it waits 2 s and then asks for the kinds.
 4. **When in doubt, your copy wins.** If the function gives an answer that we do not know, Porthole replaces nothing before the kinds
    say that it came from another device.
 
-This was checked on macOS 27.3 only, not on macOS 26, the oldest one that Porthole runs on.
+| macOS | Way |
+|---|---|
+| 27.3 | the quick one, checked |
+| 26.7.3, on GitHub's runner | not the quick one. Why is not known yet. The test `universal_clipboard` and Porthole's log name the reason |
+
+The old way puts Porthole's own back 2.3 s after the announcement, plus what the other Mac takes to answer, up to 10 s. Until then
+pasting gives nothing, or what Universal Clipboard has. Something that you copy within 15 s after an offer is offered to the other
+Mac 2 s later. The tests run both ways on every macOS.
 
 ## Limits
 

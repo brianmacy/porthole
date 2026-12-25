@@ -16,8 +16,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection};
-use mac_sys::{app, clipboard::Clipboard as Board};
+use clipboard::{Clipboard, Connection, KNOWN};
+use mac_sys::{
+    app,
+    clipboard::{Clipboard as Board, pretend::use_old_way},
+};
 use proto::{
     Bulk, Clipboard as Message, Contents, HEADER, Large, Message as _, Secret, ToAgent, header,
 };
@@ -27,6 +30,8 @@ const OPEN: &str = "open";
 const SHARES_PRIVATE: &str = "shares private";
 /// The user works in the window of the other side.
 const IN_USE: &str = "in use";
+/// Without the private functions of macOS, see [`use_old_way`].
+const OLD_WAY: &str = "old way";
 
 const PATIENCE: Duration = Duration::from_secs(5);
 /// Long enough for something to happen that must not.
@@ -43,10 +48,14 @@ fn main() -> Result<()> {
         && role == "side"
     {
         let has = |option| options.iter().any(|one| one == option);
+        use_old_way(has(OLD_WAY));
         return side(name.clone(), has(OPEN), has(SHARES_PRIVATE), has(IN_USE));
     }
     copied_text_can_be_pasted_on_the_other_mac()?;
-    universal_clipboard_does_not_get_in_the_way()?;
+    universal_clipboard_does_not_get_in_the_way(&[OPEN])?;
+    use_old_way(true);
+    universal_clipboard_does_not_get_in_the_way(&[OPEN, OLD_WAY])?;
+    use_old_way(false);
     nothing_is_exchanged_before_the_user_has_logged_in()?;
     only_the_text_on_offer_can_be_fetched()?;
     passwords_reach_only_the_host()?;
@@ -286,13 +295,24 @@ fn copied_text_can_be_pasted_on_the_other_mac() -> Result<()> {
 }
 
 /// Apple brings what was copied on the other Mac too, a moment after us.
-fn universal_clipboard_does_not_get_in_the_way() -> Result<()> {
+fn universal_clipboard_does_not_get_in_the_way(options: &[&str]) -> Result<()> {
     let (a, b) = UnixStream::pair()?;
-    let (a, b) = (Side::start("a", &[OPEN], a)?, Side::start("b", &[OPEN], b)?);
+    let (a, b) = (Side::start("a", options, a)?, Side::start("b", options, b)?);
+    // The old way waits before it asks what something is.
+    let wait = match b.board.why_not() {
+        None => {
+            println!("Universal Clipboard, the quick way");
+            QUIET
+        }
+        Some(why) => {
+            println!("Universal Clipboard, the old way: {why:#}");
+            KNOWN + Duration::from_secs(1)
+        }
+    };
     // Without an offer it stays where it is, and does not go back to where it may have come from.
     let copied = a.board.number()?;
     b.board.copy_from_elsewhere("from elsewhere")?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(a.board.number()? == copied, "it went back");
     ensure!(
         b.paste()?.as_deref() == Some("from elsewhere"),
@@ -305,17 +325,17 @@ fn universal_clipboard_does_not_get_in_the_way() -> Result<()> {
     let copied = a.board.number()?;
     for _ in 0..2 {
         b.board.copy_from_elsewhere("from Apple")?;
-        thread::sleep(QUIET);
+        thread::sleep(wait);
         ensure!(b.paste()?.as_deref() == Some("one"), "Apple's was kept");
     }
     ensure!(a.board.number()? == copied, "it came back");
 
     // What the user copies themself stays, even if Apple brings something right after that.
     b.board.copy("mine", false)?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(a.paste()?.as_deref() == Some("mine"), "nothing was offered");
     b.board.copy_from_elsewhere("from Apple")?;
-    thread::sleep(QUIET);
+    thread::sleep(wait);
     ensure!(
         b.paste()?.as_deref() == Some("from Apple"),
         "it was replaced"

@@ -59,7 +59,7 @@ const OFTEN: Duration = Duration::from_millis(25);
 const LATE: Duration = Duration::from_millis(500);
 /// Only on a macOS that does not tell otherwise what Universal Clipboard has brought: by then it usually knows what it is, and
 /// asking no longer makes everybody wait.
-const KNOWN: Duration = Duration::from_secs(2);
+pub const KNOWN: Duration = Duration::from_secs(2);
 /// An app that pastes a picture or files waits for this long, a little less than macOS allows. After that they go on
 /// arriving, and can be pasted once they are there.
 const HOLD: Duration = Board::PATIENCE.saturating_sub(Duration::from_secs(5));
@@ -336,9 +336,9 @@ impl Clipboard {
         if let Err(e) = Folder::clean() {
             warn!("could not remove old files: {e:#}");
         }
-        if !board.can_tell() {
+        if let Some(why) = board.why_not() {
             warn!(
-                "this macOS does not tell what Universal Clipboard brings, so pasting may give nothing for a while"
+                "this macOS does not tell what Universal Clipboard brings, so pasting may give nothing for a while: {why:#}"
             );
         }
         Arc::new(Self {

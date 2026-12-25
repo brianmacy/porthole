@@ -6,7 +6,7 @@ mod service;
 
 use std::{cell::RefCell, fmt, path::PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use dispatch2::{MainThreadBound, run_on_main};
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
@@ -252,8 +252,8 @@ define_class!(
 pub struct Clipboard {
     /// `None` is the one that the user knows.
     name: Option<String>,
-    /// `None` if this macOS lacks what that needs.
-    service: Option<Service>,
+    /// The error says what this macOS lacks for that.
+    service: Result<Service>,
     /// Apple does not say that the clipboard keeps them.
     providers: MainThreadBound<RefCell<Vec<Retained<Provider>>>>,
 }
@@ -278,7 +278,7 @@ impl Clipboard {
     fn new(name: Option<String>) -> Self {
         let providers = run_on_main(|main| MainThreadBound::new(RefCell::default(), main));
         let mut clipboard = Self {
-            service: None,
+            service: Err(anyhow!("not looked for yet")),
             name,
             providers,
         };
@@ -286,12 +286,11 @@ impl Clipboard {
         clipboard
     }
 
-    /// Only if it counts like AppKit, which another macOS might not.
-    fn find_service(&self) -> Option<Service> {
+    fn find_service(&self) -> Result<Service> {
         let service = Service::new(self.name.as_deref())?;
-        let appkit = self.with(|_, board| Ok(board.changeCount() as i64)).ok()?;
-        // Not always the same: AppKit's can be old, and something may be copied in between.
-        (service.number().abs_diff(appkit) < MOST).then_some(service)
+        let appkit = self.with(|_, board| Ok(board.changeCount() as i64))?;
+        service.check(appkit, MOST)?;
+        Ok(service)
     }
 
     fn with<T: Send>(
@@ -299,7 +298,7 @@ impl Clipboard {
         run: impl FnOnce(MainThreadMarker, &NSPasteboard) -> Result<T> + Send,
     ) -> Result<T> {
         // The service may answer nobody for up to 10 s. Nothing on the main thread may wait for that.
-        if let Some(service) = &self.service
+        if let Ok(service) = &self.service
             && MainThreadMarker::new().is_none()
         {
             service.wait();
@@ -323,14 +322,19 @@ impl Clipboard {
     /// Counts up whenever somebody copies something. Does not need the main thread, except on a macOS that lacks a function.
     pub fn number(&self) -> Result<i64> {
         match &self.service {
-            Some(service) => Ok(service.number()),
-            None => self.with(|_, board| Ok(board.changeCount() as i64)),
+            Ok(service) => Ok(service.number()),
+            Err(_) => self.with(|_, board| Ok(board.changeCount() as i64)),
         }
     }
 
     /// Whether we can tell without waiting what Universal Clipboard has brought.
     pub fn can_tell(&self) -> bool {
-        self.service.is_some()
+        self.service.is_ok()
+    }
+
+    /// Why we cannot, if so.
+    pub fn why_not(&self) -> Option<&anyhow::Error> {
+        self.service.as_ref().err()
     }
 
     /// The number of the last that was copied on this Mac. It is lower than `number`, the clipboard's own, if Universal
@@ -343,7 +347,7 @@ impl Clipboard {
         known: Option<i64>,
         elsewhere: Option<i64>,
     ) -> Option<i64> {
-        let service = self.service.as_ref()?;
+        let service = self.service.as_ref().ok()?;
         // None before a known one can be the last.
         let lowest = known.unwrap_or(0).max(number.saturating_sub_unsigned(MOST));
         for before in known.into_iter().chain((lowest..number).rev()) {
@@ -371,8 +375,8 @@ impl Clipboard {
     /// about something from Universal Clipboard.
     fn number_now(&self, board: &NSPasteboard) -> i64 {
         match &self.service {
-            Some(service) => service.number(),
-            None => board.changeCount() as i64,
+            Ok(service) => service.number(),
+            Err(_) => board.changeCount() as i64,
         }
     }
 
@@ -439,7 +443,7 @@ impl Clipboard {
         self.with(move |main, board| {
             if let Some(Over { number, here }) = over {
                 let stands = match (&self.service, here) {
-                    (Some(service), Some(here)) => service.is_there(here) == Some(true),
+                    (Ok(service), Some(here)) => service.is_there(here) == Some(true),
                     _ => board.changeCount() as i64 == number,
                 };
                 if !stands {
