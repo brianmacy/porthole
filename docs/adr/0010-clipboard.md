@@ -80,7 +80,7 @@ probably was that first program itself.
 | macOS | Way |
 |---|---|
 | 27.3 | the quick one, checked |
-| 26.7.3, on GitHub's runner | not the quick one. Why is not known yet. The test `two_macs` and Porthole's log name the reason |
+| 26.7.3, on GitHub's runner | not the quick one, as this macOS has no `CFPasteboardGetIsGenerationLocalOnly`. The test `two_macs` and Porthole's log say so |
 
 The old way puts Porthole's own back 2.3 s after the announcement, plus what the other Mac takes to answer, up to 10 s. Until then
 pasting gives nothing, or what Universal Clipboard has. Something that you copy within 15 s after an offer is offered to the other
