@@ -113,6 +113,17 @@ fn at_full_speed() -> Result<()> {
     let (delays, used) = session.cost::<Vec<f64>>(switch)?;
     delay("switching windows, to its display", delays);
     cost("  a switch", used, 30);
+    for (count, way) in [Way::ToHost, Way::ToViewer].into_iter().enumerate() {
+        const MEGABYTES: usize = 1000;
+        let started = Instant::now();
+        let ((), used) = session.cost(|session| {
+            session.send_file(way, MEGABYTES as u64 * 1_000_000)?;
+            session.files(count + 1)
+        })?;
+        let speed = MEGABYTES as f64 / started.elapsed().as_secs_f64();
+        println!("a file, {way:?}: {speed:.0} MB/s");
+        cost("  a megabyte", used, MEGABYTES);
+    }
     Ok(())
 }
 

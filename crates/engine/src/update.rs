@@ -147,49 +147,44 @@ impl Sender {
         if changed.is_empty() {
             return Ok(None);
         }
-        let distance = self.grid.scrolled(now, &before, &changed).unwrap_or(0);
-        let (moved, mut replaced): (Vec<usize>, Vec<usize>) = changed
+        // The rest of a picture has not scrolled again.
+        let is_rest = matches!(dirty, Dirty::In(areas) if areas.is_empty());
+        let distance = (!is_rest).then(|| self.grid.scrolled(now, &before, &changed));
+        let distance = distance.flatten().unwrap_or(0);
+        let (moved, waiting): (Vec<usize>, Vec<usize>) = changed
             .iter()
             .partition(|tile| distance != 0 && self.grid.moved(now, &before, **tile, distance));
 
-        let most = (piece / self.tile_bytes.max(1)).max(FEW);
-        let left = replaced.len().saturating_sub(most);
-        if left > 0 {
-            let first = replaced.partition_point(|tile| *tile < self.next);
-            replaced.rotate_left(first);
-            for tile in replaced.drain(most..) {
-                self.suspects[tile] = true;
-            }
-            self.next = replaced.last().map_or(0, |tile| tile + 1);
+        // Every part of the screen gets its turn.
+        let first = waiting.partition_point(|tile| *tile < self.next);
+        let mut most = (piece / self.tile_bytes.max(1)).max(FEW);
+        let (body, replaced) = loop {
+            let turn = waiting[first..].iter().chain(&waiting[..first]);
+            let mut replaced: Vec<usize> = turn.take(most).copied().collect();
+            let last = replaced.last().copied();
             // The viewer reads them in this order.
             replaced.sort_unstable();
-        }
-
-        // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
-        let body = &mut self.plain;
-        body.clear();
-        body.extend((distance as i32).to_le_bytes());
-        for tiles in [&moved, &replaced] {
-            let mut bits = vec![0_u8; self.grid.tiles().div_ceil(8)];
-            for tile in tiles {
-                bits[tile / 8] |= 1 << (tile % 8);
+            let body = self.pack(now, distance, [&moved, &replaced])?;
+            if replaced.len() >= FEW {
+                self.tile_bytes = body.len() / replaced.len();
             }
-            body.extend(bits);
+            // These tiles are much harder to compress than the last ones. So few that it fits are less than half as many.
+            if replaced.len() > FEW && body.len() / 2 > piece {
+                most = (piece / self.tile_bytes.max(1)).max(FEW);
+                continue;
+            }
+            if replaced.len() < waiting.len() {
+                self.next = last.map_or(0, |tile| tile + 1);
+            }
+            break (body, replaced);
+        };
+        for tile in &waiting {
+            self.suspects[*tile] = true;
         }
         for tile in &replaced {
-            let area = self.grid.area(*tile);
-            for y in area.y..area.y + area.height {
-                body.extend_from_slice(now.row(area.x, y, area.width));
-            }
+            self.suspects[*tile] = false;
         }
-        let longest = zstd::zstd_safe::compress_bound(body.len());
-        self.packed.clear();
-        self.packed.reserve(longest);
-        self.compressor.compress_to_buffer(body, &mut self.packed)?;
-        let body = self.packed.clone();
-        if replaced.len() >= FEW {
-            self.tile_bytes = body.len() / replaced.len();
-        }
+        let left = waiting.len() - replaced.len();
         for tile in moved.iter().chain(&replaced) {
             self.viewer.take_tile(now, &self.grid.area(*tile));
         }
@@ -200,6 +195,37 @@ impl Sender {
             left,
             missed,
         }))
+    }
+
+    /// The compressed form of a change, with the tiles that moved and those with new pixels.
+    fn pack(
+        &mut self,
+        now: &Frame<'_>,
+        distance: isize,
+        [moved, replaced]: [&[usize]; 2],
+    ) -> Result<Vec<u8>, Error> {
+        // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
+        let body = &mut self.plain;
+        body.clear();
+        body.extend((distance as i32).to_le_bytes());
+        for tiles in [moved, replaced] {
+            let mut bits = vec![0_u8; self.grid.tiles().div_ceil(8)];
+            for tile in tiles {
+                bits[tile / 8] |= 1 << (tile % 8);
+            }
+            body.extend(bits);
+        }
+        for tile in replaced {
+            let area = self.grid.area(*tile);
+            for y in area.y..area.y + area.height {
+                body.extend_from_slice(now.row(area.x, y, area.width));
+            }
+        }
+        let longest = zstd::zstd_safe::compress_bound(body.len());
+        self.packed.clear();
+        self.packed.reserve(longest);
+        self.compressor.compress_to_buffer(body, &mut self.packed)?;
+        Ok(self.packed.clone())
     }
 }
 
@@ -551,6 +577,44 @@ mod tests {
             assert_eq!(*pair.receiver.picture(), before);
         }
         assert!(pair.receiver.apply(&change(1, 1, 0, 0)).is_ok());
+    }
+
+    /// Text needs few bytes, and what replaces it may need a hundred times as many.
+    #[test]
+    fn a_piece_is_not_much_too_large_after_an_easy_picture() {
+        let piece = 200_000;
+        let mut pair = Pair::new();
+        // Some gray lines.
+        let easy = |shade: u8| {
+            let rows = (0..HEIGHT).map(|y| vec![shade + (y % 3) as u8; WIDTH * 4]);
+            rows.collect::<Vec<_>>().concat()
+        };
+        pair.show(&easy(10));
+        pair.show(&easy(20));
+        let mut state = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        });
+        let noise: Vec<u8> = noise.take(WIDTH * HEIGHT * 4).collect();
+        let frame = Frame::new(&noise, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+        let mut pieces = 0;
+        while let Some(sent) = pair.sender.update(&frame, piece).unwrap() {
+            // Not less than 64 tiles.
+            let most = 2 * piece.max(FEW * 4096);
+            assert!(sent.body.len() < most, "{} bytes", sent.body.len());
+            pair.receiver.apply(&sent.body).unwrap();
+            pieces += 1;
+        }
+        assert!((4..12).contains(&pieces), "{pieces} pieces");
+        assert!(
+            pair.receiver.picture().from(&Rect {
+                x: 0,
+                y: 0,
+                width: WIDTH,
+                height: HEIGHT
+            }) == noise
+        );
     }
 
     #[test]

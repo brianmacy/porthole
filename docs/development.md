@@ -132,7 +132,7 @@ through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500
 `losses` pictures with different losses and delays, and `slower` a connection whose speed changes. `busy` measures while two other programs for each core take all the processor time they get.
 
 Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
-memory a key, a scroll step and a switched window take. Its limits of memory are so close that one more copy of each
+memory a key, a scroll step, a switched window and a file take. Its limits of memory are so close that one more copy of each
 update fails it. Raise a limit only on purpose.
 
 The daemon serves the benchmark without a tailnet, and lets its viewer in by itself. That code is behind the feature `serve-here`, which

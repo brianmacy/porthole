@@ -5,7 +5,7 @@
 use std::{thread, time::Duration};
 
 use anyhow::{Result, ensure};
-use bench::{Change, Session, Setup};
+use bench::{Change, Session, Setup, Way};
 
 /// For one key or one picture, viewer, daemon and agent together.
 struct Limit {
@@ -64,6 +64,20 @@ fn main() -> Result<()> {
         limit(800.0, 670.0),
         switch,
     )?;
+    for (count, way) in [Way::ToHost, Way::ToViewer].into_iter().enumerate() {
+        const MEGABYTES: u32 = 100;
+        let ((), cost) = session.cost(|session| {
+            session.send_file(way, u64::from(MEGABYTES) * 1_000_000)?;
+            session.files(count + 1)
+        })?;
+        let calls = f64::from(cost.usage.calls) / f64::from(MEGABYTES);
+        let copies = cost.bytes as f64 / 1e6 / f64::from(MEGABYTES);
+        println!(
+            "a megabyte of a file, {way:?}: {calls:.0} calls of 5600, {copies:.2} MB of memory of 4.8"
+        );
+        ensure!(calls <= 5600.0, "a file takes too many kernel calls");
+        ensure!(copies <= 4.8, "a file takes too much memory");
+    }
     // The clipboard may take 250 ms, but only a paste waits for it. The best of a few, since the Mac may be busy.
     let mut best = f64::INFINITY;
     for _ in 0..5 {
