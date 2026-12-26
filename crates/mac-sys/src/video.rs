@@ -1,0 +1,645 @@
+//! HEVC in hardware, for what changes faster than the connection can take exactly. See ADR 0006.
+//!
+//! What the encoder returns begins with how many parameter sets follow, each with its length in 2 bytes (little-endian). Only a
+//! picture that stands alone has any. The rest is the picture as VideoToolbox gives and takes it.
+
+use std::{ffi::c_void, ptr, ptr::NonNull, slice, sync::mpsc, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use block2::RcBlock;
+use objc2_core_foundation::{
+    CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanFalse,
+    kCFBooleanTrue,
+};
+use objc2_core_media::{
+    CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMTime,
+    CMVideoFormatDescriptionCreateFromHEVCParameterSets, CMVideoFormatDescriptionGetDimensions,
+    CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMBlockBufferAssureMemoryNowFlag,
+    kCMTimeInvalid, kCMVideoCodecType_HEVC,
+};
+use objc2_core_video as cv;
+use objc2_video_toolbox::{
+    VTCompressionSession, VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionSession,
+    VTEncodeInfoFlags, VTSessionSetProperty, kVTCompressionPropertyKey_AllowFrameReordering,
+    kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ExpectedFrameRate,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+    kVTCompressionPropertyKey_RealTime,
+    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+};
+
+use crate::capture::Pixels;
+
+/// How long a picture may take, which is a few milliseconds otherwise.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// VideoToolbox needs 3. More would not be from our encoder.
+const MOST_SETS: usize = 8;
+/// Bytes that say how long each part of a picture is, as VideoToolbox writes it.
+const LENGTH: i32 = 4;
+/// Times are in millionths of a second.
+const TIMESCALE: i32 = 1_000_000;
+
+fn check(status: i32, what: &'static str) -> Result<()> {
+    ensure!(status == 0, "{what}: macOS answers {status}");
+    Ok(())
+}
+
+/// Takes over what a `create` function returned.
+///
+/// # Safety
+/// `created` is null or an object that the caller owns.
+unsafe fn owned<T: objc2_core_foundation::Type>(created: *mut T) -> Result<CFRetained<T>> {
+    let created = NonNull::new(created).context("macOS returned nothing")?;
+    // SAFETY: as the caller promises.
+    Ok(unsafe { CFRetained::from_raw(created) })
+}
+
+fn dictionary(entries: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary> {
+    let (keys, values): (Vec<_>, Vec<_>) = entries.iter().copied().unzip();
+    let dictionary: CFRetained<CFDictionary<CFString, CFType>> =
+        CFDictionary::from_slices(&keys, &values);
+    // SAFETY: only forgets what is in it.
+    unsafe { CFRetained::cast_unchecked(dictionary) }
+}
+
+fn yes() -> &'static CFBoolean {
+    // SAFETY: an immutable constant.
+    unsafe { kCFBooleanTrue }.expect("macOS has it")
+}
+
+/// Compresses an area of the screen, one picture after the other.
+pub struct Encoder {
+    session: CFRetained<VTCompressionSession>,
+    pool: CFRetained<cv::CVPixelBufferPool>,
+    width: usize,
+    height: usize,
+}
+
+// SAFETY: VideoToolbox accepts calls from any thread, and `&mut self` allows only one at a time.
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    /// For pictures of this size. The first one of a process takes about 100 ms. Fails on a Mac without a hardware encoder.
+    pub fn new(width: usize, height: usize, bits_per_second: u64) -> Result<Self> {
+        let mut session = ptr::null_mut();
+        // SAFETY: immutable constants, and arguments of the declared types. The encoder has no callback, as each picture has its own.
+        let session = unsafe {
+            let hardware = kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder;
+            let wanted = dictionary(&[(hardware, yes())]);
+            let bgra = CFNumber::new_i64(cv::kCVPixelFormatType_32BGRA.into());
+            let surface = dictionary(&[]);
+            let pixels = dictionary(&[
+                (cv::kCVPixelBufferPixelFormatTypeKey, &bgra),
+                (cv::kCVPixelBufferIOSurfacePropertiesKey, &surface),
+            ]);
+            let status = VTCompressionSession::create(
+                None,
+                width.try_into()?,
+                height.try_into()?,
+                kCMVideoCodecType_HEVC,
+                Some(&wanted),
+                Some(&pixels),
+                None,
+                None,
+                ptr::null_mut(),
+                NonNull::from(&mut session),
+            );
+            check(status, "make a video encoder")?;
+            owned(session)?
+        };
+        let set = |key: &CFString, value: &CFType| {
+            // SAFETY: a live session, and values of the types that Apple documents.
+            let status = unsafe { VTSessionSetProperty(session.as_ref(), key, Some(value)) };
+            check(status, "set up the video encoder").with_context(|| key.to_string())
+        };
+        // SAFETY: immutable constants.
+        unsafe {
+            let no = kCFBooleanFalse.context("macOS has it")?;
+            // It means more delay here, see ADR 0006.
+            set(kVTCompressionPropertyKey_RealTime, no)?;
+            set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
+            set(
+                kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                yes(),
+            )?;
+            set(
+                kVTCompressionPropertyKey_ExpectedFrameRate,
+                &CFNumber::new_i32(30),
+            )?;
+            // Nothing gets lost on the way.
+            set(
+                kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                &CFNumber::new_i32(i32::MAX),
+            )?;
+        }
+        // SAFETY: a live session.
+        let (status, pool) = unsafe {
+            (
+                session.prepare_to_encode_frames(),
+                session.pixel_buffer_pool(),
+            )
+        };
+        check(status, "prepare the video encoder")?;
+        let pool = pool.context("the video encoder has no buffers")?;
+        let mut encoder = Self {
+            session,
+            pool,
+            width,
+            height,
+        };
+        encoder.set_speed(bits_per_second)?;
+        Ok(encoder)
+    }
+
+    /// Changes the size of the next pictures.
+    pub fn set_speed(&mut self, bits_per_second: u64) -> Result<()> {
+        let speed = CFNumber::new_i64(bits_per_second.try_into()?);
+        // SAFETY: a live session, an immutable constant, and a number as Apple documents.
+        let status = unsafe {
+            VTSessionSetProperty(
+                self.session.as_ref(),
+                kVTCompressionPropertyKey_ConstantBitRate,
+                Some(&speed),
+            )
+        };
+        check(status, "set the speed of the video")
+    }
+
+    /// Compresses the upper left of `pixels`, which was on the screen at `time` in seconds. `None` if the encoder left it out.
+    pub fn encode(&mut self, pixels: Pixels<'_>, time: f64) -> Result<Option<Vec<u8>>> {
+        let buffer = self.fill(pixels)?;
+        let (send, reply) = mpsc::channel();
+        let done = RcBlock::new(
+            move |status: i32, _: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
+                // SAFETY: VideoToolbox passes null or a valid sample that lives for the call.
+                let sample = unsafe { sample.as_ref() };
+                let result = check(status, "compress a picture")
+                    .and_then(|()| sample.map(packed).transpose());
+                // The receiver is gone only after a timeout, which is already reported.
+                let _ = send.send(result);
+            },
+        );
+        let time = CMTime {
+            value: (time * f64::from(TIMESCALE)) as i64,
+            timescale: TIMESCALE,
+            // SAFETY: an immutable constant.
+            ..unsafe { objc2_core_media::kCMTimeZero }
+        };
+        // SAFETY: live objects. VideoToolbox copies the block and retains the buffer, which nobody writes to again.
+        let status = unsafe {
+            self.session.encode_frame_with_output_handler(
+                &buffer,
+                time,
+                kCMTimeInvalid,
+                None,
+                ptr::null_mut(),
+                RcBlock::as_ptr(&done),
+            )
+        };
+        check(status, "begin to compress a picture")?;
+        reply
+            .recv_timeout(PATIENCE)
+            .context("the video encoder does not answer")?
+    }
+
+    /// Copies the pixels to where the hardware can read them. Otherwise VideoToolbox does that, and takes twice as long.
+    fn fill(&self, pixels: Pixels<'_>) -> Result<CFRetained<cv::CVPixelBuffer>> {
+        ensure!(
+            pixels.width >= self.width && pixels.height >= self.height,
+            "the picture is smaller than the video"
+        );
+        let mut buffer = ptr::null_mut();
+        // SAFETY: a live pool. It never hands out a buffer that is in use.
+        let buffer = unsafe {
+            let status = cv::CVPixelBufferPool::create_pixel_buffer(
+                None,
+                &self.pool,
+                NonNull::from(&mut buffer),
+            );
+            check(status, "get a buffer for a picture")?;
+            owned(buffer)?
+        };
+        let flags = cv::CVPixelBufferLockFlags(0);
+        // SAFETY: a live buffer; the matching unlock is below.
+        let status = unsafe { cv::CVPixelBufferLockBaseAddress(&buffer, flags) };
+        check(status, "lock a buffer")?;
+        let stride = cv::CVPixelBufferGetBytesPerRow(&buffer);
+        let base = cv::CVPixelBufferGetBaseAddress(&buffer).cast::<u8>();
+        let row = self.width * 4;
+        let fits =
+            !base.is_null() && stride >= row && cv::CVPixelBufferGetHeight(&buffer) >= self.height;
+        if fits {
+            // SAFETY: a locked buffer with one plane spans `stride` bytes for each row, and it is only ours.
+            let to = unsafe { slice::from_raw_parts_mut(base, stride * self.height) };
+            let rows = to
+                .chunks_mut(stride)
+                .zip(pixels.bytes.chunks(pixels.stride));
+            for (to, from) in rows {
+                to[..row].copy_from_slice(&from[..row]);
+            }
+        }
+        // SAFETY: pairs with the lock above.
+        let status = unsafe { cv::CVPixelBufferUnlockBaseAddress(&buffer, flags) };
+        check(status, "unlock a buffer")?;
+        ensure!(fits, "a buffer of the video encoder is too small");
+        Ok(buffer)
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // SAFETY: a live session that is not used again.
+        unsafe { self.session.invalidate() };
+    }
+}
+
+/// A picture with what a decoder needs to begin with it.
+fn packed(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
+    // SAFETY: a live sample.
+    let (data, format) = unsafe { (sample.data_buffer(), sample.format_description()) };
+    let data = data.context("a picture without data")?;
+    let sets = if stands_alone(sample) {
+        parameter_sets(&*format.context("a picture without a format")?)?
+    } else {
+        Vec::new()
+    };
+    // SAFETY: a live buffer.
+    let length = unsafe { data.data_length() };
+    ensure!(length > 0, "an empty picture");
+    let start = 1 + sets.iter().map(|set| 2 + set.len()).sum::<usize>();
+    let mut packed = Vec::with_capacity(start + length);
+    packed.push(sets.len().try_into()?);
+    for set in sets {
+        packed.extend(u16::try_from(set.len())?.to_le_bytes());
+        packed.extend(set);
+    }
+    packed.resize(start + length, 0);
+    let to = NonNull::from(&mut packed[start..]).cast::<c_void>();
+    // SAFETY: `to` has room for `length` bytes.
+    let status = unsafe { data.copy_data_bytes(0, length, to) };
+    check(status, "read a compressed picture")?;
+    Ok(packed)
+}
+
+/// Whether it needs no picture before it.
+fn stands_alone(sample: &CMSampleBuffer) -> bool {
+    // SAFETY: an immutable constant that Apple documents as a string, and strings of both kinds are toll-free bridged.
+    let key = unsafe { &*ptr::from_ref(objc2_core_media::kCMSampleAttachmentKey_NotSync).cast() };
+    crate::capture::number(sample, key).is_none_or(|it| !it.as_bool())
+}
+
+fn parameter_sets(format: &CMFormatDescription) -> Result<Vec<Vec<u8>>> {
+    let get = |index| {
+        let (mut set, mut length, mut count, mut prefix) = (ptr::null(), 0, 0, 0);
+        // SAFETY: a live format, and all four can be written to.
+        let status = unsafe {
+            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                format,
+                index,
+                &raw mut set,
+                &raw mut length,
+                &raw mut count,
+                &raw mut prefix,
+            )
+        };
+        check(status, "read the format of a video")?;
+        ensure!(
+            prefix == LENGTH && !set.is_null(),
+            "an unknown format of a video"
+        );
+        // SAFETY: `set` belongs to `format` and has this length.
+        let set = unsafe { slice::from_raw_parts(set, length) }.to_vec();
+        anyhow::Ok((set, count))
+    };
+    let (_, count) = get(0)?;
+    ensure!(count <= MOST_SETS, "too many parameter sets");
+    (0..count)
+        .map(|index| get(index).map(|(set, _)| set))
+        .collect()
+}
+
+/// Splits what [`Encoder::encode`] returned into parameter sets and picture.
+fn split(mut from: &[u8]) -> Option<(Vec<&[u8]>, &[u8])> {
+    let count = usize::from(*from.split_off_first()?);
+    if count > MOST_SETS {
+        return None;
+    }
+    let mut sets = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (length, rest) = from.split_first_chunk()?;
+        let (set, rest) = rest.split_at_checked(u16::from_le_bytes(*length).into())?;
+        sets.push(set);
+        from = rest;
+    }
+    (!from.is_empty() && sets.iter().all(|set| !set.is_empty())).then_some((sets, from))
+}
+
+/// A picture from a [`Decoder`].
+pub struct Decoded(CFRetained<cv::CVPixelBuffer>);
+
+// SAFETY: reference counting is thread-safe, and nothing changes a decoded picture.
+unsafe impl Send for Decoded {}
+
+impl Decoded {
+    /// Lets `use_pixels` look at the picture without copying it.
+    pub fn read<T>(&self, use_pixels: impl FnOnce(Pixels<'_>) -> T) -> Result<T> {
+        crate::capture::read(&self.0, use_pixels)
+    }
+}
+
+/// Makes pictures again of what an [`Encoder`] returned.
+#[derive(Default)]
+pub struct Decoder(
+    Option<(
+        CFRetained<CMFormatDescription>,
+        CFRetained<VTDecompressionSession>,
+    )>,
+);
+
+// SAFETY: as for the encoder.
+unsafe impl Send for Decoder {}
+
+impl Decoder {
+    /// `from` has to be the next one of the same encoder, or begin a new video. It may come from anybody, but has to be this big.
+    pub fn decode(&mut self, from: &[u8], (width, height): (usize, usize)) -> Result<Decoded> {
+        let (sets, data) = split(from).context("not a picture of a video")?;
+        if !sets.is_empty() {
+            self.stop();
+            self.0 = Some(start(&sets, (width, height))?);
+        }
+        let Some((format, session)) = &self.0 else {
+            bail!("the video has no beginning");
+        };
+        let sample = sample(data, format)?;
+        let (send, reply) = mpsc::channel();
+        let done = RcBlock::new(
+            move |status: i32,
+                  _: VTDecodeInfoFlags,
+                  image: *mut cv::CVImageBuffer,
+                  _: CMTime,
+                  _: CMTime| {
+                // SAFETY: VideoToolbox passes null or a valid picture, which it doesn't change as long as somebody has it.
+                let image =
+                    NonNull::new(image).map(|image| Decoded(unsafe { CFRetained::retain(image) }));
+                // The receiver is gone only after a timeout, which is already reported.
+                let _ = send.send(check(status, "decode a picture").map(|()| image));
+            },
+        );
+        // SAFETY: live objects, and VideoToolbox copies the block.
+        let status = unsafe {
+            session.decode_frame_with_output_handler(
+                &sample,
+                VTDecodeFrameFlags(0),
+                ptr::null_mut(),
+                RcBlock::as_ptr(&done),
+            )
+        };
+        check(status, "begin to decode a picture")?;
+        let image = reply
+            .recv_timeout(PATIENCE)
+            .context("the video decoder does not answer")??;
+        let image = image.context("the video decoder left out a picture")?;
+        let size = (
+            cv::CVPixelBufferGetWidth(&image.0),
+            cv::CVPixelBufferGetHeight(&image.0),
+        );
+        ensure!(
+            size == (width, height),
+            "a picture of a video has another size"
+        );
+        Ok(image)
+    }
+
+    fn stop(&mut self) {
+        if let Some((_, session)) = self.0.take() {
+            // SAFETY: a live session that is not used again.
+            unsafe { session.invalidate() };
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn start(
+    sets: &[&[u8]],
+    (width, height): (usize, usize),
+) -> Result<(
+    CFRetained<CMFormatDescription>,
+    CFRetained<VTDecompressionSession>,
+)> {
+    let mut pointers: Vec<_> = sets
+        .iter()
+        .map(|set| NonNull::from(*set).cast::<u8>())
+        .collect();
+    let mut lengths: Vec<_> = sets.iter().map(|set| set.len()).collect();
+    let (mut format, mut session) = (ptr::null(), ptr::null_mut());
+    // SAFETY: both lists have `sets.len()` entries, at least one, which describe live bytes. macOS copies them.
+    let format = unsafe {
+        let status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+            None,
+            sets.len(),
+            NonNull::from(&mut pointers[..]).cast(),
+            NonNull::from(&mut lengths[..]).cast(),
+            LENGTH,
+            None,
+            NonNull::from(&mut format),
+        );
+        check(status, "understand the format of a video")?;
+        owned(format.cast_mut())?
+    };
+    // SAFETY: a live format of a video.
+    let size = unsafe { CMVideoFormatDescriptionGetDimensions(&format) };
+    ensure!(
+        (usize::try_from(size.width)?, usize::try_from(size.height)?) == (width, height),
+        "a video has another size"
+    );
+    // SAFETY: immutable constants and arguments of the declared types. There is no callback, as each picture has its own.
+    let session = unsafe {
+        let bgra = CFNumber::new_i64(cv::kCVPixelFormatType_32BGRA.into());
+        let pixels = dictionary(&[
+            (cv::kCVPixelBufferPixelFormatTypeKey, &bgra),
+            (cv::kCVPixelBufferMetalCompatibilityKey, yes()),
+        ]);
+        let status = VTDecompressionSession::create(
+            None,
+            &format,
+            None,
+            Some(&pixels),
+            ptr::null(),
+            NonNull::from(&mut session),
+        );
+        check(status, "make a video decoder")?;
+        owned(session)?
+    };
+    Ok((format, session))
+}
+
+/// Copies `data` to where the decoder can keep it.
+fn sample(data: &[u8], format: &CMFormatDescription) -> Result<CFRetained<CMSampleBuffer>> {
+    let (mut block, mut sample) = (ptr::null_mut(), ptr::null_mut());
+    let length = data.len();
+    // SAFETY: macOS allocates `length` bytes itself and copies as many out of `data`, and the sample describes just these.
+    unsafe {
+        let status = CMBlockBuffer::create_with_memory_block(
+            None,
+            ptr::null_mut(),
+            length,
+            None,
+            ptr::null(),
+            0,
+            length,
+            kCMBlockBufferAssureMemoryNowFlag,
+            NonNull::from(&mut block),
+        );
+        check(status, "make room for a picture")?;
+        let block = owned(block)?;
+        let status =
+            CMBlockBuffer::replace_data_bytes(NonNull::from(data).cast(), &block, 0, length);
+        check(status, "copy a compressed picture")?;
+        let status = CMSampleBuffer::create_ready(
+            None,
+            Some(&block),
+            Some(format),
+            1,
+            0,
+            ptr::null(),
+            1,
+            &raw const length,
+            NonNull::from(&mut sample),
+        );
+        check(status, "describe a compressed picture")?;
+        owned(sample)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: (usize, usize) = (640, 360);
+
+    /// Something smooth that moves.
+    fn film(number: usize) -> Vec<u8> {
+        let (width, height) = SIZE;
+        let pixel = |i: usize| {
+            let wave = |speed| {
+                let angle = (i % width + i / width + number * speed) as f64 / 40.0;
+                (angle.sin() * 100.0 + 128.0) as u8
+            };
+            [wave(2), wave(3), wave(5), 255]
+        };
+        (0..width * height).flat_map(pixel).collect()
+    }
+
+    fn pixels(bytes: &[u8]) -> Pixels<'_> {
+        Pixels {
+            bytes,
+            stride: SIZE.0 * 4,
+            width: SIZE.0,
+            height: SIZE.1,
+        }
+    }
+
+    /// The mean difference of the colors.
+    fn difference(sent: &[u8], shown: &Decoded) -> f64 {
+        let sum = shown.read(|shown| {
+            let rows = shown
+                .bytes
+                .chunks(shown.stride)
+                .zip(sent.chunks(SIZE.0 * 4));
+            rows.flat_map(|(a, b)| a.iter().zip(b))
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum::<u64>()
+        });
+        sum.unwrap() as f64 / sent.len() as f64
+    }
+
+    /// Not every Mac that tests has the hardware.
+    fn encoder(speed: u64) -> Option<Encoder> {
+        Encoder::new(SIZE.0, SIZE.1, speed)
+            .inspect_err(|e| eprintln!("skipped: {e:#}"))
+            .ok()
+    }
+
+    #[test]
+    fn a_video_looks_the_same_afterwards() {
+        let Some(mut encoder) = encoder(8_000_000) else {
+            return;
+        };
+        let mut decoder = Decoder::default();
+        for number in 0..20 {
+            let sent = film(number);
+            let packed = encoder
+                .encode(pixels(&sent), number as f64 / 30.0)
+                .unwrap()
+                .unwrap();
+            assert_eq!(packed[0] > 0, number == 0, "only the first stands alone");
+            let shown = decoder.decode(&packed, SIZE).unwrap();
+            let difference = difference(&sent, &shown);
+            assert!(difference < 3.0, "{difference} in picture {number}");
+        }
+    }
+
+    #[test]
+    fn pictures_follow_the_speed() {
+        let Some(mut encoder) = encoder(8_000_000) else {
+            return;
+        };
+        // Noise, which takes all the room there is.
+        let mut state = 1_u32;
+        let mut noise = || {
+            let next = |_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            };
+            (0..SIZE.0 * SIZE.1 * 4).map(next).collect::<Vec<_>>()
+        };
+        let mut size = |encoder: &mut Encoder, from: usize| {
+            let sizes = (from..from + 30).map(|number| {
+                let packed = encoder
+                    .encode(pixels(&noise()), number as f64 / 30.0)
+                    .unwrap();
+                packed.map_or(0, |it| it.len())
+            });
+            sizes.skip(10).sum::<usize>() as f64 / 20.0
+        };
+        let fast = size(&mut encoder, 0);
+        encoder.set_speed(2_000_000).unwrap();
+        let slow = size(&mut encoder, 30);
+        assert!(slow < fast / 2.0, "{fast} and then {slow} bytes");
+    }
+
+    #[test]
+    fn refuses_what_is_no_video() {
+        let mut decoder = Decoder::default();
+        for wrong in [
+            &[][..],
+            &[0],
+            &[0, 1, 2, 3],
+            &[1, 0, 0, 7],
+            &[1, 9, 0, 1],
+            &[255; 40],
+            &[3; 4000],
+        ] {
+            assert!(decoder.decode(wrong, SIZE).is_err(), "{wrong:?}");
+        }
+        let Some(mut encoder) = encoder(8_000_000) else {
+            return;
+        };
+        let packed = encoder.encode(pixels(&film(0)), 0.0).unwrap().unwrap();
+        // For another area than it says.
+        assert!(decoder.decode(&packed, (SIZE.0, SIZE.1 - 2)).is_err());
+        assert!(decoder.decode(&packed, SIZE).is_ok());
+        // A changed byte may decode to something else, but never does harm.
+        for at in (0..packed.len()).step_by(97) {
+            let mut changed = packed.clone();
+            changed[at] ^= 0x55;
+            let _ = decoder.decode(&changed, SIZE);
+            let _ = decoder.decode(&packed[..at], SIZE);
+        }
+    }
+}

@@ -127,33 +127,41 @@ impl Captured {
     pub fn read<T>(&self, use_pixels: impl FnOnce(Pixels<'_>) -> T) -> Result<T> {
         // SAFETY: `self` keeps the sample alive.
         let buffer = unsafe { self.sample.image_buffer() }.context("a frame without a picture")?;
-        let flags = cv::CVPixelBufferLockFlags::ReadOnly;
-        // SAFETY: `buffer` is a valid pixel buffer; the matching unlock is below.
-        let locked = unsafe { cv::CVPixelBufferLockBaseAddress(&buffer, flags) };
-        ensure!(locked == 0, "could not lock the picture: {locked}");
-        let width = cv::CVPixelBufferGetWidth(&buffer);
-        let height = cv::CVPixelBufferGetHeight(&buffer);
-        let stride = cv::CVPixelBufferGetBytesPerRow(&buffer);
-        let base: *mut c_void = cv::CVPixelBufferGetBaseAddress(&buffer);
-        let result = NonNull::new(base.cast::<u8>())
-            .filter(|_| stride >= width * 4)
-            .context("the picture has no readable pixels")
-            .map(|base| {
-                // SAFETY: a locked, single-plane buffer spans `stride * height` readable bytes, and nothing
-                // writes to it while we hold the read lock.
-                let bytes = unsafe { slice::from_raw_parts(base.as_ptr(), stride * height) };
-                use_pixels(Pixels {
-                    bytes,
-                    stride,
-                    width,
-                    height,
-                })
-            });
-        // SAFETY: pairs with the successful lock above, with the same flags.
-        let unlocked = unsafe { cv::CVPixelBufferUnlockBaseAddress(&buffer, flags) };
-        ensure!(unlocked == 0, "could not unlock the picture: {unlocked}");
-        result
+        read(&buffer, use_pixels)
     }
+}
+
+/// Lets `use_pixels` look at `buffer`, which has 4 bytes for each pixel, without copying it.
+pub(crate) fn read<T>(
+    buffer: &cv::CVPixelBuffer,
+    use_pixels: impl FnOnce(Pixels<'_>) -> T,
+) -> Result<T> {
+    let flags = cv::CVPixelBufferLockFlags::ReadOnly;
+    // SAFETY: `buffer` is a valid pixel buffer; the matching unlock is below.
+    let locked = unsafe { cv::CVPixelBufferLockBaseAddress(buffer, flags) };
+    ensure!(locked == 0, "could not lock the picture: {locked}");
+    let width = cv::CVPixelBufferGetWidth(buffer);
+    let height = cv::CVPixelBufferGetHeight(buffer);
+    let stride = cv::CVPixelBufferGetBytesPerRow(buffer);
+    let base: *mut c_void = cv::CVPixelBufferGetBaseAddress(buffer);
+    let result = NonNull::new(base.cast::<u8>())
+        .filter(|_| stride >= width * 4)
+        .context("the picture has no readable pixels")
+        .map(|base| {
+            // SAFETY: a locked, single-plane buffer spans `stride * height` readable bytes, and nothing
+            // writes to it while we hold the read lock.
+            let bytes = unsafe { slice::from_raw_parts(base.as_ptr(), stride * height) };
+            use_pixels(Pixels {
+                bytes,
+                stride,
+                width,
+                height,
+            })
+        });
+    // SAFETY: pairs with the successful lock above, with the same flags.
+    let unlocked = unsafe { cv::CVPixelBufferUnlockBaseAddress(buffer, flags) };
+    ensure!(unlocked == 0, "could not unlock the picture: {unlocked}");
+    result
 }
 
 /// What ScreenCaptureKit says about a frame under one of its `SCStreamFrameInfo` keys.
@@ -167,7 +175,7 @@ fn info(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<AnyObject>> 
     attachments.firstObject()?.objectForKey(key)
 }
 
-fn number(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<NSNumber>> {
+pub(crate) fn number(sample: &CMSampleBuffer, key: &NSString) -> Option<Retained<NSNumber>> {
     info(sample, key)?.downcast().ok()
 }
 

@@ -95,7 +95,7 @@ Letting macOS deliver video-format frames instead of BGRA would save about 0.6 m
 | Encode 1280x720, `ConstantBitRate` | 5.3 ms (5.8) |
 | Decode 1280x720 | 3.1 ms (3.9) |
 | Processor time to encode one | 0.7 to 1.7 ms; the exact way costs the host and the viewer 33 ms together |
-| Part of the captured picture, without a copy of ours | encoded 0.8 ms sooner than with one, for 0.8 ms more processor time |
+| Part of the captured picture, without a copy of ours | encoded 0.8 ms sooner than with one, for 0.8 ms more processor time: VideoToolbox copies it itself |
 | First encoder of a process, and its first picture | about 100 ms, then 45 ms |
 
 Whether the size of the pictures follows the connection decides more than the time to encode them. From 40 to 8 Mbit/s and back:
@@ -122,6 +122,8 @@ So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
    delay of 20 ms, and nothing at 27 (calculated). Measured in the benchmark with 20 ms, 0.2% loss and pictures of about 240 KB: 48 to
    50 Mbit/s where the link has 50, and 9.8 where it has 10, within a second of the change. Back at 50 it says 30 after 1 s and 37 after 2,
    because QUIC itself speeds up that slowly.
+   The area is copied once, into a buffer of the encoder. VideoToolbox would copy it anyway, for twice the processor time, and might
+   read the captured picture after macOS has it back.
 3. **Only the newest picture waits,** and it is encoded only while `Flow` has room, as today. So nothing queues up.
 4. **On the way:** a new message with sequence number, area, whether it is a complete picture, and the HEVC data. Same lane and numbers as
    updates, so order, confirmation and `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. The
@@ -140,7 +142,7 @@ before the display's turn. Sending is the largest part, and a lower rate shorten
 
 **The price:** colored text inside a video area is blurred until it stands still, since HEVC as we use it halves the resolution of color.
 
-**Steps,** each with its tests: the connection's speed (built); encoder and decoder in `mac-sys`; choosing the area and unknown tiles; message, version 8 and
+**Steps,** each with its tests: the connection's speed (built); encoder and decoder in `mac-sys` (built); choosing the area and unknown tiles; message, version 8 and
 viewer; the benchmark before and after, and limits in CI for copies, memory and calls.
 
 ## Not tested
