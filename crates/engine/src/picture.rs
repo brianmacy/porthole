@@ -27,6 +27,18 @@ pub struct Rect {
     pub height: usize,
 }
 
+impl Rect {
+    /// Whether they overlap, or fewer than `margin` pixels lie between them in each direction.
+    pub fn is_near(&self, other: &Self, margin: usize) -> bool {
+        let near = |a: usize, a_length: usize, b: usize, b_length: usize| {
+            a < b.saturating_add(b_length).saturating_add(margin)
+                && b < a.saturating_add(a_length).saturating_add(margin)
+        };
+        near(self.x, self.width, other.x, other.width)
+            && near(self.y, self.height, other.y, other.height)
+    }
+}
+
 /// Where a frame may differ from the one before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Dirty {

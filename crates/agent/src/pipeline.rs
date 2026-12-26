@@ -11,7 +11,7 @@ use engine::{Dirty, Flow, Frame, Rect, Sender};
 use mac_sys::capture::{Area, Captured};
 use proto::{Size, Update};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, enabled, warn};
+use tracing::{debug, enabled, info, warn};
 
 use crate::report::Report;
 
@@ -20,6 +20,10 @@ pub const FINGERPRINT_EVERY: u64 = 100;
 /// macOS says where a picture has changed. So often, in seconds, the whole picture is compared nevertheless, also once more after
 /// the last change, so that nothing stays wrong for longer if macOS has left something out.
 const CHECK_EVERY: f64 = 1.0;
+/// Once macOS has left something out, every whole picture is compared until this long, in seconds, after the last such time.
+const DOUBT: f64 = 5.0;
+/// Areas that macOS has named this near to one that it left out, in pixels, are worth knowing.
+const NEAR: usize = 64;
 
 /// A picture that can be compared.
 pub trait Picture {
@@ -69,8 +73,12 @@ struct State<P> {
     newest: Option<(P, f64)>,
     /// Where it differs from the last one that was compared.
     dirty: Dirty,
-    /// Whether macOS has always said the truth about that.
-    trusted: bool,
+    /// Until when whole pictures are compared, because macOS has not said the truth about that.
+    doubt: f64,
+    /// Where it has not, and when we saw that. Only for the log.
+    missed: Option<(Vec<Rect>, f64)>,
+    /// What macOS has named since a whole picture was last compared. Only for the log.
+    named: Dirty,
     /// When a whole picture was last compared.
     checked: f64,
     /// The last picture, if only parts of it were compared.
@@ -78,6 +86,52 @@ struct State<P> {
     flow: Flow,
     report: Report,
     end: Option<Result<()>>,
+}
+
+impl<P> State<P> {
+    /// macOS says that a new picture is `dirty`.
+    fn hears(&mut self, dirty: &Dirty, now: f64) {
+        self.named.add(dirty.clone());
+        let Some((missed, since)) = &self.missed else {
+            return;
+        };
+        let Dirty::In(areas) = dirty else { return };
+        let later = now - since;
+        if areas
+            .iter()
+            .any(|area| missed.iter().any(|it| it.is_near(area, 0)))
+        {
+            info!(later, "macOS names now what it had left out");
+            self.missed = None;
+        } else if now >= self.doubt {
+            info!(later, "macOS has not named what it had left out");
+            self.missed = None;
+        }
+    }
+
+    /// A whole picture was compared, and macOS had left out `missed`.
+    fn compared(&mut self, missed: &[Rect], now: f64) {
+        let named = mem::replace(&mut self.named, Dirty::In(Vec::new()));
+        if missed.is_empty() {
+            return;
+        }
+        if now >= self.doubt {
+            let near: Vec<_> = match named {
+                Dirty::In(mut areas) => {
+                    areas.retain(|area| missed.iter().any(|it| it.is_near(area, NEAR)));
+                    areas
+                }
+                Dirty::Anywhere => Vec::new(),
+            };
+            warn!(
+                ?missed,
+                ?near,
+                "macOS did not say that this has changed, so whole pictures are compared for a while"
+            );
+            self.missed = Some((missed.to_vec(), now));
+        }
+        self.doubt = now + DOUBT;
+    }
 }
 
 /// What to do with a picture.
@@ -98,7 +152,9 @@ impl<P: Picture> Pipeline<P> {
             state: Mutex::new(State {
                 newest: None,
                 dirty: Dirty::Anywhere,
-                trusted: true,
+                doubt: 0.0,
+                missed: None,
+                named: Dirty::In(Vec::new()),
                 checked: 0.0,
                 unchecked: None,
                 flow: Flow::default(),
@@ -118,8 +174,10 @@ impl<P: Picture> Pipeline<P> {
     pub fn show(&self, picture: P) {
         let mut state = self.lock();
         state.report.captured();
-        state.dirty.add(picture.dirty());
-        state.newest = Some((picture, mac_sys::now()));
+        let (dirty, now) = (picture.dirty(), mac_sys::now());
+        state.hears(&dirty, now);
+        state.dirty.add(dirty);
+        state.newest = Some((picture, now));
         // Give it back to macOS.
         state.unchecked = None;
         self.changed.notify_one();
@@ -154,7 +212,7 @@ impl<P: Picture> Pipeline<P> {
                 let last = || Some((state.unchecked.take_if(|_| due <= 0.0)?, now));
                 if let Some((picture, arrived)) = newest.or_else(last) {
                     let dirty = mem::replace(&mut state.dirty, Dirty::In(Vec::new()));
-                    let check = due <= 0.0 || !state.trusted;
+                    let check = due <= 0.0 || now < state.doubt;
                     if check || dirty == Dirty::Anywhere {
                         state.checked = now;
                     }
@@ -199,16 +257,9 @@ impl<P: Picture> Pipeline<P> {
             })??;
             let displayed = picture.displayed();
             let mut state = self.lock();
-            if let Some(sent) = &sent
-                && known
-                && sent.missed > 0
-                && mem::take(&mut state.trusted)
-            {
-                let tiles = sent.missed;
-                warn!(
-                    tiles,
-                    "macOS did not say that they have changed, so whole pictures are compared from now on"
-                );
+            if check || !known {
+                let missed = sent.as_ref().map_or(&[][..], |sent| &sent.missed);
+                state.compared(if known { missed } else { &[] }, started);
             }
             if state.newest.is_some() {
                 // Give it back to macOS.
@@ -317,7 +368,7 @@ mod tests {
         assert!(worker.join().unwrap().is_err());
     }
 
-    /// Even if macOS does not say where a picture has changed, it is not wrong for long, and then macOS is no longer trusted.
+    /// Even if macOS does not say where a picture has changed, it is not wrong for long, and then macOS is not trusted for a while.
     #[test]
     fn a_change_that_was_not_announced_is_found() {
         let size = Size::new(640, 400).unwrap();
@@ -351,11 +402,26 @@ mod tests {
             ..Plain::new(color)
         };
         show(Plain::new(1));
-        assert!(pipeline.lock().trusted);
+        assert_eq!(pipeline.lock().doubt, 0.0);
         assert!(show(silent(2)) < 2.0 * CHECK_EVERY);
-        assert!(!pipeline.lock().trusted);
-        // At once from now on.
+        assert!(pipeline.lock().doubt > mac_sys::now());
+        assert!(pipeline.lock().missed.is_some());
+        // At once for now.
         assert!(show(silent(3)) < CHECK_EVERY / 2.0);
+        // It names the same place later, and we believe it again after a while.
+        show(Plain {
+            dirty: Dirty::In(vec![Rect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 400,
+            }]),
+            ..Plain::new(4)
+        });
+        assert!(pipeline.lock().missed.is_none());
+        pipeline.lock().doubt = 0.0;
+        assert!(show(silent(5)) > CHECK_EVERY / 2.0);
+        assert!(pipeline.lock().doubt > mac_sys::now());
         pipeline.end(Ok(()));
         worker.join().unwrap().unwrap();
     }

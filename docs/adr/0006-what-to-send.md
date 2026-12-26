@@ -24,7 +24,9 @@
 8. **macOS says where to look** (added 2026-12-23). ScreenCaptureKit names the areas that have changed in each picture, so only their
    tiles are compared. The areas of skipped pictures and the tiles still to be sent are added up. What macOS leaves out would stay
    wrong at the viewer, so once a second, and once more after the last change, the whole picture is compared as before. If that
-   finds a change that macOS did not name, the agent logs it and compares whole pictures for the rest of the session.
+   finds a change that macOS did not name, the agent logs where, and what macOS had named near it, and compares whole
+   pictures until 5 s after the last such time. The log also says whether macOS named the place later. Until 0.1.10 it compared whole
+   pictures for the rest of the session, which a real headless host reached within a minute.
 
 ## Results
 

@@ -63,8 +63,8 @@ pub struct Sent {
     pub replaced: usize,
     /// Tiles that are still different at the viewer, because the change was too big for one piece.
     pub left: usize,
-    /// Tiles that have changed where they should not have, found while looking [`Dirty::Anywhere`].
-    pub missed: usize,
+    /// Where it has changed although it should not have, found while looking [`Dirty::Anywhere`].
+    pub missed: Vec<Rect>,
 }
 
 /// The host's side.
@@ -134,12 +134,12 @@ impl Sender {
         self.suspect(dirty);
         let before = self.viewer.frame();
         let (changed, missed) = match dirty {
-            Dirty::In(_) => (self.grid.changed(now, &before, &self.suspects), 0),
+            Dirty::In(_) => (self.grid.changed(now, &before, &self.suspects), Vec::new()),
             Dirty::Anywhere => {
                 let everywhere = vec![true; self.grid.tiles()];
                 let changed = self.grid.changed(now, &before, &everywhere);
                 let missed = changed.iter().filter(|tile| !self.suspects[**tile]);
-                let missed = missed.count();
+                let missed = self.grid.join(missed.copied());
                 (changed, missed)
             }
         };
@@ -325,7 +325,7 @@ mod tests {
             let same = receiver.picture().frame().row(0, 0, WIDTH) == &pixels[..WIDTH * 4]
                 && receiver.picture().fingerprint() == sender.fingerprint();
             (
-                sent.map(|sent| (sent.replaced, sent.left, sent.missed)),
+                sent.map(|sent| (sent.replaced, sent.left, sent.missed.len())),
                 same,
             )
         };
