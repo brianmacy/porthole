@@ -384,7 +384,7 @@ async fn pictures(
                     act(Act::Drag { number, items }).await;
                 }
                 ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd).await,
-                ToAgent::Clipboard(message) => clipboard.receive(message).await,
+                ToAgent::Clipboard(message) => clipboard.receive(message),
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
                 ToAgent::Start { .. } => bail!("the daemon started twice"),
@@ -519,13 +519,13 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
         let may = visible.get() && session::state()? == State::Unlocked;
         match (shared, may) {
             (false, true) => {
-                clipboard.open(false).await;
+                clipboard.open(false);
                 ready.notify_one();
                 if animations.is_none() {
                     animations = animations::Off::new().inspect_err(|e| warn!("{e:#}")).ok();
                 }
             }
-            (true, true) => clipboard.look().await,
+            (true, true) => clipboard.poll(true),
             (true, false) => clipboard.close(),
             (false, false) => {}
         }

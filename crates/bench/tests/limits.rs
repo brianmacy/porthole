@@ -63,5 +63,13 @@ fn main() -> Result<()> {
         20,
         limit(800.0, 670.0),
         switch,
-    )
+    )?;
+    // The clipboard may take 250 ms, but only a paste waits for it. The best of a few, since the Mac may be busy.
+    let mut best = f64::INFINITY;
+    for _ in 0..5 {
+        best = best.min(session.key_after_copy()?);
+    }
+    println!("a key right after a copy: {:.0} ms", best * 1000.0);
+    ensure!(best < 0.1, "a key waits for the clipboard");
+    Ok(())
 }

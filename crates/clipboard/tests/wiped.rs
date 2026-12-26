@@ -46,16 +46,19 @@ async fn copy_and_paste() -> Result<()> {
     let clipboard = Clipboard::new(Board::named(&name), true);
     clipboard.in_use(true);
     let (connection, mut messages, _bulk) = clipboard.connect();
-    connection.open(false).await;
+    connection.open(false);
+    connection.settled().await;
 
     // From here to the other Mac.
     let board = Board::named(&name);
     board.copy(NEEDLE, true)?;
-    connection.look().await;
+    connection.look();
+    connection.settled().await;
     let Message::Offer { number, .. } = next(&mut messages).await? else {
         bail!("no offer");
     };
-    connection.receive(Message::Fetch { number }).await;
+    connection.receive(Message::Fetch { number });
+    connection.settled().await;
     let Message::Text { text, .. } = next(&mut messages).await? else {
         bail!("no text");
     };
@@ -71,7 +74,8 @@ async fn copy_and_paste() -> Result<()> {
         contents: Contents::TEXT,
     };
     let before = board.number()?;
-    connection.receive(offer).await;
+    connection.receive(offer);
+    connection.settled().await;
     let promised = async {
         while board.number()? == before || board.contents(board.number()?)?.is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -84,7 +88,8 @@ async fn copy_and_paste() -> Result<()> {
         bail!("nobody asked for it");
     };
     let text = Secret::new(NEEDLE.to_owned());
-    connection.receive(Message::Text { number, text }).await;
+    connection.receive(Message::Text { number, text });
+    connection.settled().await;
     let pasted = app.await??.context("nothing was pasted")?;
     ensure!(*pasted == NEEDLE, "other text was pasted");
     drop(pasted);

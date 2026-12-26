@@ -32,6 +32,10 @@ name = "refused"
 harness = false
 
 [[test]]
+name = "slow"
+harness = false
+
+[[test]]
 name = "wiped"
 harness = false
 

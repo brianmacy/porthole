@@ -126,6 +126,8 @@ struct State {
     peer: Option<Peer>,
     /// Whether the other side may know about our clipboard and change it.
     open: bool,
+    /// Counts connections, and how often each was closed. Work that was waiting then is not done any more.
+    era: u64,
     /// The clipboard's number when we last found something or were opened, and what there was, or `None` if it does not
     /// matter. It may still be marked as private later.
     seen: Option<(i64, Option<Found>)>,
@@ -366,7 +368,7 @@ impl State {
 }
 
 /// The clipboard during one connection.
-pub struct Connection(Arc<Clipboard>);
+pub struct Connection(Arc<Clipboard>, Jobs);
 
 impl Clipboard {
     /// Starts closed. The other side can have contents from password managers only if this one `shares_private`, and only
@@ -414,7 +416,8 @@ impl Clipboard {
             bulk: send_bulk,
         });
         state.open = false;
-        (Connection(self.clone()), messages, bulk)
+        state.era += 1;
+        (Connection(self.clone(), Jobs::default()), messages, bulk)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -1090,10 +1093,36 @@ fn check(text: Secret) -> Result<Secret> {
 }
 
 impl Connection {
+    /// Does `work` later, after what waits already, unless the connection is closed first.
+    fn later(&self, work: impl FnOnce(&Arc<Clipboard>) -> Result<()> + Send + 'static) {
+        let (clipboard, era) = (self.0.clone(), self.0.state().era);
+        self.1.add(move || {
+            if clipboard.state().era == era {
+                work(&clipboard)
+            } else {
+                Ok(())
+            }
+        });
+    }
+
+    /// Whether everything from before is done. The clipboard is then as it should be, and what was to be sent waits in the
+    /// channel.
+    pub fn is_settled(&self) -> bool {
+        *self.1.waiting.borrow() == 0
+    }
+
+    /// Waits for that, but not long. Only what may paste has to: it comes after what was copied before it.
+    pub async fn settled(&self) {
+        let mut waiting = self.1.waiting.subscribe();
+        let done = waiting.wait_for(|waiting| *waiting == 0);
+        if timeout(SOON, done).await.is_err() {
+            debug!("the clipboard is busy");
+        }
+    }
+
     /// From now on both sides may use each other's clipboard. With `current`, that includes what is on ours already.
-    pub async fn open(&self, current: bool) {
-        let clipboard = self.0.clone();
-        soon(move || {
+    pub fn open(&self, current: bool) {
+        self.later(move |clipboard| {
             let _turn = clipboard.turn();
             let number = clipboard.board.number()?;
             let mut state = clipboard.state();
@@ -1101,35 +1130,39 @@ impl Connection {
             state.offered = None;
             state.open = true;
             Ok(())
-        })
-        .await;
+        });
     }
 
-    /// The user drags `paths` here. They can be dropped on the other side until something else is dragged.
-    pub async fn drag(&self, paths: Vec<PathBuf>) {
-        let clipboard = self.0.clone();
+    /// The user drags `paths` here. They can be dropped on the other side until something else is dragged. Returns whether the
+    /// other side knows. If nobody waits for that any more, it never does.
+    pub async fn drag(&self, paths: Vec<PathBuf>) -> bool {
+        if !self.0.state().open {
+            return false;
+        }
         // Looking at the files can take long on a slow disk.
         let work = spawn_blocking(move || {
-            if !clipboard.state().open {
-                return Ok(());
-            }
             let count = paths.len();
             ensure!(
                 (1..=Contents::MAX_FILES.into()).contains(&count),
                 "{count} files cannot be dragged to the other Mac"
             );
-            let items = items(&paths)?;
-            let number = unique();
-            let mut state = clipboard.state();
-            state.dragged = Some((number, paths));
-            state.tell(Message::Drag { number, items });
-            anyhow::Ok(())
+            Ok((items(&paths)?, paths))
         });
-        match work.await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => warn!("could not drag: {e:#}"),
-            Err(e) => warn!("could not drag: {e}"),
+        let (items, paths) = match work.await.map_err(anyhow::Error::from).flatten() {
+            Ok(found) => found,
+            Err(e) => {
+                warn!("could not drag: {e:#}");
+                return false;
+            }
+        };
+        let mut state = self.0.state();
+        if !state.open {
+            return false;
         }
+        let number = unique();
+        state.dragged = Some((number, paths));
+        state.tell(Message::Drag { number, items });
+        true
     }
 
     /// What is dragged has left the window, in either direction.
@@ -1183,6 +1216,7 @@ impl Connection {
     pub fn close(&self) {
         let mut state = self.0.state();
         state.open = false;
+        state.era += 1;
         state.offered = None;
         state.dragged = None;
         // Whoever waits stops at once.
@@ -1191,29 +1225,32 @@ impl Connection {
     }
 
     /// Offers what was copied since the last time.
-    pub async fn look(&self) {
-        let clipboard = self.0.clone();
-        soon(move || clipboard.look(true)).await;
+    pub fn look(&self) {
+        self.later(|clipboard| clipboard.look(true));
     }
 
-    /// Only notes whether something was copied, which is offered at the next [`Connection::look`].
-    pub async fn watch(&self) {
-        let clipboard = self.0.clone();
-        soon(move || clipboard.look(false)).await;
+    /// For looking again and again. Without `offer`, it only notes whether something was copied, which is offered at the next look
+    /// with it. Does nothing while something else waits, or this would pile up.
+    pub fn poll(&self, offer: bool) {
+        if self.is_settled() {
+            self.later(move |clipboard| clipboard.look(offer));
+        }
     }
 
-    /// Something arrived from the other side.
-    pub async fn receive(&self, message: Message) {
+    /// Something arrived from the other side. Never waits.
+    pub fn receive(&self, message: Message) {
         let clipboard = self.0.clone();
         match message {
             Message::Offer {
                 number,
                 private,
                 contents,
-            } if clipboard.state().open => {
-                soon(move || clipboard.promise(number, private, contents)).await;
-            }
-            Message::Offer { .. } => {}
+            } => self.later(move |clipboard| {
+                if !clipboard.state().open {
+                    return Ok(());
+                }
+                clipboard.promise(number, private, contents)
+            }),
             Message::Fetch { number } => {
                 spawn_blocking(move || clipboard.answer(number));
             }
@@ -1271,21 +1308,92 @@ impl Drop for Connection {
     }
 }
 
-/// Waits for the clipboard, but not if the main thread is busy. The work is then done later.
-async fn soon(work: impl FnOnce() -> Result<()> + Send + 'static) {
-    let work = spawn_blocking(|| {
-        if let Err(e) = work() {
-            warn!("the clipboard failed: {e:#}");
+type Job = Box<dyn FnOnce() -> Result<()> + Send>;
+
+/// Work on the clipboard, one after the other on a thread of its own, because each may have to wait for the main thread.
+struct Jobs {
+    queue: mpsc::Sender<Job>,
+    /// How many are not done yet.
+    waiting: watch::Sender<usize>,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        let (queue, jobs) = mpsc::channel::<Job>();
+        let waiting = watch::Sender::new(0);
+        let done = waiting.clone();
+        // Until the connection is gone.
+        thread::spawn(move || {
+            for job in jobs {
+                if let Err(e) = job() {
+                    warn!("the clipboard failed: {e:#}");
+                }
+                done.send_modify(|waiting| *waiting -= 1);
+            }
+        });
+        Self { queue, waiting }
+    }
+}
+
+impl Jobs {
+    fn add(&self, job: impl FnOnce() -> Result<()> + Send + 'static) {
+        self.waiting.send_modify(|waiting| *waiting += 1);
+        if self.queue.send(Box::new(job)).is_err() {
+            // Its thread has panicked, which the log has already.
+            self.waiting.send_modify(|waiting| *waiting -= 1);
         }
-    });
-    if timeout(SOON, work).await.is_err() {
-        debug!("the clipboard is busy");
+    }
+}
+
+/// Knows what may paste, or use the clipboard in another way: a key while Command or Control is held.
+#[derive(Debug, Default)]
+pub struct Shortcuts(Vec<u16>);
+
+impl Shortcuts {
+    /// Both keys for Command and both for Control.
+    const HOLDS: [u16; 4] = [54, 55, 59, 62];
+
+    /// A key goes up or down. Returns whether that may paste.
+    pub fn key(&mut self, code: u16, down: bool) -> bool {
+        if Self::HOLDS.contains(&code) {
+            self.0.retain(|held| *held != code);
+            if down {
+                self.0.push(code);
+            }
+            return false;
+        }
+        down && !self.0.is_empty()
+    }
+
+    /// Nothing is held any more.
+    pub fn release(&mut self) {
+        self.0.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_shortcuts_may_paste() {
+        const V: u16 = 9;
+        const SHIFT: u16 = 56;
+        let mut shortcuts = Shortcuts::default();
+        assert!(!shortcuts.key(V, true));
+        assert!(!shortcuts.key(SHIFT, true));
+        assert!(!shortcuts.key(V, true));
+        for hold in Shortcuts::HOLDS {
+            assert!(!shortcuts.key(hold, true));
+            assert!(shortcuts.key(V, true));
+            assert!(!shortcuts.key(V, false));
+            assert!(!shortcuts.key(hold, false));
+            assert!(!shortcuts.key(V, true));
+        }
+        shortcuts.key(55, true);
+        shortcuts.release();
+        assert!(!shortcuts.key(V, true));
+    }
 
     #[test]
     fn private_contents_only_while_the_window_is_in_use() {

@@ -84,7 +84,8 @@ async fn ask(log: &Log) -> Result<()> {
             what: Large::Image,
             credit: 1,
         };
-        connection.receive(get).await;
+        connection.receive(get);
+        connection.settled().await;
     }
     let after = threads()?;
     // The one that waits for the other side, and a few of tokio's.
@@ -108,7 +109,8 @@ async fn ask(log: &Log) -> Result<()> {
 
     // The same for text, which is always answered.
     for number in 1..=TIMES {
-        connection.receive(Message::Fetch { number }).await;
+        connection.receive(Message::Fetch { number });
+        connection.settled().await;
     }
     for _ in 1..=TIMES {
         timeout(PATIENCE, messages.recv()).await?;

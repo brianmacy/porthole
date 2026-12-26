@@ -115,7 +115,8 @@ impl Test {
     async fn new(apple: UniversalClipboard) -> Result<Self> {
         let clipboard = Clipboard::new(Board::general(), true);
         let (connection, messages, _) = clipboard.connect();
-        connection.open(false).await;
+        connection.open(false);
+        connection.settled().await;
         Ok(Self {
             apple,
             board: Arc::new(Board::general()),
@@ -134,7 +135,8 @@ impl Test {
             private: false,
             contents: Contents::TEXT,
         };
-        self.connection.receive(offer).await;
+        self.connection.receive(offer);
+        self.connection.settled().await;
         let after = self.board.number()?;
         ensure!(after != before, "nothing was promised");
         Ok(after)
@@ -155,9 +157,8 @@ impl Test {
         };
         ensure!(number == self.offers, "asked for another text");
         let text = Secret::new(format!("text {number}"));
-        self.connection
-            .receive(Message::Text { number, text })
-            .await;
+        self.connection.receive(Message::Text { number, text });
+        self.connection.settled().await;
         Ok(app.await???.to_string())
     }
 
@@ -196,7 +197,8 @@ impl Test {
             sleep(KNOWN + Duration::from_secs(1)).await;
             ensure!(self.board.number()? == number, "it was replaced");
             ensure!(self.board.text(number, false)??.as_str() == "mine");
-            self.connection.look().await;
+            self.connection.look();
+            self.connection.settled().await;
             self.offered(number).await?;
             self.apple.withdraw();
             self.settled().await?;
@@ -252,7 +254,8 @@ impl Test {
             ensure!(self.board.number()? == number, "it was replaced");
             ensure!(self.board.text(number, false)??.as_str() == "mine");
             // It is offered once the user is in the window, as is what they copy next.
-            self.connection.look().await;
+            self.connection.look();
+            self.connection.settled().await;
             self.offered(number).await?;
             self.apple.withdraw();
         }
@@ -289,14 +292,16 @@ impl Test {
     /// Such as from an iPhone, when the other side has offered nothing lately.
     async fn something_from_elsewhere_stays(&mut self) -> Result<()> {
         self.board.copy("mine", false)?;
-        self.connection.look().await;
+        self.connection.look();
+        self.connection.settled().await;
         self.offered(self.board.number()?).await?;
         let asked = self.apple.asked();
         for _ in 0..3 {
             self.apple.announce(Reply::Fails(HANGS));
             let number = self.settled().await?;
             for _ in 0..3 {
-                self.connection.look().await;
+                self.connection.look();
+                self.connection.settled().await;
                 sleep(POLL).await;
             }
             ensure!(self.board.number()? == number, "it was replaced");
@@ -305,7 +310,8 @@ impl Test {
         // What the user copies while that is there is offered.
         self.board.copy("newer", false)?;
         let number = self.settled().await?;
-        self.connection.look().await;
+        self.connection.look();
+        self.connection.settled().await;
         self.offered(number).await?;
         self.apple.withdraw();
         self.settled().await?;
@@ -313,14 +319,17 @@ impl Test {
         self.board.copy("not seen", false)?;
         self.apple.announce(Reply::Fails(HANGS));
         self.settled().await?;
-        self.connection.look().await;
+        self.connection.look();
+        self.connection.settled().await;
         ensure!(self.messages.try_recv().is_err(), "it was offered");
         ensure!(self.apple.asked() == asked, "we asked what it is");
         // A program that has just started does not know what was there before.
         let clipboard = Clipboard::new(Board::general(), true);
         let (new, mut messages, _) = clipboard.connect();
-        new.open(true).await;
-        new.look().await;
+        new.open(true);
+        new.settled().await;
+        new.look();
+        new.settled().await;
         ensure!(messages.try_recv().is_err(), "it was offered");
         ensure!(self.apple.asked() == asked, "we asked what it is");
         self.apple.withdraw();
@@ -331,7 +340,8 @@ impl Test {
     async fn the_other_side_gets_only_what_was_offered(&mut self) -> Result<()> {
         for announcements in 1..3 {
             self.board.copy("mine", false)?;
-            self.connection.look().await;
+            self.connection.look();
+            self.connection.settled().await;
             let number = self.board.number()?;
             self.offered(number).await?;
             let asked = self.apple.asked();
@@ -339,12 +349,14 @@ impl Test {
                 self.apple.announce(Reply::Fails(HANGS));
                 self.settled().await?;
                 // As both sides do all the time.
-                self.connection.watch().await;
+                self.connection.poll(false);
+                self.connection.settled().await;
             }
             let fetch = Message::Fetch {
                 number: number.cast_unsigned(),
             };
-            self.connection.receive(fetch).await;
+            self.connection.receive(fetch);
+            self.connection.settled().await;
             let Message::Text { text, .. } = next(&mut self.messages).await? else {
                 bail!("no answer");
             };
@@ -368,8 +380,10 @@ impl Test {
             private: false,
             contents: Contents::TEXT,
         };
-        self.connection.receive(offer).await;
-        self.connection.look().await;
+        self.connection.receive(offer);
+        self.connection.settled().await;
+        self.connection.look();
+        self.connection.settled().await;
         while !app.is_finished() {
             let asked = Instant::now();
             spawn_blocking(|| run_on_main(|_| ())).await?;
@@ -377,7 +391,7 @@ impl Test {
             // Nobody waits for this one. Handling it needs what an app that pastes needs too.
             let (number, text) = (u64::MAX, Secret::default());
             let message = Message::Text { number, text };
-            self.connection.receive(message).await;
+            self.connection.receive(message);
             ensure!(asked.elapsed() < STOPPED, "messages wait");
             sleep(Duration::from_millis(5)).await;
         }
@@ -392,11 +406,13 @@ impl Test {
         // only if macOS has told it of the announcement.
         self.apple.withdraw();
         self.board.copy("mine", false)?;
-        self.connection.look().await;
+        self.connection.look();
+        self.connection.settled().await;
         self.apple.announce(Reply::Fails(hangs));
         self.settled().await?;
         let app = self.another_app_asks().await?;
-        self.connection.look().await;
+        self.connection.look();
+        self.connection.settled().await;
         let started = Instant::now();
         run_on_main(|_| self.connection.close());
         ensure!(started.elapsed() < STOPPED, "closing waits");
