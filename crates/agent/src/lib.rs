@@ -13,7 +13,10 @@ mod report;
 mod screen;
 mod seat;
 
-use std::{path::PathBuf, process, thread};
+use std::{
+    path::{Path, PathBuf},
+    process, thread,
+};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -43,12 +46,26 @@ struct Config {
     report_seconds: u64,
 }
 
+/// Whoever chooses the settings chooses the service that gets the screen and types here, with the permissions that macOS gave this
+/// program. So only root may, except in a development build. Nothing can switch this at run time.
+fn load(path: &Path) -> Result<Config> {
+    if cfg!(debug_assertions) {
+        return mux::load(path);
+    }
+    let text = mac_sys::root_only::read(path)?;
+    mux::from_text(&text).with_context(|| path.display().to_string())
+}
+
 /// Runs the program.
 pub fn main() -> Result<()> {
-    let path = std::env::args()
-        .nth(1)
-        .context("usage: rd-agent CONFIG.yaml")?;
-    let config: Config = mux::load(&PathBuf::from(path))?;
+    const USAGE: &str = "usage: rd-agent CONFIG.yaml, or rd-agent check PATH";
+    let mut arguments = std::env::args_os().skip(1).map(PathBuf::from);
+    let path = arguments.next().context(USAGE)?;
+    // For the installer: whether a file or folder is one that only root can change.
+    if path == Path::new("check") {
+        return mac_sys::root_only::open(&arguments.next().context(USAGE)?).map(drop);
+    }
+    let config = load(&path)?;
     log::start(&config.log, config.log_to.clone())?;
     if !mac_sys::capture::allowed() {
         warn!("allow this program under Screen & System Audio Recording in System Settings");
@@ -80,8 +97,6 @@ pub fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     #[test]

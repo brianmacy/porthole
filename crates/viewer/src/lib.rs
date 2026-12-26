@@ -4,6 +4,7 @@
 mod admin;
 mod desk;
 mod known;
+mod log;
 mod menu_bar;
 mod session;
 mod settings;
@@ -28,8 +29,7 @@ pub use crate::session::{Canvas, Listener, Streams};
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
-    /// How much to log.
-    log: String,
+    log: log::Config,
     /// For this Mac's own key and the hosts it knows, in the user's home folder.
     data: PathBuf,
     /// The Tailscale apps to ask for the tailnet.
@@ -69,8 +69,8 @@ pub fn main() -> Result<()> {
         .nth(1)
         .map_or_else(bundled, |path| Ok(path.into()))?;
     let config: Config = mux::load(&path)?;
-    mux::start_logging(&config.log)?;
     let home = env::home_dir().context("no home folder")?;
+    log::start(&config.log, &home)?;
     let data = home.join(&config.data);
     let runtime = mux::runtime()?;
     let (send, events) = mpsc::unbounded_channel();

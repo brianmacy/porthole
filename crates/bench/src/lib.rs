@@ -162,13 +162,14 @@ impl Canvas for Watching {
 struct Ears(Arc<Log>);
 
 impl Listener for Ears {
-    async fn clipboard_ready(&self) {}
+    fn clipboard_ready(&self) {}
 
     fn dragged(&self, _: u64, _: &[proto::Item]) {}
 
-    fn pointer(&self, _: &Image) -> Result<()> {
+    fn refused(&self) {}
+
+    fn pointer(&self, _: Image) {
         self.0.add(|events| events.pointers.push(mac_sys::now()));
-        Ok(())
     }
 }
 
@@ -203,7 +204,9 @@ pub struct Session {
     /// Kept until the end.
     _open: oneshot::Sender<()>,
     /// The last one of it has to go on the main thread.
-    _board: Arc<Clipboard>,
+    /// The viewer's clipboard, which no other program knows.
+    board: Board,
+    _shared: Arc<Clipboard>,
     /// Both sides end when it goes.
     stop: Option<watch::Sender<()>>,
     sides: Vec<thread::JoinHandle<()>>,
@@ -422,9 +425,11 @@ impl Session {
             log: log.clone(),
         };
         // Never looked at, and no other program knows it.
-        let board = Board::named(&format!("porthole-bench-{}", process::id()));
-        let board = Clipboard::new(board, false);
-        let (clipboard, _, _) = board.connect();
+        let name = format!("porthole-bench-{}-{number}", process::id());
+        let board = Board::named(&name);
+        let shared = Clipboard::new(Board::named(&name), false);
+        let (clipboard, _, _) = shared.connect();
+        clipboard.open(false);
         let (copied, from_clipboard) = mpsc::unbounded_channel();
         let (bulk, pieces) = mpsc::channel(4);
         let (input, events) = mpsc::unbounded_channel();
@@ -458,7 +463,8 @@ impl Session {
             pointer,
             ended,
             _open: open,
-            _board: board,
+            board,
+            _shared: shared,
             stop: Some(stop),
             sides: vec![host, viewer],
             runtimes,
@@ -531,6 +537,15 @@ impl Session {
             Some((*arrived, shown(events, *number)?))
         })?;
         Ok((arrived - pressed, shown - pressed))
+    }
+
+    /// The viewer's user copies something on their own Mac, comes back to the window and types at once. Returns the seconds until the
+    /// host's app had the key. The clipboard is busy for all of that time, because this holds up the main thread.
+    pub fn key_after_copy(&self) -> Result<f64> {
+        self.board.copy("copied here", false)?;
+        let entered = self.input.send(Event::Entered);
+        entered.ok().context("the viewer has ended")?;
+        Ok(self.key()?.0)
     }
 
     /// The host's mouse pointer changes. Returns the seconds until the viewer has it.

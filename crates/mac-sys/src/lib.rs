@@ -17,6 +17,7 @@ pub mod password;
 pub mod porthole;
 pub mod power;
 pub mod preferences;
+pub mod root_only;
 pub mod session;
 pub mod settings;
 pub mod signature;

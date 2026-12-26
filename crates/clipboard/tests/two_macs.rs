@@ -124,8 +124,10 @@ async fn drag_both_ways() -> Result<()> {
     // Nobody is logged in.
     a.drag(paths.clone()).await;
     ensure!(from_a.try_recv().is_err(), "dragged too early");
-    a.open(false).await;
-    b.open(false).await;
+    a.open(false);
+    b.open(false);
+    a.settled().await;
+    b.settled().await;
     a.drag(paths.clone()).await;
     let Some(Message::Drag { number, items }) = from_a.recv().await else {
         anyhow::bail!("no drag");
@@ -139,8 +141,8 @@ async fn drag_both_ways() -> Result<()> {
     let pass_on = async {
         loop {
             tokio::select! {
-                Some(message) = from_a.recv() => b.receive(message).await,
-                Some(message) = from_b.recv() => a.receive(message).await,
+                Some(message) = from_a.recv() => b.receive(message),
+                Some(message) = from_b.recv() => a.receive(message),
                 Some(bulk) = bulk_a.recv() => b.receive_bulk(bulk),
                 Some(bulk) = bulk_b.recv() => a.receive_bulk(bulk),
             }
@@ -150,7 +152,17 @@ async fn drag_both_ways() -> Result<()> {
         // Into the host.
         let dragged = b.receive_drag(number, &items)?;
         ensure!(fs::metadata(&dragged.paths()[0])?.len() == 0, "too early");
-        ensure!(b.fetch(&dragged).await, "nothing arrived");
+        ensure!(!a.is_dropping(), "nothing was dropped yet");
+        let seen = async {
+            while !a.is_dropping() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let (whole, ()) = tokio::join!(b.fetch(&dragged), seen);
+        ensure!(whole, "nothing arrived");
+        while a.is_dropping() {
+            tokio::task::yield_now().await;
+        }
         same(&paths[0], &dragged.paths()[0])?;
         same(&paths[1], &dragged.paths()[1])?;
         // Something else is dragged by now.
@@ -206,7 +218,8 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
     let (mut from, mut to) = tokio::net::UnixStream::from_std(stream)?.into_split();
     let (connection, mut messages, mut bulk) = clipboard.connect();
     if open {
-        connection.open(false).await;
+        connection.open(false);
+        connection.settled().await;
     }
     println!("ready");
     let outgoing = async {
@@ -221,7 +234,7 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
     let incoming = async {
         loop {
             match mux::read(&mut from).await? {
-                ToAgent::Clipboard(message) => connection.receive(message).await,
+                ToAgent::Clipboard(message) => connection.receive(message),
                 ToAgent::Bulk(bulk) => connection.receive_bulk(bulk),
                 other => anyhow::bail!("not for a clipboard: {other:?}"),
             }
@@ -236,7 +249,7 @@ async fn serve(stream: UnixStream, clipboard: Arc<Clipboard>, open: bool) -> Res
 
 async fn watch(connection: &Connection) -> Result<()> {
     loop {
-        connection.look().await;
+        connection.poll(true);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }

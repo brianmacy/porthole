@@ -37,6 +37,23 @@ stop_all() {
 # Older versions let the agents add to their log themselves, and nothing else be done with it until this.
 unlock_log() { if [[ -e $AGENT_LOG ]]; then chflags nouappnd "$AGENT_LOG"; fi; }
 
+# Nobody but root may change what is in here, or the agent refuses its settings.
+make_root_folder() {
+    mkdir -p "$ROOT"
+    chown root:wheel "$ROOT"
+    # An access control list could let others in, whatever the mode says.
+    chmod -N "$ROOT"
+    chmod 755 "$ROOT"
+}
+
+# Needs the service's user id.
+write_agent_settings() {
+    rm -f "$ROOT/agent.yaml"
+    sed "s/uid: 501 /uid: $1 /" agent.yaml > "$ROOT/agent.yaml"
+    chown root:wheel "$ROOT/agent.yaml"
+    chmod 644 "$ROOT/agent.yaml"
+}
+
 allow_restarts() {
     local setting
     for setting in "${NO_RESTART[@]}"; do

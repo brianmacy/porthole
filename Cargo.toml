@@ -6,7 +6,7 @@ exclude = ["forks", "fuzz"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.9"
+version = "0.1.10"
 publish = false
 license = "Apache-2.0"
 
@@ -64,9 +64,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 serde_json = "1.0"
-tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
-# A part of it, at the same tag. Named only for a feature of ours.
-ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.35" }
+tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.36" }
+# Parts of it, at the same tag. Named only for tests and for a feature of ours.
+ts_control = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.36" }
+ts_netstack_smoltcp = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.36" }
+ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.36" }
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -75,5 +77,4 @@ zstd = { version = "0.14.5", default-features = false }
 
 # `panic` stays "unwind", so that a task that panics is an error for whoever waits for it, and the rest can clean up.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+panic = "unwind"

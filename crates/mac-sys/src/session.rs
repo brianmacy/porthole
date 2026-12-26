@@ -2,7 +2,10 @@
 
 use std::{
     ffi::{CStr, c_void},
-    mem, thread,
+    mem,
+    process::Command,
+    sync::OnceLock,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -20,6 +23,8 @@ const LOCKED_WITHIN: Duration = Duration::from_secs(2);
 /// How often to press the shortcut, if macOS does not lock directly.
 const SHORTCUTS: u32 = 3;
 const POLL: Duration = Duration::from_millis(10);
+/// launchd's name for the session of somebody who has logged in. The login page's is `LoginWindow`, see package/agent.plist.
+const DESKTOP: &str = "Aqua";
 
 const KEY_Q: u16 = 12;
 const KEY_COMMAND: u16 = 55;
@@ -39,17 +44,44 @@ pub enum State {
 
 /// The state of the session that this program runs in.
 pub fn state() -> Result<State> {
-    // Only the agents of the login page run as root.
-    if rustix::process::geteuid().is_root() {
+    let is_root = rustix::process::geteuid().is_root();
+    state_of(is_root, kind, || {
+        let session =
+            cg::CGSessionCopyCurrentDictionary().context("macOS does not know our session")?;
+        Ok(is_locked(&session))
+    })
+}
+
+fn state_of(
+    is_root: bool,
+    kind: impl Fn() -> Result<String>,
+    is_locked: impl Fn() -> Result<bool>,
+) -> Result<State> {
+    // The login page's agents run as root, and so do those of root's own desktop.
+    if is_root && kind()? != DESKTOP {
         return Ok(State::LoginPage);
     }
-    let session =
-        cg::CGSessionCopyCurrentDictionary().context("macOS does not know our session")?;
-    Ok(if is_locked(&session) {
+    Ok(if is_locked()? {
         State::Locked
     } else {
         State::Unlocked
     })
+}
+
+/// What launchd calls this kind of session. It stays the same for as long as a program runs, so macOS is asked only once.
+fn kind() -> Result<String> {
+    static KIND: OnceLock<String> = OnceLock::new();
+    if let Some(kind) = KIND.get() {
+        return Ok(kind.clone());
+    }
+    let mut launchctl = Command::new("/bin/launchctl");
+    let answer = launchctl.arg("managername").output()?;
+    ensure!(
+        answer.status.success(),
+        "launchctl does not know our session"
+    );
+    let kind = String::from_utf8(answer.stdout)?.trim().to_owned();
+    Ok(KIND.get_or_init(|| kind).clone())
 }
 
 fn is_locked(session: &CFDictionary) -> bool {
@@ -239,6 +271,25 @@ mod tests {
     #[test]
     fn macos_can_lock_directly() {
         assert!(lock_function().is_some());
+    }
+
+    #[test]
+    fn root_has_a_desktop_too() {
+        let root = |kind: &str, locked| state_of(true, || Ok(kind.to_owned()), || Ok(locked));
+        assert_eq!(root("Aqua", false).unwrap(), State::Unlocked);
+        assert_eq!(root("Aqua", true).unwrap(), State::Locked);
+        // The login page, where nothing may be locked, whatever macOS says about the session.
+        for locked in [false, true] {
+            assert_eq!(root("LoginWindow", locked).unwrap(), State::LoginPage);
+        }
+        // Not knowing is not a reason to show anything.
+        state_of(true, || bail!("no answer"), || Ok(false)).unwrap_err();
+    }
+
+    /// Tests run in the session of whoever is logged in, or in none, as over SSH.
+    #[test]
+    fn launchd_tells_the_kind_of_session() {
+        assert_ne!(kind().unwrap(), "");
     }
 
     #[test]

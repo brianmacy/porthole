@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use tailscale::{AuthState, Device, ShutdownStatus};
+use tailscale::{AppInfo, AuthState, Device, ShutdownStatus};
 use tracing::{info, warn};
 
 use crate::gate::{Gate, LoginOf, is_allowed};
@@ -71,9 +71,15 @@ fn configure(
     identity: &Identity,
     port_mapping: bool,
 ) {
-    // Every device on the tailnet sees this, so viewers can find hosts without any setup.
     let version = env!("CARGO_PKG_VERSION");
-    settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
+    settings.client_name = Some(proto::announcement(version, config.port));
+    // For the tailnet's admins. The keys are in a plain file, and an update of the service always needs a click and a password.
+    settings.app_info = AppInfo {
+        version: None, // `client_name` has it.
+        package: None,
+        allows_update: false,
+        state_encrypted: Some(false),
+    };
     settings.ssh_host_keys.clone_from(&identity.ssh_host_keys);
     settings.requested_hostname = Some(identity.name.clone());
     settings.requested_tags.clone_from(&identity.tags);
@@ -258,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_keeps_what_tailnet_lock_has_checked() {
+    fn the_node_is_set_up_as_configured() {
         let config: Config = serde_saphyr::from_str(
             "state_file: state/node.json\ntailnet_lock_dir: state/tailnet-lock\nport: 4500\nudp_port: 41642\n\
              udp_buffer_bytes: 1048576\nudp_buffer_datagrams: 1024\nsocket_queue: 64\n",
@@ -277,6 +283,13 @@ mod tests {
             Some(Path::new("state/tailnet-lock"))
         );
         assert_eq!(settings.requested_hostname.as_deref(), Some("mini"));
+
+        // What the node really sends, which viewers must understand.
+        let node = ts_control::Config::from(&settings);
+        let sent = node.format_client_name();
+        assert_eq!(proto::announced_port(&sent), Some(4500), "{sent}");
+        assert_eq!(node.app_info.state_encrypted, Some(false));
+        assert!(!node.app_info.allows_update);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::{
     convert::Infallible,
     fmt,
     net::SocketAddr,
+    pin::Pin,
     sync::{
         Arc, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -12,9 +13,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use clipboard::{Clipboard, Progress};
+use clipboard::{Clipboard, Progress, Shortcuts};
 use engine::Receiver;
 use mac_sys::{
+    app,
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
@@ -64,6 +66,13 @@ const ASK_WAY: Duration = Duration::from_secs(5);
 const ASK_WAY_AT_LEAST: Duration = Duration::from_secs(80);
 /// Same as the host's.
 const FINGERPRINT_EVERY: u64 = 100;
+
+/// Lets go of what is dragged.
+const DROP: Input = Input::Button {
+    button: 0,
+    down: false,
+    clicks: 1,
+};
 
 /// What the user calls a host. They can change it at any time.
 #[derive(Clone)]
@@ -733,11 +742,13 @@ async fn show(
 /// What the host says besides pictures.
 pub trait Listener {
     /// The host's clipboard can be used from now on.
-    fn clipboard_ready(&self) -> impl Future<Output = ()> + Send;
+    fn clipboard_ready(&self);
     /// The user drags files on the host.
     fn dragged(&self, number: u64, items: &[proto::Item]);
+    /// The host does not do what the user has just done.
+    fn refused(&self);
     /// The mouse pointer looks like this from now on.
-    fn pointer(&self, image: &Image) -> Result<()>;
+    fn pointer(&self, image: Image);
 }
 
 /// The window of a session, and what belongs to it.
@@ -750,12 +761,10 @@ struct Front<'a> {
 
 impl Listener for Front<'_> {
     /// What the user copied before they logged in, too.
-    async fn clipboard_ready(&self) {
+    fn clipboard_ready(&self) {
         self.ready.store(true, Ordering::Relaxed);
-        // Not in the condition, whose lock would be kept while waiting.
-        let on = *self.sharing.on.borrow();
-        if on {
-            self.clipboard.open(true).await;
+        if *self.sharing.on.borrow() {
+            self.clipboard.open(true);
         }
     }
 
@@ -766,8 +775,12 @@ impl Listener for Front<'_> {
         }
     }
 
-    fn pointer(&self, image: &Image) -> Result<()> {
-        self.window.set_pointer(image)
+    fn refused(&self) {
+        app::beep();
+    }
+
+    fn pointer(&self, image: Image) {
+        self.window.set_pointer(image);
     }
 }
 
@@ -857,7 +870,7 @@ impl Streams<'_> {
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
-            result = report(&lanes, confirmations, input, (clipboard, copied), size) => result,
+            result = report(&lanes, confirmations, input, (clipboard, copied), (size, listener)) => result,
             result = main.send(&mut to_host) => result,
             result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
             result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
@@ -885,18 +898,18 @@ impl<L: Listener + Sync> Incoming<'_, L> {
                         return Ok(());
                     }
                 }
-                ToViewer::ClipboardReady => self.listener.clipboard_ready().await,
+                ToViewer::ClipboardReady => self.listener.clipboard_ready(),
                 ToViewer::Clipboard(proto::Clipboard::Drag { number, items }) => {
                     self.listener.dragged(number, &items);
                 }
-                ToViewer::Clipboard(message) => self.clipboard.receive(message).await,
-                ToViewer::Cursor(cursor) => self.listener.pointer(&Image {
+                ToViewer::Clipboard(message) => self.clipboard.receive(message),
+                ToViewer::Cursor(cursor) => self.listener.pointer(Image {
                     width: cursor.width,
                     height: cursor.height,
                     x: cursor.x,
                     y: cursor.y,
                     pixels: engine::unpack(&cursor)?,
-                })?,
+                }),
                 ToViewer::Goodbye { reason } => bail!(Goodbye(reason)),
                 ToViewer::Welcome { .. } => bail!("the host said welcome twice"),
             }
@@ -944,7 +957,7 @@ async fn share(
             if !on {
                 clipboard.close();
             } else if ready.load(Ordering::Relaxed) {
-                clipboard.open(true).await;
+                clipboard.open(true);
             }
         }
         let takes = on && ready.load(Ordering::Relaxed);
@@ -955,12 +968,7 @@ async fn share(
                 window.offer_files(None);
             }
         }
-        let in_use = sharing.in_use.load(Ordering::Relaxed);
-        if in_use {
-            clipboard.look().await;
-        } else {
-            clipboard.watch().await;
-        }
+        clipboard.poll(sharing.in_use.load(Ordering::Relaxed));
     }
 }
 
@@ -1058,6 +1066,59 @@ fn describe(progress: Progress) -> Option<String> {
     })
 }
 
+type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What waits for something on this Mac, so that nothing else has to.
+#[derive(Default)]
+struct Held<'a> {
+    /// Tells the host about files that are dragged over the window. That takes as long as their disk needs. Returns whether it
+    /// worked.
+    drag: Option<Boxed<'a, bool>>,
+    /// They were dropped here meanwhile.
+    dropped_at: Option<Input>,
+    /// A key that may paste, and what has to be over before it. What the user does after that waits too.
+    paste: Option<(Input, Boxed<'a, ()>)>,
+}
+
+/// What need not wait any more.
+#[derive(Debug, PartialEq)]
+enum Ready {
+    /// The host knows what is dragged, or never will. If it was dropped already, this is where.
+    Drag(bool, Option<Input>),
+    Paste(Input),
+}
+
+impl Held<'_> {
+    /// Waits forever if nothing is held. Nothing is lost if this stops halfway.
+    async fn ready(&mut self) -> Ready {
+        let drag = async {
+            match &mut self.drag {
+                Some(drag) => drag.await,
+                None => std::future::pending().await,
+            }
+        };
+        let paste = async {
+            match &mut self.paste {
+                Some((input, settled)) => {
+                    settled.await;
+                    *input
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            told = drag => {
+                self.drag = None;
+                Ready::Drag(told, self.dropped_at.take())
+            }
+            input = paste => {
+                self.paste = None;
+                Ready::Paste(input)
+            }
+        }
+    }
+}
+
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
     to_host: &Lanes,
@@ -1067,51 +1128,97 @@ async fn report(
         &clipboard::Connection,
         mpsc::UnboundedReceiver<proto::Clipboard>,
     ),
-    size: Size,
+    (size, listener): (Size, &impl Listener),
 ) -> Result<()> {
     let mut scrolled = Scrolled::default();
+    let mut shortcuts = Shortcuts::default();
     let mut ahead = None;
+    let mut held = Held::default();
+    // Where the mouse is.
+    let mut spot = None;
+    // Never waits, so that text does not hold up the keys.
+    let send = |message| to_host.push(Packed::new(&message));
     loop {
-        let message = tokio::select! {
+        tokio::select! {
             // The host has to know about new text before the user can paste it.
             biased;
-            Some(message) = copied.recv() => FromViewer::Clipboard(message),
-            event = next(input, &mut ahead) => {
-                let event = match event {
-                    Some(Event::Entered) => {
-                        clipboard.look().await;
-                        continue;
-                    }
-                    Some(Event::FilesEntered(files, x, y)) => {
-                        // The host takes them where the mouse is.
-                        let at = translate(Event::Pointer(x, y), size, &mut scrolled);
-                        if let Some(input) = at {
-                            to_host.push(Packed::new(&FromViewer::Input(input)))?;
+            Some(message) = copied.recv() => send(FromViewer::Clipboard(message))?,
+            ready = held.ready() => {
+                // It may have come just now.
+                while let Ok(message) = copied.try_recv() {
+                    send(FromViewer::Clipboard(message))?;
+                }
+                match ready {
+                    Ready::Paste(input) => send(FromViewer::Input(input))?,
+                    Ready::Drag(true, Some(at)) => {
+                        for input in [Some(at), Some(DROP), spot].into_iter().flatten() {
+                            send(FromViewer::Input(input))?;
                         }
-                        // Sent before whatever the user does next.
-                        clipboard.drag(files).await;
-                        continue;
                     }
-                    Some(Event::FilesLeft | Event::DraggedOut) => {
+                    Ready::Drag(false, Some(_)) => listener.refused(),
+                    Ready::Drag(_, None) => {}
+                }
+            }
+            event = next(input, &mut ahead), if held.paste.is_none() => {
+                let Some(event) = event else { continue };
+                if waits_for_drop(&event) && clipboard.is_dropping() {
+                    listener.refused();
+                }
+                match event {
+                    Event::Entered => clipboard.look(),
+                    Event::FilesEntered(files, x, y) => {
+                        // The host takes them where the mouse is.
+                        spot = translate(Event::Pointer(x, y), size, &mut scrolled);
+                        if let Some(at) = spot {
+                            send(FromViewer::Input(at))?;
+                        }
+                        held.dropped_at = None;
+                        held.drag = Some(Box::pin(clipboard.drag(files)));
+                    }
+                    Event::FilesDropped if held.drag.is_some() => held.dropped_at = spot,
+                    Event::FilesLeft | Event::DraggedOut => {
+                        held.drag = None;
                         clipboard.end_drag();
-                        continue;
                     }
-                    event => event,
-                };
-                match event.and_then(|event| translate(event, size, &mut scrolled)) {
-                    Some(input) => FromViewer::Input(input),
-                    None => continue,
+                    event => {
+                        let Some(input) = translate(event, size, &mut scrolled) else {
+                            continue;
+                        };
+                        let pastes = match input {
+                            Input::Key { code, down, .. } => shortcuts.key(code, down),
+                            Input::Release => {
+                                shortcuts.release();
+                                false
+                            }
+                            Input::Pointer { .. } => {
+                                spot = Some(input);
+                                false
+                            }
+                            _ => false,
+                        };
+                        if pastes {
+                            held.paste = Some((input, Box::pin(clipboard.settled())));
+                        } else {
+                            send(FromViewer::Input(input))?;
+                        }
+                    }
                 }
             }
             sequence = shown.recv() => match sequence {
-                Some(sequence) => FromViewer::Shown { sequence },
+                Some(sequence) => send(FromViewer::Shown { sequence })?,
                 // The painter has stopped and says why.
                 None => return Ok(()),
             },
-        };
-        // Never waits, so that text does not hold up the keys.
-        to_host.push(Packed::new(&message))?;
+        }
     }
+}
+
+/// Whether the host does nothing for this while files that were dropped there are on their way.
+fn waits_for_drop(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Button { down: true, .. } | Event::FilesDropped
+    )
 }
 
 /// The next event. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
@@ -1196,11 +1303,7 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
             }
         }
         // As if they had been dragged there.
-        Event::FilesDropped => Input::Button {
-            button: 0,
-            down: false,
-            clicks: 1,
-        },
+        Event::FilesDropped => DROP,
         Event::Left => Input::Release,
         Event::Resized
         | Event::Closed
@@ -1287,6 +1390,55 @@ mod tests {
         }
         // A click stays where the mouse was.
         assert_eq!(heard, [0.2, 1.0, 0.4, 0.0]);
+    }
+
+    /// A disk that needs a second for the names of dragged files, and a clipboard that is busy.
+    #[tokio::test(start_paused = true)]
+    async fn slow_files_and_a_slow_clipboard_are_waited_for_apart() {
+        let second = Duration::from_secs(1);
+        let key = Input::Key {
+            code: 9,
+            down: true,
+            repeated: false,
+        };
+        let mut held = Held {
+            drag: Some(Box::pin(async {
+                sleep(Duration::from_secs(1)).await;
+                true
+            })),
+            dropped_at: Some(DROP),
+            paste: Some((key, Box::pin(sleep(Duration::from_millis(250))))),
+        };
+        let started = tokio::time::Instant::now();
+        // Something else happens again and again meanwhile.
+        let mut ready = Vec::new();
+        while ready.len() < 2 {
+            if let Ok(it) = timeout(Duration::from_millis(100), held.ready()).await {
+                ready.push((it, started.elapsed()));
+            }
+        }
+        let paste = (Ready::Paste(key), Duration::from_millis(250));
+        assert_eq!(ready, [paste, (Ready::Drag(true, Some(DROP)), second)]);
+        assert!(timeout(second, held.ready()).await.is_err());
+    }
+
+    #[test]
+    fn only_clicks_and_drops_wait_for_dropped_files() {
+        let click = |down| Event::Button {
+            button: 0,
+            down,
+            clicks: 1,
+        };
+        let key = Event::Key {
+            code: 0,
+            down: true,
+            repeated: false,
+        };
+        assert!(waits_for_drop(&click(true)));
+        assert!(waits_for_drop(&Event::FilesDropped));
+        for fine in [click(false), key, Event::Pointer(0.0, 0.0), Event::Left] {
+            assert!(!waits_for_drop(&fine));
+        }
     }
 
     #[test]

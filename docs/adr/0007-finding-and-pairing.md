@@ -36,6 +36,11 @@
 If somebody logs in or unlocks at the Mac itself while a device watches, that device does not see the desktop and is not remembered,
 unless its user pressed Return or clicked in the 30 s before ([ADR 0002](0002-lock-on-connect.md#in-the-product)).
 
+Until a device is let in, the host reads only its hello and what shows that it knows the code, and refuses anything else before it
+arrives. Such connections are limited too, to 4 from one address and 64 in all. One more is not refused, but takes the place of the
+oldest from its own address, or else of the oldest from the address that has the most. So other devices cannot keep the
+owner's out, and a device that is let in never loses its connection that way.
+
 ## A code for each device
 
 Since 2026-12-20, at the owner's wish, for the first device too: otherwise whoever connects first would be it. Before, every new device of an allowed user saw the login page, could type there and could

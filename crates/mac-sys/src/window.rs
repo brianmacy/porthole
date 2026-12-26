@@ -6,11 +6,12 @@ use std::{
     path::PathBuf,
     ptr::NonNull,
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
-use dispatch2::{MainThreadBound, run_on_main};
+use dispatch2::{DispatchQueue, MainThreadBound, run_on_main};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
@@ -286,7 +287,7 @@ impl Contents {
 }
 
 /// An open window, usable from any thread except the main one. Dropping it closes it.
-pub struct Window(MainThreadBound<Parts>);
+pub struct Window(Arc<MainThreadBound<Parts>>);
 
 struct Parts {
     window: Retained<NSWindow>,
@@ -306,8 +307,19 @@ impl Window {
     ) -> Result<(Self, Painter)> {
         run_on_main(|main| {
             let (parts, painter) = Parts::new(main, title, size, Rc::new(handler))?;
-            Ok((Self(MainThreadBound::new(parts, main)), painter))
+            Ok((Self(Arc::new(MainThreadBound::new(parts, main))), painter))
         })
+    }
+
+    /// Does `work` on the main thread, after everything that waits there already. Never waits for it: the main thread may itself
+    /// wait for what the caller has to do next, such as text that somebody pastes.
+    fn later(&self, work: impl FnOnce(&Parts) + Send + 'static) {
+        let parts = self.0.clone();
+        DispatchQueue::main().exec_async(move || {
+            if let Some(main) = MainThreadMarker::new() {
+                work(parts.get(main));
+            }
+        });
     }
 
     /// Size of the contents in pixels.
@@ -323,21 +335,16 @@ impl Window {
 
     /// Changes the title.
     pub fn set_title(&self, title: &str) {
-        run_on_main(|main| {
-            let window = &self.0.get(main).window;
-            window.setTitle(&NSString::from_str(title));
-        });
+        let title = title.to_owned();
+        self.later(move |parts| parts.window.setTitle(&NSString::from_str(&title)));
     }
 
     /// Makes the mouse pointer look like the host's while it is in the window, until there is a message.
-    pub fn set_pointer(&self, pointer: &Image) -> Result<()> {
-        run_on_main(|main| {
-            let Parts {
-                window, contents, ..
-            } = self.0.get(main);
-            contents.set_pointer(window, Some(pointer.cursor()?));
-            Ok(())
-        })
+    pub fn set_pointer(&self, pointer: Image) {
+        self.later(move |parts| match pointer.cursor() {
+            Ok(cursor) => parts.contents.set_pointer(&parts.window, Some(cursor)),
+            Err(e) => tracing::warn!("no pointer: {e:#}"),
+        });
     }
 
     /// `None` takes the message away.
@@ -375,17 +382,15 @@ impl Window {
 
     /// Whether files can be dropped into the window.
     pub fn take_files(&self, takes: bool) {
-        run_on_main(|main| self.0.get(main).contents.ivars().takes_files.set(takes));
+        self.later(move |parts| parts.contents.ivars().takes_files.set(takes));
     }
 
     /// What the user drags on the host, with the left mouse button, and can drag out of the window until they let go.
     pub fn offer_files(&self, offer: Option<Offer>) {
-        run_on_main(|main| {
-            let Parts {
-                window, contents, ..
-            } = self.0.get(main);
-            let pressed = NSEvent::pressedMouseButtons() & 1 != 0 && window.isKeyWindow();
-            contents.ivars().offer.replace(offer.filter(|_| pressed));
+        self.later(move |parts| {
+            let pressed = NSEvent::pressedMouseButtons() & 1 != 0 && parts.window.isKeyWindow();
+            let offer = offer.filter(|_| pressed);
+            parts.contents.ivars().offer.replace(offer);
         });
     }
 

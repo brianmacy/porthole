@@ -126,6 +126,9 @@ jobs:
       # Needs root, so it cannot be one of the tests above.
       - name: The service's user
         run: sudo package/test-service-user.sh
+      # As above. The agent is a development build, whose `check` is as strict as that of a release.
+      - name: The agent's settings
+        run: sudo package/test-agent-settings.sh target/debug/rd-agent
 
   # The one name for branch protection to ask for. It also fails when a job above was cancelled or skipped.
   check:

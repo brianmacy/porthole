@@ -71,6 +71,12 @@ define_class!(
             NSDragOperation::Copy
         }
 
+        /// The user can type while the files are on their way. Otherwise a held Command or Control would refuse the drop.
+        #[unsafe(method(ignoreModifierKeysForDraggingSession:))]
+        fn ignores_modifiers(&self, _: &NSDraggingSession) -> bool {
+            true
+        }
+
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
             self.ivars().dragging.set(false);

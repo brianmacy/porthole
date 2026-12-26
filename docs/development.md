@@ -56,7 +56,9 @@ run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo .
 `sudo ./uninstall.sh` also removes its keys and its user. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
 
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
-root at the login page, so whoever can write files as you can then also run programs as root.
+root at the login page, so whoever can write files as you can then also run programs as root. The folder and `agent.yaml` belong to
+root even then: except in a development build (`cargo build` without `--release`), the agent refuses settings that anybody else
+could change, see [ADR 0011](adr/0011-one-app-for-both-macs.md#the-agents-settings).
 
 `restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md). `new-code.sh`
 beside it makes a code for a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device).
@@ -111,7 +113,7 @@ cargo fuzz run update -- -max_total_time=60
 the design. The windows open and close on your screen for about half a minute. `readme.png` and `settings-this-mac.png` of them, in a
 drawn window frame, are the pictures in the README.
 
-To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
+To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` (the viewer has it as `filter` below `log`) in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
 
 ### Measuring

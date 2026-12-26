@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
-use dispatch2::run_on_main;
+use dispatch2::{DispatchQueue, run_on_main};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -12,10 +12,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAboutPanelOptionCredits, NSAboutPanelOptionVersion, NSApplication,
-    NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSColor,
-    NSEventMask, NSEventModifierFlags, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
-    NSRunningApplication, NSTextAlignment, NSWindow, NSWorkspace,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSBeep,
+    NSColor, NSEventMask, NSEventModifierFlags, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSMenu, NSMenuItem, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSRunningApplication, NSTextAlignment, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
     NSAppleEventManager, NSArray, NSAttributedString, NSDate, NSDefaultRunLoopMode, NSDictionary,
@@ -242,6 +242,13 @@ pub fn set_badge(label: Option<&str>) {
         NSApplication::sharedApplication(main)
             .dockTile()
             .setBadgeLabel(label.as_deref());
+    });
+}
+
+/// Tells the user that what they have just done does nothing. Does not wait for the main thread.
+pub fn beep() {
+    DispatchQueue::main().exec_async(|| {
+        NSBeep();
     });
 }
 

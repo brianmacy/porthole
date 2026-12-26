@@ -99,13 +99,6 @@ impl Device {
     }
 }
 
-/// The port from something like `tailscale-rs (porthole/0.1.0 port/4500)`.
-fn port(app: &str) -> Option<u16> {
-    let mut words = app.split([' ', '(', ')']);
-    words.find(|word| word.starts_with("porthole/"))?;
-    words.next()?.strip_prefix("port/")?.parse().ok()
-}
-
 /// The tailnet of the user `user`, from the devices an app knows and the login names it has for users.
 fn tailnet(
     user: Option<u64>,
@@ -118,7 +111,11 @@ fn tailnet(
     };
     for device in devices.into_iter().filter(Device::may_be_a_host) {
         let is_mine = device.user.is_some() && device.user == user;
-        let found = device.app.as_deref().and_then(port).zip(device.ipv4);
+        let found = device
+            .app
+            .as_deref()
+            .and_then(proto::announced_port)
+            .zip(device.ipv4);
         match found {
             Some((port, address)) => tailnet.hosts.push(Host {
                 name: device.name,
@@ -232,20 +229,6 @@ pub async fn way(sources: &[Box<dyn Source>], address: IpAddr) -> Result<Option<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    #[test]
-    fn only_our_announcement_counts() {
-        assert_eq!(port("tailscale-rs (porthole/0.1.0 port/4500)"), Some(4500));
-        for other in [
-            "",
-            "tailscale-rs (remote-desktop)",
-            "tailscale-rs (porthole/0.1.0)",
-            "porthole/0.1.0 port/99999",
-            "port/4500",
-        ] {
-            assert_eq!(port(other), None, "{other}");
-        }
-    }
 
     /// No Taillight of this team is installed.
     pub(crate) fn no_taillight() -> TaillightConfig {

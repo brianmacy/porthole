@@ -3,7 +3,7 @@
 use std::{cell::Cell, convert::Infallible, pin::pin, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use clipboard::{Connection, Dragged};
+use clipboard::{Connection, Dragged, Shortcuts};
 use mac_sys::{
     clipboard::Clipboard as Board,
     drag::Carrier,
@@ -125,6 +125,17 @@ async fn next(acts: &mut Receiver<Act>, ahead: &mut Option<Act>) -> Option<Act> 
     Some(act)
 }
 
+/// How the wait for dropped files ended.
+#[derive(Debug, PartialEq)]
+enum Meanwhile<T> {
+    /// With this, and the mouse was last moved there.
+    Arrived(T, Option<Input>),
+    /// Nothing may reach this screen any more.
+    Shut,
+    /// The session is over.
+    Over,
+}
+
 pub struct Hands {
     player: Player,
     carrier: Arc<Carrier>,
@@ -132,6 +143,7 @@ pub struct Hands {
     carried: Option<Arc<Dragged>>,
     /// Whether the user holds the left button themself.
     pressed: watch::Sender<bool>,
+    shortcuts: Shortcuts,
 }
 
 impl Hands {
@@ -141,6 +153,7 @@ impl Hands {
             carrier,
             carried: None,
             pressed: watch::Sender::new(false),
+            shortcuts: Shortcuts::default(),
         }
     }
 
@@ -171,6 +184,9 @@ impl Hands {
             let Some(act) = act else {
                 break;
             };
+            if self.may_paste(&act) {
+                clipboard.settled().await;
+            }
             // Letting go is always allowed: it only ends what the viewer's user began.
             if !matches!(act, Act::Input(Input::Release)) && !gate.is_open()? {
                 // Or what they hold would stay held on that desktop.
@@ -186,7 +202,7 @@ impl Hands {
                         button: LEFT,
                         down: false,
                         ..
-                    } if self.carried.is_some() => self.put(clipboard, acts).await?,
+                    } if self.carried.is_some() => self.put(clipboard, acts, gate).await?,
                     Input::Release => self.release().await?,
                     _ => self.play(input)?,
                 },
@@ -198,6 +214,18 @@ impl Hands {
     /// Whether the viewer's user holds anything on this Mac.
     fn holds(&self) -> bool {
         self.carried.is_some() || self.player.holds_any()
+    }
+
+    /// Whether what was copied on the other Mac has to be here before this. Everything else need not wait for the clipboard.
+    fn may_paste(&mut self, act: &Act) -> bool {
+        match *act {
+            Act::Input(Input::Key { code, down, .. }) => self.shortcuts.key(code, down),
+            Act::Input(Input::Release) => {
+                self.shortcuts.release();
+                false
+            }
+            _ => false,
+        }
     }
 
     fn play(&mut self, input: Input) -> Result<()> {
@@ -226,8 +254,8 @@ impl Hands {
         self.carried = Some(dragged.clone());
         let at = self.player.pointer();
         let cover = move |carrier: &Carrier| carrier.cover(at, dragged.paths());
-        let mut works =
-            self.on_main(cover).await.is_some() && self.until(move |it| it.covers(at)).await;
+        let mut works = on_main(&self.carrier, cover).await.is_some()
+            && self.until(move |it| it.covers(at)).await;
         if works {
             self.player.button(LEFT, true, 1)?;
             works = self.until(|it| Ok(it.is_dragging())).await;
@@ -242,33 +270,32 @@ impl Hands {
         Ok(())
     }
 
-    /// Drops the files where the mouse is, but only once they have arrived. Until then the button stays pressed, and the
-    /// user can only stop it.
-    async fn put(&mut self, clipboard: &Connection, acts: &mut Receiver<Act>) -> Result<()> {
+    /// Drops the files where the mouse is, but only once they have arrived. Until then the button stays pressed.
+    async fn put(
+        &mut self,
+        clipboard: &Connection,
+        acts: &mut Receiver<Act>,
+        gate: &Gate<'_>,
+    ) -> Result<()> {
         let Some(dragged) = self.carried.clone() else {
             return Ok(());
         };
         let at = self.player.pointer();
-        let mut fetch = pin!(clipboard.fetch(&dragged));
-        let hover = Instant::now() + HOVER;
-        let (mut covered, mut moved) = (false, None);
-        let whole = loop {
-            tokio::select! {
-                whole = &mut fetch => break whole,
-                () = tokio::time::sleep_until(hover), if !covered => {
-                    covered = true;
-                    self.on_main(move |it| it.cover(at, &[])).await;
-                }
-                act = acts.recv() => match act {
-                    None => return Ok(()),
-                    Some(Act::Input(input @ Input::Pointer { .. })) => moved = Some(input),
-                    Some(Act::Input(Input::Key { code: ESCAPE, down: true, .. })) => {
-                        clipboard.stop_fetching(&dragged);
-                    }
-                    Some(Act::Drag { .. }) => warn!("files are still being dropped"),
-                    Some(_) => {}
-                },
+        let carrier = self.carrier.clone();
+        // Whether all of them came, and whether our window is under the mouse.
+        let arrival = async {
+            let mut fetch = pin!(clipboard.fetch(&dragged));
+            if let Ok(whole) = timeout(HOVER, &mut fetch).await {
+                return (whole, false);
             }
+            on_main(&carrier, move |it| it.cover(at, &[])).await;
+            (fetch.await, true)
+        };
+        let desk = (|| clipboard.stop_fetching(&dragged), || clipboard.settled());
+        let (whole, covered, moved) = match self.meanwhile(arrival, desk, acts, gate).await? {
+            Meanwhile::Over => return Ok(()),
+            Meanwhile::Shut => return self.release().await,
+            Meanwhile::Arrived((whole, covered), moved) => (whole, covered, moved),
         };
         if whole {
             if covered {
@@ -278,6 +305,10 @@ impl Hands {
             // The app there has to notice it first.
             self.player.stay()?;
             sleep(SETTLE).await;
+            // All of this took a moment.
+            if !gate.is_open()? {
+                return self.release().await;
+            }
             self.player.stay()?;
             self.player.button(LEFT, false, 1)?;
             self.carried = None;
@@ -285,13 +316,80 @@ impl Hands {
         } else {
             self.leave().await?;
         }
-        moved.map_or(Ok(()), |input| self.play(input))
+        match moved {
+            Some(input) if gate.is_open()? => self.play(input),
+            _ => Ok(()),
+        }
+    }
+
+    /// Does what the user does while dropped files are on their way, until these have `arrived`. Keys work as always, except
+    /// Escape, which stops the files, and a paste waits until the clipboard is `settled`. The mouse has to stay where it is, so clicks and scrolling do nothing: the viewer says so.
+    async fn meanwhile<T>(
+        &mut self,
+        arrived: impl Future<Output = T>,
+        (stop, settled): (impl Fn(), impl AsyncFn()),
+        acts: &mut Receiver<Act>,
+        gate: &Gate<'_>,
+    ) -> Result<Meanwhile<T>> {
+        let mut arrived = pin!(arrived);
+        let mut moved = None;
+        let mut refused = 0_u32;
+        let result = loop {
+            let act = tokio::select! {
+                result = &mut arrived => break Meanwhile::Arrived(result, moved),
+                act = acts.recv() => match act {
+                    Some(act) => Some(act),
+                    None => break Meanwhile::Over,
+                },
+                () = sleep(LOOK) => None,
+            };
+            if act.as_ref().is_some_and(|act| self.may_paste(act)) {
+                settled().await;
+            }
+            if let Some(Act::Input(Input::Release)) = act {
+                // Only the button that we hold for the files stays pressed.
+                self.player.release_except(Some(LEFT))?;
+                continue;
+            }
+            if !gate.is_open()? {
+                stop();
+                break Meanwhile::Shut;
+            }
+            match act {
+                Some(Act::Input(input)) => match input {
+                    Input::Pointer { .. } => moved = Some(input),
+                    Input::Key {
+                        code: ESCAPE, down, ..
+                    } if down || !self.player.holds_key(ESCAPE) => {
+                        if down {
+                            stop();
+                        }
+                    }
+                    Input::Key { .. } => self.play(input)?,
+                    Input::Button {
+                        button,
+                        down: false,
+                        ..
+                    } if button != LEFT && self.player.holds(button) => self.play(input)?,
+                    Input::Button { down: false, .. } | Input::Release => {}
+                    Input::Button { .. } | Input::Scroll { .. } => refused += 1,
+                },
+                Some(Act::Drag { .. }) => warn!("files are still being dropped"),
+                Some(Act::DragEnd) | None => {}
+            }
+        };
+        if refused > 0 {
+            info!(refused, "no clicks or scrolling while files arrived");
+        }
+        Ok(result)
     }
 
     /// Ends a drag without dropping anything: over a window of ours, which takes nothing.
     async fn leave(&mut self) -> Result<()> {
         let at = self.player.pointer();
-        let covered = self.on_main(move |it| it.cover(at, &[])).await.is_some()
+        let covered = on_main(&self.carrier, move |it| it.cover(at, &[]))
+            .await
+            .is_some()
             && self.until(move |it| it.covers(at)).await;
         if covered {
             self.player.stay()?;
@@ -323,27 +421,14 @@ impl Hands {
             carrier.uncover();
             Ok(())
         };
-        self.on_main(uncover).await;
-    }
-
-    /// `None` if it did not work or the main thread is busy. The work may then be done later.
-    async fn on_main<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&Carrier) -> Result<T> + Send + 'static,
-    ) -> Option<T> {
-        let carrier = self.carrier.clone();
-        let work = timeout(SOON, spawn_blocking(move || work(&carrier))).await;
-        let done = work
-            .context("the main thread is busy")
-            .and_then(|work| work?);
-        done.inspect_err(|e| warn!("could not drag: {e:#}")).ok()
+        on_main(&self.carrier, uncover).await;
     }
 
     /// Whether something becomes true soon.
     async fn until(&self, is: impl Fn(&Carrier) -> Result<bool> + Copy + Send + 'static) -> bool {
         let end = Instant::now() + SOON;
         while Instant::now() < end {
-            match self.on_main(is).await {
+            match on_main(&self.carrier, is).await {
                 Some(true) => return true,
                 Some(false) => sleep(STEP).await,
                 None => return false,
@@ -351,6 +436,19 @@ impl Hands {
         }
         false
     }
+}
+
+/// `None` if it did not work or the main thread is busy. The work may then be done later.
+async fn on_main<T: Send + 'static>(
+    carrier: &Arc<Carrier>,
+    work: impl FnOnce(&Carrier) -> Result<T> + Send + 'static,
+) -> Option<T> {
+    let carrier = carrier.clone();
+    let work = timeout(SOON, spawn_blocking(move || work(&carrier))).await;
+    let done = work
+        .context("the main thread is busy")
+        .and_then(|work| work?);
+    done.inspect_err(|e| warn!("could not drag: {e:#}")).ok()
 }
 
 /// Tells the viewer about files that its user begins to drag here, while the left button is `pressed`.
@@ -377,7 +475,9 @@ pub async fn watch(mut pressed: watch::Receiver<bool>, clipboard: &Connection) -
                 if now != last {
                     last = now;
                     match files(now).await? {
-                        Ok(files) if !files.is_empty() => clipboard.drag(files).await,
+                        Ok(files) if !files.is_empty() => {
+                            clipboard.drag(files).await;
+                        }
                         _ => {}
                     }
                 }
@@ -394,9 +494,15 @@ pub async fn watch(mut pressed: watch::Receiver<bool>, clipboard: &Connection) -
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, os::unix::fs::symlink, path::PathBuf, rc::Rc};
+
     use anyhow::bail;
+    use mac_sys::input::Mouse;
+    use proto::Size;
+    use tokio::sync::{mpsc, oneshot};
 
     use super::*;
+    use crate::input::Played;
 
     fn at(state: State) -> impl FnOnce() -> Result<State> {
         move || Ok(state)
@@ -502,5 +608,240 @@ mod tests {
         }
         // A click stays where the mouse was.
         assert_eq!(done, [to(2), click(true), to(4), click(false)]);
+    }
+
+    const COMMAND: u16 = 55;
+    const A: u16 = 0;
+    const RIGHT: u8 = 1;
+
+    fn key(code: u16, down: bool) -> Act {
+        Act::Input(Input::Key {
+            code,
+            down,
+            repeated: false,
+        })
+    }
+
+    fn click(button: u8, down: bool) -> Act {
+        Act::Input(Input::Button {
+            button,
+            down,
+            clicks: 1,
+        })
+    }
+
+    /// For what does not paste.
+    async fn settled() {
+        panic!("this waits for the clipboard");
+    }
+
+    /// Hands that have just dropped files, which are still on their way, and write down what they would do.
+    struct Dropping {
+        hands: Hands,
+        played: Rc<RefCell<Vec<Played>>>,
+        send: mpsc::Sender<Act>,
+        acts: Receiver<Act>,
+        /// Belongs to whoever is on the screen.
+        console: PathBuf,
+    }
+
+    impl Dropping {
+        fn new(name: &str) -> Self {
+            let played = Rc::new(RefCell::new(Vec::new()));
+            let player = Player::new(0, Size::new(640, 480).unwrap(), {
+                let played = played.clone();
+                move |what| {
+                    played.borrow_mut().push(what);
+                    Ok(())
+                }
+            });
+            let mut hands = Hands::new(player, Arc::default());
+            hands.player.button(LEFT, true, 1).unwrap();
+            played.take();
+            let (send, acts) = mpsc::channel(64);
+            let console = format!("agent-{}-{name}", std::process::id());
+            let console = std::env::temp_dir().join(console);
+            symlink(env!("CARGO_MANIFEST_DIR"), &console).unwrap();
+            Self {
+                hands,
+                played,
+                send,
+                acts,
+                console,
+            }
+        }
+
+        async fn user(&self, acts: impl IntoIterator<Item = Act>) {
+            for act in acts {
+                assert!(self.send.send(act).await.is_ok());
+            }
+        }
+
+        /// The keys that went up or down since the last time, and the buttons.
+        fn done(&self) -> (Vec<(u16, bool)>, Vec<Mouse>) {
+            let (mut keys, mut buttons) = (Vec::new(), Vec::new());
+            for played in self.played.take() {
+                match played {
+                    Played::Key { code, down, .. } => keys.push((code, down)),
+                    Played::Mouse { what, .. } => buttons.push(what),
+                    Played::Scroll { .. } => panic!("it scrolled"),
+                }
+            }
+            (keys, buttons)
+        }
+    }
+
+    impl Drop for Dropping {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.console).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_work_while_a_slow_file_arrives() {
+        let mut it = Dropping::new("keys");
+        let (seat, shown) = (Seat::new(it.console.clone()), Cell::new(true));
+        let gate = Gate::new(&seat, false, &shown);
+        // Held since before the drop.
+        it.hands.player.play(command(true)).unwrap();
+        it.hands.player.button(RIGHT, true, 1).unwrap();
+        it.done();
+        let to = |x| Act::Input(Input::Pointer { x, y: 0 });
+        it.user([
+            to(1),
+            Act::Input(command(false)),
+            click(RIGHT, false),
+            key(A, true),
+            key(A, false),
+            // Nothing of this may move the drop or end it.
+            click(LEFT, true),
+            click(LEFT, false),
+            click(RIGHT, true),
+            click(RIGHT, false),
+            Act::Input(Input::Scroll {
+                x: 0,
+                y: 9,
+                phase: 0,
+                momentum: 0,
+            }),
+            to(2),
+        ])
+        .await;
+        let slow = sleep(LOOK * 3);
+        let end = it
+            .hands
+            .meanwhile(slow, (|| panic!("stopped"), settled), &mut it.acts, &gate);
+        let moved = Some(Input::Pointer { x: 2, y: 0 });
+        assert_eq!(end.await.unwrap(), Meanwhile::Arrived((), moved));
+        let (keys, buttons) = it.done();
+        assert_eq!(keys, [(COMMAND, false), (A, true), (A, false)]);
+        assert_eq!(buttons, [Mouse::Up(RIGHT)]);
+        assert!(it.hands.player.holds(LEFT));
+    }
+
+    fn command(down: bool) -> Input {
+        Input::Key {
+            code: COMMAND,
+            down,
+            repeated: false,
+        }
+    }
+
+    /// As when the user goes to another window.
+    #[tokio::test]
+    async fn letting_go_of_everything_works_while_a_slow_file_arrives() {
+        let mut it = Dropping::new("release");
+        let (seat, shown) = (Seat::new(it.console.clone()), Cell::new(true));
+        let gate = Gate::new(&seat, false, &shown);
+        it.user([
+            key(COMMAND, true),
+            Act::Input(Input::Release),
+            key(ESCAPE, true),
+            key(ESCAPE, false),
+        ])
+        .await;
+        let (stop, stopped) = oneshot::channel();
+        let stop = Cell::new(Some(stop));
+        let stop = || stop.take().unwrap().send(()).unwrap();
+        // Escape ends the transfer, and nothing else does.
+        let end = it
+            .hands
+            .meanwhile(stopped, (stop, settled), &mut it.acts, &gate)
+            .await;
+        assert_eq!(end.unwrap(), Meanwhile::Arrived(Ok(()), None));
+        let (keys, buttons) = it.done();
+        assert_eq!(keys, [(COMMAND, true), (COMMAND, false)]);
+        assert_eq!(buttons, []);
+        assert!(it.hands.player.holds(LEFT), "the files are still held");
+    }
+
+    #[tokio::test]
+    async fn the_session_ends_while_a_slow_file_arrives() {
+        let mut it = Dropping::new("end");
+        let (seat, shown) = (Seat::new(it.console.clone()), Cell::new(true));
+        let gate = Gate::new(&seat, false, &shown);
+        it.user([key(COMMAND, true)]).await;
+        it.send = mpsc::channel(1).0;
+        let never = std::future::pending::<()>();
+        let end = it
+            .hands
+            .meanwhile(never, (|| (), settled), &mut it.acts, &gate);
+        assert_eq!(end.await.unwrap(), Meanwhile::Over);
+        // As `link::show` does then.
+        it.hands.release().await.unwrap();
+        let (keys, buttons) = it.done();
+        assert_eq!(keys, [(COMMAND, true), (COMMAND, false)]);
+        assert_eq!(buttons, [Mouse::Up(LEFT)]);
+    }
+
+    #[tokio::test]
+    async fn another_user_gets_nothing_while_a_slow_file_arrives() {
+        for with_input in [false, true] {
+            let mut it = Dropping::new(&format!("theirs-{with_input}"));
+            let (seat, shown) = (Seat::new(it.console.clone()), Cell::new(true));
+            let gate = Gate::new(&seat, false, &shown);
+            assert!(gate.is_open().unwrap());
+            // Belongs to root.
+            std::fs::remove_file(&it.console).unwrap();
+            symlink("/", &it.console).unwrap();
+            if with_input {
+                it.user([key(A, true)]).await;
+            }
+            let stopped = Cell::new(false);
+            let never = std::future::pending::<()>();
+            let stop = || stopped.set(true);
+            let end = it
+                .hands
+                .meanwhile(never, (stop, settled), &mut it.acts, &gate);
+            assert_eq!(end.await.unwrap(), Meanwhile::Shut);
+            assert!(stopped.get());
+            assert_eq!(it.done(), (Vec::new(), Vec::new()));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_paste_waits_for_the_clipboard() {
+        const V: u16 = 9;
+        let mut it = Dropping::new("paste");
+        let (seat, shown) = (Seat::new(it.console.clone()), Cell::new(true));
+        let gate = Gate::new(&seat, false, &shown);
+        it.user([key(A, true), key(A, false), key(COMMAND, true)])
+            .await;
+        it.user([key(V, true), key(V, false), key(COMMAND, false)])
+            .await;
+        let played = it.played.clone();
+        let settled = async || {
+            // Everything before it is already done.
+            assert_eq!(played.borrow().len(), 3);
+            sleep(LOOK).await;
+        };
+        let slow = sleep(LOOK * 4);
+        let end = it
+            .hands
+            .meanwhile(slow, (|| (), settled), &mut it.acts, &gate);
+        end.await.unwrap();
+        let (keys, _) = it.done();
+        let codes: Vec<_> = keys.iter().map(|(code, _)| *code).collect();
+        assert_eq!(codes, [A, A, COMMAND, V, V, COMMAND]);
     }
 }

@@ -11,6 +11,7 @@ anyhow.workspace = true
 bytes.workspace = true
 aws-lc-rs.workspace = true
 mac-sys.workspace = true
+mux.workspace = true
 proto.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
@@ -19,12 +20,19 @@ tracing.workspace = true
 [dev-dependencies]
 dispatch2.workspace = true
 mac-sys = { workspace = true, features = ["pretend"] }
-mux.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 
 # macOS gives the clipboard to the main thread, which the usual tests do not have.
 [[test]]
 name = "two_macs"
+harness = false
+
+[[test]]
+name = "refused"
+harness = false
+
+[[test]]
+name = "slow"
 harness = false
 
 [[test]]

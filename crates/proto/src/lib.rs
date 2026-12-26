@@ -20,6 +20,18 @@ pub const WITH_DRAGS: u16 = 6;
 /// The first version in which every [`Lane`] has a stream of its own.
 pub const WITH_LANES: u16 = 7;
 
+/// What a host of this `version` announces to its whole tailnet, so that viewers find it and its `port` without any setup.
+pub fn announcement(version: &str, port: u16) -> String {
+    format!("porthole/{version} port/{port}")
+}
+
+/// The port from an [`announcement`] as Tailscale passes it on, such as `tailscale-rs (porthole/0.1.0 port/4500)`.
+pub fn announced_port(app: &str) -> Option<u16> {
+    let mut words = app.split([' ', '(', ')']);
+    words.find(|word| word.starts_with("porthole/"))?;
+    words.next()?.strip_prefix("port/")?.parse().ok()
+}
+
 /// Bytes before the contents of every message.
 pub const HEADER: usize = 5;
 
@@ -1158,6 +1170,30 @@ impl Message for FromViewer {
     }
 }
 
+/// What a viewer may say before it is let in: only [`FromViewer::Code`] and [`FromViewer::Hello`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct First(pub FromViewer);
+
+impl Message for First {
+    fn limit(kind: u8) -> Option<usize> {
+        match kind {
+            CODE | HELLO => FromViewer::limit(kind),
+            _ => None,
+        }
+    }
+
+    fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
+        match kind {
+            CODE | HELLO => FromViewer::decode(kind, contents).map(Self),
+            _ => Err(Error::UnknownKind(kind)),
+        }
+    }
+
+    fn parts(&self) -> (Vec<u8>, Bytes) {
+        self.0.parts()
+    }
+}
+
 impl Message for ToViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
@@ -1324,6 +1360,23 @@ impl Message for FromAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_announcement_counts() {
+        // Older viewers read exactly this.
+        assert_eq!(announcement("0.1.0", 4500), "porthole/0.1.0 port/4500");
+        let announced = "tailscale-rs (porthole/0.1.0 port/4500)";
+        assert_eq!(announced_port(announced), Some(4500));
+        for other in [
+            "",
+            "tailscale-rs (remote-desktop)",
+            "tailscale-rs (porthole/0.1.0)",
+            "porthole/0.1.0 port/99999",
+            "port/4500",
+        ] {
+            assert_eq!(announced_port(other), None, "{other}");
+        }
+    }
 
     fn decode<M: Message>(bytes: &[u8]) -> Result<M, Error> {
         let (start, contents) = bytes.split_first_chunk().ok_or(Error::Malformed)?;

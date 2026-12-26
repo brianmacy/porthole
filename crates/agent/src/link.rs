@@ -42,7 +42,7 @@ use tracing::{debug, info, warn};
 use crate::{
     guard::{self, Deadline},
     hands::{self, Act, Gate, Hands},
-    input::{Ended, Player, Typed},
+    input::{Ended, Played, Player, Typed},
     pipeline::Pipeline,
     report::Report,
     screen::Screen,
@@ -53,7 +53,7 @@ use crate::{
 const RETRY: Duration = Duration::from_secs(1);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
-/// What the user does while the hands are busy with files. If there is more, it waits in the daemon.
+/// What the user does while the hands are busy with a drag. If there is more, it waits in the daemon.
 const ACTS: usize = 4096;
 
 #[derive(Debug, Deserialize)]
@@ -287,7 +287,7 @@ async fn show(
         let _capture = spawn_blocking(move || screen.capture(display, handler)).await??;
         std::future::pending::<Result<End>>().await
     };
-    let mut hands = Hands::new(Player::new(display, size), carrier.clone());
+    let mut hands = Hands::new(Player::new(display, size, Played::post), carrier.clone());
     let pictures = pictures(
         size,
         &pipeline,
@@ -384,7 +384,7 @@ async fn pictures(
                     act(Act::Drag { number, items }).await;
                 }
                 ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd).await,
-                ToAgent::Clipboard(message) => clipboard.receive(message).await,
+                ToAgent::Clipboard(message) => clipboard.receive(message),
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
                 ToAgent::Start { .. } => bail!("the daemon started twice"),
@@ -519,13 +519,13 @@ async fn share(clipboard: &Connection, visible: &Cell<bool>, ready: &Notify) -> 
         let may = visible.get() && session::state()? == State::Unlocked;
         match (shared, may) {
             (false, true) => {
-                clipboard.open(false).await;
+                clipboard.open(false);
                 ready.notify_one();
                 if animations.is_none() {
                     animations = animations::Off::new().inspect_err(|e| warn!("{e:#}")).ok();
                 }
             }
-            (true, true) => clipboard.look().await,
+            (true, true) => clipboard.poll(true),
             (true, false) => clipboard.close(),
             (false, false) => {}
         }
