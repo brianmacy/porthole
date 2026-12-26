@@ -363,7 +363,7 @@ async fn pictures(
     let incoming = async {
         loop {
             match mux::read(from_daemon).await? {
-                ToAgent::Shown { sequence } => pipeline.shown(sequence),
+                ToAgent::Shown { sequence, speed } => pipeline.shown(sequence, speed),
                 ToAgent::Input(input) => {
                     // Not what the user types on their desktop.
                     if at_login_page || !visible.get() {

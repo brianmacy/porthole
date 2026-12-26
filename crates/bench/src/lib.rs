@@ -78,6 +78,8 @@ struct Events {
     moves: u32,
     /// When a file was whole on the other side.
     files: Vec<f64>,
+    /// How many bytes of pictures per second reach the viewer, as the host was told last.
+    speed: u64,
 }
 
 impl Log {
@@ -303,7 +305,10 @@ async fn host(
     let incoming = async {
         loop {
             match mux::read(&mut from_daemon).await? {
-                ToAgent::Shown { sequence } => pipeline.shown(sequence),
+                ToAgent::Shown { sequence, speed } => {
+                    log.add(|events| events.speed = speed);
+                    pipeline.shown(sequence, speed);
+                }
                 ToAgent::Input(Input::Key { down: true, .. }) => acts.send(Act::Key)?,
                 ToAgent::Input(Input::Pointer { .. }) => log.add(|events| events.moves += 1),
                 ToAgent::Clipboard(Message::Text { .. }) => {
@@ -666,6 +671,11 @@ impl Session {
         self.wait("the file", |events| {
             (events.files.len() >= count).then_some(())
         })
+    }
+
+    /// How many bytes of pictures per second reach the viewer, as the host knows it. 0 if it doesn't.
+    pub fn speed(&self) -> u64 {
+        self.log.events().speed
     }
 
     /// How many bytes of the file have arrived until now.

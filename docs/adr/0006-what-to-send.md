@@ -83,7 +83,7 @@ when asked. After a loss without one, the HEVC decoder refuses the next frame, s
 
 Letting macOS deliver video-format frames instead of BGRA would save about 0.6 ms at 1440p. Comparing needs BGRA.
 
-## Video: the design (2026-12-26, not built yet)
+## Video: the design (2026-12-26, being built)
 
 **Today,** a video of 1280x720 at 30 Hz over 50 Mbit/s, 20 ms there and back and 0.2% loss, reaches its display after 205 ms (p50) and
 368 ms (p95), exact and in pieces. **Goal:** under 80 and 150 ms, and keys no slower than today.
@@ -116,10 +116,12 @@ So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
    changed in most pictures of the last 300 ms cause most of them, the rectangle around those becomes the video: one at a time, at least
    256x256, even coordinates. It ends when exact pixels would fit again, or when nothing in it has changed for 250 ms.
    The encoder is made on another thread, and exact pieces go on until its first picture is there.
-2. **Bit rate:** 80% of the connection's speed. The speed that `Flow` measures now won't do: it counts the way there and back as time to
-   send. For 30 small pictures a second, that leaves the video 20% of the connection at a delay of 20 ms, and nothing at 27 (calculated).
-   For pictures of at least 64 KB, `Flow` will take the size by the time beyond the shortest delay instead. That has to hold in its
-   simulated connection, with speeds that change, before anything is built on it.
+2. **Bit rate:** 80% of the connection's speed, which **the viewer measures and says with each confirmation** (built, version 8 of the
+   messages): the size of a picture by the time from its first byte to its last, the middle one of the last five. The speed that `Flow`
+   measures won't do. It counts the way there and back as time to send, so 30 small pictures a second would get 20% of the connection at a
+   delay of 20 ms, and nothing at 27 (calculated). Measured in the benchmark with 20 ms, 0.2% loss and pictures of about 240 KB: 48 to
+   50 Mbit/s where the link has 50, and 9.8 where it has 10, within a second of the change. Back at 50 it says 30 after 1 s and 37 after 2,
+   because QUIC itself speeds up that slowly.
 3. **Only the newest picture waits,** and it is encoded only while `Flow` has room, as today. So nothing queues up.
 4. **On the way:** a new message with sequence number, area, whether it is a complete picture, and the HEVC data. Same lane and numbers as
    updates, so order, confirmation and `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. The
@@ -138,7 +140,7 @@ before the display's turn. Sending is the largest part, and a lower rate shorten
 
 **The price:** colored text inside a video area is blurred until it stands still, since HEVC as we use it halves the resolution of color.
 
-**Steps,** each with its tests: `Flow`'s speed; encoder and decoder in `mac-sys`; choosing the area and unknown tiles; message, version 8 and
+**Steps,** each with its tests: the connection's speed (built); encoder and decoder in `mac-sys`; choosing the area and unknown tiles; message, version 8 and
 viewer; the benchmark before and after, and limits in CI for copies, memory and calls.
 
 ## Not tested

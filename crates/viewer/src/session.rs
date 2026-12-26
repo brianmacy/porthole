@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clipboard::{Clipboard, Progress, Shortcuts};
-use engine::Receiver;
+use engine::{Arrivals, Receiver};
 use mac_sys::{
     app,
     clipboard::Clipboard as Board,
@@ -23,7 +23,7 @@ use mac_sys::{
     window::{Answers, Event, Message, Painter, Question, Window},
 };
 use mux::{Code, HOST_NAME, Identity, Keys, Lanes, Packed, Transport};
-use proto::{FromViewer, Input, Lane, Size, ToViewer, Update};
+use proto::{FromViewer, Input, Lane, Size, ToViewer, Update, WITH_SPEED};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
@@ -858,19 +858,23 @@ impl Streams<'_> {
             let painter = painter.clone();
             move || paint(size, &mut *painter.blocking_lock(), updates, &shown)
         });
+        let arrivals = Mutex::default();
         let incoming = Incoming {
             to_painter,
+            arrivals: &arrivals,
             listener,
             clipboard,
         };
         let (lanes, [mut main, mut others @ ..]) = Lanes::on(connection);
+        // An older host would not understand it.
+        let arrivals = (mux::version(connection) >= WITH_SPEED).then_some(&arrivals);
         let result: Result<()> = tokio::select! {
             result = incoming.take_all(&mut from_host) => result,
             // One for each lane.
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
-            result = report(&lanes, confirmations, input, (clipboard, copied), (size, listener)) => result,
+            result = report(&lanes, (confirmations, arrivals), input, (clipboard, copied), (size, listener)) => result,
             result = main.send(&mut to_host) => result,
             result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
             result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
@@ -884,6 +888,7 @@ impl Streams<'_> {
 /// Takes what the host sends, from several streams at once.
 struct Incoming<'a, L> {
     to_painter: mpsc::Sender<Update>,
+    arrivals: &'a Mutex<Arrivals>,
     listener: &'a L,
     clipboard: &'a clipboard::Connection,
 }
@@ -891,8 +896,10 @@ struct Incoming<'a, L> {
 impl<L: Listener + Sync> Incoming<'_, L> {
     async fn take_all(&self, from: &mut RecvStream) -> Result<()> {
         loop {
-            match mux::read(from).await? {
+            let (message, bytes, took) = mux::read_timed(from).await?;
+            match message {
                 ToViewer::Update(update) => {
+                    self.arrivals.lock().await.add(bytes, took.as_secs_f64());
                     if self.to_painter.send(update).await.is_err() {
                         // The painter says why.
                         return Ok(());
@@ -1122,7 +1129,7 @@ impl Held<'_> {
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
     to_host: &Lanes,
-    mut shown: mpsc::UnboundedReceiver<u64>,
+    (mut shown, arrivals): (mpsc::UnboundedReceiver<u64>, Option<&Mutex<Arrivals>>),
     input: &mut mpsc::UnboundedReceiver<Event>,
     (clipboard, mut copied): (
         &clipboard::Connection,
@@ -1205,7 +1212,13 @@ async fn report(
                 }
             }
             sequence = shown.recv() => match sequence {
-                Some(sequence) => send(FromViewer::Shown { sequence })?,
+                Some(sequence) => {
+                    let speed = match arrivals {
+                        Some(arrivals) => arrivals.lock().await.speed(),
+                        None => 0,
+                    };
+                    send(FromViewer::Shown { sequence, speed })?;
+                }
                 // The painter has stopped and says why.
                 None => return Ok(()),
             },

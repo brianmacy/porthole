@@ -358,7 +358,27 @@ fn slower() -> Result<()> {
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 8] = [
+/// What the host learns from the viewer, for the bit rate of video.
+fn speed() -> Result<()> {
+    let session = Session::start(Setup {
+        road: Some(AWAY),
+        ..HERE
+    })?;
+    for speed in [AWAY.speed, SLOW.speed, AWAY.speed] {
+        session.set_speed(speed)?;
+        for seconds in [1, 2] {
+            session.changes(Change::Video, 30, 30.0)?;
+            println!(
+                "{:3.0} Mbit/s, after {seconds} s: {:5.1} Mbit/s",
+                speed * 8e-6,
+                session.speed() as f64 * 8e-6
+            );
+        }
+    }
+    Ok(())
+}
+
+const PARTS: [Part; 9] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -377,6 +397,7 @@ const PARTS: [Part; 8] = [
     }),
     ("files", "Files between the Macs", files),
     ("losses", "Pictures from away: 50 Mbit/s", losses),
+    ("speed", "The speed that the host hears of", speed),
     (
         "slower",
         "A connection that changes: 20 ms there and back",

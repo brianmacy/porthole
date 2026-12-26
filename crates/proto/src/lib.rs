@@ -8,7 +8,7 @@ use std::{fmt, time::Duration};
 use bytes::{Buf, Bytes};
 
 /// The viewer must use this version, or at least [`OLDEST`].
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 /// Viewers that the host still understands, so that it can be updated first.
 pub const OLDEST: u16 = 3;
 /// The first version that has a [`Cursor`].
@@ -19,6 +19,8 @@ pub const WITH_FILES: u16 = 5;
 pub const WITH_DRAGS: u16 = 6;
 /// The first version in which every [`Lane`] has a stream of its own.
 pub const WITH_LANES: u16 = 7;
+/// The first version whose viewer says in [`FromViewer::Shown`] how fast pictures arrive.
+pub const WITH_SPEED: u16 = 8;
 
 /// What a host of this `version` announces to its whole tailnet, so that viewers find it and its `port` without any setup.
 pub fn announcement(version: &str, port: u16) -> String {
@@ -465,6 +467,8 @@ pub enum FromViewer {
     Shown {
         /// From [`Update`].
         sequence: u64,
+        /// How many bytes per second arrive, or 0 if that is not known. Hosts before [`WITH_SPEED`] only understand 0.
+        speed: u64,
     },
     /// For the agent.
     Input(Input),
@@ -515,6 +519,8 @@ pub enum ToAgent {
     Shown {
         /// From [`Update`].
         sequence: u64,
+        /// From [`FromViewer::Shown`].
+        speed: u64,
     },
     /// From the viewer.
     Input(Input),
@@ -803,6 +809,13 @@ impl Reader<'_> {
         Size::new(self.u16()?, self.u16()?)
     }
 
+    /// Without a speed as before [`WITH_SPEED`].
+    fn shown(&mut self) -> Result<(u64, u64), Error> {
+        let sequence = self.u64()?;
+        let speed = if self.0.is_empty() { 0 } else { self.u64()? };
+        Ok((sequence, speed))
+    }
+
     /// Nothing may be left over.
     fn finish<M>(self, message: M) -> Result<M, Error> {
         if self.0.is_empty() {
@@ -811,6 +824,14 @@ impl Reader<'_> {
             Err(Error::Malformed)
         }
     }
+}
+
+fn shown(sequence: u64, speed: u64) -> Writer {
+    let writer = Writer::new(SHOWN).put(&sequence.to_le_bytes());
+    if speed == 0 {
+        return writer;
+    }
+    writer.put(&speed.to_le_bytes())
 }
 
 fn text(contents: Vec<u8>) -> Result<String, Error> {
@@ -1130,7 +1151,7 @@ impl Message for FromViewer {
         match kind {
             CODE => Some(32),
             HELLO => Some(6),
-            SHOWN => Some(8),
+            SHOWN => Some(16),
             _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
         }
     }
@@ -1145,9 +1166,10 @@ impl Message for FromViewer {
                 version: reader.u16()?,
                 size: reader.size()?,
             },
-            SHOWN => Self::Shown {
-                sequence: reader.u64()?,
-            },
+            SHOWN => {
+                let (sequence, speed) = reader.shown()?;
+                Self::Shown { sequence, speed }
+            }
             _ if Clipboard::limit(kind).is_some() => {
                 return Clipboard::decode(kind, contents).map(Self::Clipboard);
             }
@@ -1162,7 +1184,7 @@ impl Message for FromViewer {
             Self::Hello { version, size } => {
                 Writer::new(HELLO).put(&version.to_le_bytes()).size(*size)
             }
-            Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
+            Self::Shown { sequence, speed } => shown(*sequence, *speed),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
         }
@@ -1240,7 +1262,7 @@ impl Message for ToAgent {
         match kind {
             START => Some(7 + MAX_TEXT),
             LOCK => Some(0),
-            SHOWN => Some(8),
+            SHOWN => Some(16),
             _ => Input::limit(kind)
                 .or_else(|| Clipboard::limit(kind))
                 .or_else(|| Bulk::limit(kind)),
@@ -1263,9 +1285,10 @@ impl Message for ToAgent {
                 }
             }
             LOCK => Self::Lock,
-            SHOWN => Self::Shown {
-                sequence: reader.u64()?,
-            },
+            SHOWN => {
+                let (sequence, speed) = reader.shown()?;
+                Self::Shown { sequence, speed }
+            }
             _ if Clipboard::limit(kind).is_some() => {
                 return Clipboard::decode(kind, contents).map(Self::Clipboard);
             }
@@ -1290,7 +1313,7 @@ impl Message for ToAgent {
                 .put(&lock_after.to_le_bytes())
                 .text(visitor),
             Self::Lock => Writer::new(LOCK),
-            Self::Shown { sequence } => Writer::new(SHOWN).put(&sequence.to_le_bytes()),
+            Self::Shown { sequence, speed } => shown(*sequence, *speed),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
             Self::Bulk(bulk) => return bulk.parts(),
@@ -1453,7 +1476,11 @@ mod tests {
             let done = ToAgent::Bulk(Bulk::Done { transfer, whole });
             assert_eq!(of(done), Some(Passed::Done { whole }));
         }
-        assert_eq!(of(ToAgent::Shown { sequence: 1 }), None);
+        let shown = ToAgent::Shown {
+            sequence: 1,
+            speed: 2,
+        };
+        assert_eq!(of(shown), None);
         assert_eq!(Passed::of(CLIPBOARD_TEXT, &[1]), None);
     }
 
@@ -1464,7 +1491,15 @@ mod tests {
             size: size(),
         });
         survives(FromViewer::Code { proof: [7; 32] });
-        survives(FromViewer::Shown { sequence: 9 });
+        for speed in [0, 6_000_000] {
+            survives(FromViewer::Shown { sequence: 9, speed });
+        }
+        // As hosts before that know it.
+        let known = FromViewer::Shown {
+            sequence: 9,
+            speed: 0,
+        };
+        assert_eq!(known.encode().len(), HEADER + 8);
         let inputs = [
             Input::Key {
                 code: 36,
@@ -1576,7 +1611,9 @@ mod tests {
             });
         }
         survives(ToAgent::Lock);
-        survives(ToAgent::Shown { sequence: 9 });
+        for speed in [0, 6_000_000] {
+            survives(ToAgent::Shown { sequence: 9, speed });
+        }
         survives(FromAgent::Started { size: size() });
         survives(FromAgent::Open);
         survives(FromAgent::Update(update()));

@@ -25,7 +25,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::window::Urgent;
+use crate::{session::PROTOCOLS, window::Urgent};
 
 /// How many bytes may wait in each lane: more than the largest picture, and far more than an honest other side asks for
 /// at a time, even in many small pieces.
@@ -37,22 +37,21 @@ const BUFFER: usize = 8 << 10;
 /// Between the daemon and the agent. macOS's 8 KB would take a call of the kernel for each 8 KB of a picture.
 const SOCKET_BUFFER: usize = 1 << 20;
 
-/// The version that the viewer has to say on this connection. An older host only knows the one before.
+/// The version that the viewer has to say on this connection. An older host doesn't know the newest.
 pub fn version(connection: &Connection) -> u16 {
-    if has_lanes(connection) {
-        proto::VERSION
-    } else {
-        WITH_LANES - 1
-    }
+    let agreed = connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .and_then(|data| data.protocol);
+    PROTOCOLS
+        .iter()
+        .find(|(.., name)| agreed.as_deref() == Some(name))
+        .map_or(WITH_LANES - 1, |(_, newest, _)| *newest)
 }
 
 /// Whether both sides have a stream for each lane. Otherwise there is one for [`Bulk`] and one for the rest.
 fn has_lanes(connection: &Connection) -> bool {
-    connection
-        .handshake_data()
-        .and_then(|data| data.downcast::<HandshakeData>().ok())
-        .and_then(|data| data.protocol)
-        .is_some_and(|protocol| protocol == crate::session::WITH_LANES)
+    version(connection) >= WITH_LANES
 }
 
 fn priority(lane: Lane) -> i32 {
@@ -547,7 +546,10 @@ mod tests {
         let (lanes, mut outbox) = Outbox::new(Socket::new(near));
         lanes.push(piece(1000)).unwrap();
         lanes.push(text(1000)).unwrap();
-        let shown = FromViewer::Shown { sequence: 1 };
+        let shown = FromViewer::Shown {
+            sequence: 1,
+            speed: 0,
+        };
         lanes.push(Packed::new(&shown)).unwrap();
         lanes.push(key(1)).unwrap();
         lanes.send(key(2)).await.unwrap();

@@ -665,12 +665,8 @@ mod tests {
             let keys = Keys::open(&self.folder, Side::Viewer).unwrap();
             let host = Keys::open(&self.folder, Side::Host).unwrap().identity();
             // As the viewers of that version do.
-            let config = if version < WITH_LANES {
-                mux::before_lanes(&keys, Some(host), &self.transport)
-            } else {
-                mux::viewer_config(&keys, Some(host), &self.transport)
-            };
-            let config = config.unwrap();
+            let config =
+                mux::older_viewer_config(version, &keys, Some(host), &self.transport).unwrap();
             endpoint.set_default_client_config(config);
             let connection = endpoint.connect(self.address, HOST_NAME).unwrap();
             connection.await.unwrap()
@@ -728,7 +724,7 @@ mod tests {
                 body: body.into(),
             });
             mux::write(&mut stream, &update).await?;
-            let ToAgent::Shown { sequence } = mux::read(&mut stream).await? else {
+            let ToAgent::Shown { sequence, .. } = mux::read(&mut stream).await? else {
                 bail!("started twice");
             };
             confirmed.push(sequence);
@@ -761,7 +757,7 @@ mod tests {
             let picture: &Picture = viewer.picture();
             assert!(picture.from(&whole) == pixels(number));
             let sequence = update.sequence;
-            mux::write(&mut send, &FromViewer::Shown { sequence })
+            mux::write(&mut send, &FromViewer::Shown { sequence, speed: 0 })
                 .await
                 .unwrap();
         }
@@ -986,7 +982,7 @@ mod tests {
     /// Also for the viewers before [`WITH_LANES`], who get everything but files on one stream.
     #[tokio::test]
     async fn passes_the_clipboard_on_in_both_directions() {
-        for version in [WITH_LANES - 1, VERSION] {
+        for version in [WITH_LANES - 1, WITH_LANES, VERSION] {
             let daemon = Daemon::start(&format!("clipboard-{version}"), None);
             let mut agent = daemon.agent().await;
             let (connection, mut send, mut receive) = daemon.viewer(version).await;

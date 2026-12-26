@@ -115,6 +115,40 @@ fn remember(values: &mut VecDeque<Measured>, at: f64, value: f64) {
     values.push_back(Measured { at, value });
 }
 
+/// Measures at the viewer how fast pictures arrive: from the first byte of each to its last, so the way there does not count.
+#[derive(Debug, Default)]
+pub struct Arrivals {
+    /// In bytes per second.
+    speeds: VecDeque<f64>,
+}
+
+impl Arrivals {
+    /// Smaller ones arrive in too few datagrams to say anything.
+    const SMALLEST: usize = 16 * 1024;
+    /// The middle one of so many counts. A picture that waited behind a lost datagram seems far too slow or too fast.
+    const LAST: usize = 5;
+
+    /// A picture of so many `bytes` `took` so many seconds.
+    pub fn add(&mut self, bytes: usize, took: f64) {
+        if bytes < Self::SMALLEST {
+            return;
+        }
+        if self.speeds.len() == Self::LAST {
+            self.speeds.pop_front();
+        }
+        self.speeds.push_back(bytes as f64 / took);
+    }
+
+    /// In bytes per second, or 0 as long as it is not known.
+    pub fn speed(&self) -> u64 {
+        let mut speeds: Vec<_> = self.speeds.iter().copied().collect();
+        speeds.sort_unstable_by(f64::total_cmp);
+        speeds
+            .get(speeds.len() / 2)
+            .map_or(0, |speed| *speed as u64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +165,24 @@ mod tests {
         // Alone, whatever its size.
         flow.send(100 * MIN_WINDOW, 1.0);
         assert!(!flow.has_room(1.0));
+    }
+
+    #[test]
+    fn lost_datagrams_do_not_change_the_speed_of_arrivals() {
+        let mut arrivals = Arrivals::default();
+        assert_eq!(arrivals.speed(), 0);
+        arrivals.add(100, 1.0);
+        assert_eq!(arrivals.speed(), 0);
+        // Two in five had to wait, one for a datagram of its own and one for an earlier picture's.
+        for took in [0.025, 0.2, 0.025, 0.000_01, 0.025] {
+            arrivals.add(150_000, took);
+            assert_eq!(arrivals.speed(), 6_000_000);
+        }
+        // The connection has got slower.
+        for _ in 0..3 {
+            arrivals.add(150_000, 0.1);
+        }
+        assert_eq!(arrivals.speed(), 1_500_000);
     }
 
     /// Scrolls for `seconds` through a connection that does `speed` bytes per second and takes `delay` seconds for

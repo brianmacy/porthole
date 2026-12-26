@@ -183,12 +183,12 @@ impl<P: Picture> Pipeline<P> {
         self.changed.notify_one();
     }
 
-    /// The viewer shows this update.
-    pub fn shown(&self, sequence: u64) {
+    /// The viewer shows this update. Pictures reach it with `speed` bytes per second, or 0 if that is not known.
+    pub fn shown(&self, sequence: u64, speed: u64) {
         let mut state = self.lock();
         state.flow.shown(sequence, mac_sys::now());
         let window = state.flow.window();
-        state.report.shown(sequence, window);
+        state.report.shown(sequence, window, speed);
         self.changed.notify_one();
     }
 
@@ -350,7 +350,7 @@ mod tests {
             pipeline.show(Plain::new(color));
         }
         assert!(updates.try_recv().is_err());
-        pipeline.shown(0);
+        pipeline.shown(0, 0);
         let update = updates.blocking_recv().unwrap();
         assert_eq!(update.sequence, 1);
         viewer.apply(&update.body).unwrap();
@@ -393,7 +393,7 @@ mod tests {
             while viewer.picture().from(&all) != expected {
                 let update = updates.blocking_recv().unwrap();
                 viewer.apply(&update.body).unwrap();
-                pipeline.shown(update.sequence);
+                pipeline.shown(update.sequence, 0);
             }
             mac_sys::now() - started
         };
@@ -461,7 +461,7 @@ mod tests {
         while viewer.picture().from(&all) != expected {
             let update = updates.blocking_recv().unwrap();
             viewer.apply(&update.body).unwrap();
-            pipeline.shown(update.sequence);
+            pipeline.shown(update.sequence, 0);
             pieces += 1;
         }
         assert!(pieces > 2, "{pieces}");

@@ -47,7 +47,7 @@
    These steps sent the whole text again, because the benchmark did not yet recognize its scrolling (ADR 0006).
    The price: when a file and pictures fill a connection, pictures come a little later, 118 ms instead of 104.
 
-   Both sides agree on this with the protocol name of TLS: `rdd/2`, or `rdd/1` with an app from before, which gets everything but
+   Both sides agree on this with the protocol name of TLS: `rdd/2` and later, or `rdd/1` with an app from before, which gets everything but
    Bulk on one stream, as it always did. So either Mac can be updated first.
 
 ## Results
