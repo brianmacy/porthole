@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use mac_sys::password;
 use mux::{Arrived, Buffered, Identity, Lanes, Outbox, Packed, Socket};
 use proto::{
-    Bulk, FromAgent, FromViewer, Lane, OLDEST, Passed, Secret, Size, ToAgent, ToViewer,
+    Bulk, First, FromAgent, FromViewer, Lane, OLDEST, Passed, Secret, Size, ToAgent, ToViewer,
     UNLOCKS_WITHIN, VERSION, WITH_CURSOR,
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
@@ -29,6 +29,7 @@ use crate::{
     agent::Agents,
     devices::{Devices, NeedsCode},
     guest::{Guest, Who},
+    waiting::{Place, Places},
 };
 
 /// For the viewer's first message, and for the last one to arrive there.
@@ -74,20 +75,29 @@ pub async fn serve(
         current: Mutex::default(),
         guest: Mutex::new(Guest::new(Duration::from_secs(lock_after.into()))),
     });
+    let places = Arc::new(Places::default());
     while let Some(incoming) = endpoint.accept().await {
         let from = incoming.remote_address();
         let host = host.clone();
+        let place = places.take(from.ip());
         tokio::spawn(async move {
-            let connection = match incoming.await {
-                Ok(connection) => connection,
-                Err(e) => return warn!(%from, "a viewer did not get in: {e}"),
+            let served = async {
+                let connection = match incoming.await {
+                    Ok(connection) => connection,
+                    Err(e) => return warn!(%from, "a viewer did not get in: {e}"),
+                };
+                info!(%from, "a viewer connected");
+                match session(&connection, &host, &place).await {
+                    Ok(()) => info!(%from, "the session ended"),
+                    Err(e) => info!(%from, "the session ended: {e:#}"),
+                }
+                connection.close(0_u8.into(), b"the session ended");
             };
-            info!(%from, "a viewer connected");
-            match session(&connection, &host).await {
-                Ok(()) => info!(%from, "the session ended"),
-                Err(e) => info!(%from, "the session ended: {e:#}"),
+            tokio::select! {
+                () = served => {}
+                // Only before it was let in. Dropping the connection closes it.
+                () = place.lost() => {}
             }
-            connection.close(0_u8.into(), b"the session ended");
         });
     }
     bail!("the tailnet connection has closed")
@@ -154,7 +164,7 @@ fn has_left(connection: &Connection) -> bool {
         if reason.error_code == mux::LEFT.into())
 }
 
-async fn session(connection: &Connection, host: &Host) -> Result<()> {
+async fn session(connection: &Connection, host: &Host, place: &Place) -> Result<()> {
     let device = Identity::of_peer(connection)?;
     let (mut to_viewer, mut from_viewer) = timeout(PATIENCE, connection.accept_bi()).await??;
     let hello = greet(&mut from_viewer).await;
@@ -168,6 +178,7 @@ async fn session(connection: &Connection, host: &Host) -> Result<()> {
             Some(proof) => code.is_proven(proof, connection, host.key, device),
             None => Ok(false),
         })?;
+        ensure!(place.leave(), "newer connections took its place");
         host.take_over(connection, &who)?;
         anyhow::Ok((hello, who, visitor.name))
     };
@@ -280,13 +291,13 @@ impl ToHost {
 /// What shows that the viewer knows the code for new devices, if it has sent that.
 type Proof = Option<[u8; 32]>;
 
-/// Returns also the viewer's version and the screen it would like.
+/// Returns also the viewer's version and the screen it would like. Anything but these two is refused before it is read.
 async fn greet(from_viewer: &mut RecvStream) -> Result<(Proof, (u16, Size))> {
-    let mut first = timeout(PATIENCE, mux::read(from_viewer)).await??;
+    let First(mut first) = timeout(PATIENCE, mux::read(from_viewer)).await??;
     let mut shown = None;
     if let FromViewer::Code { proof } = first {
         shown = Some(proof);
-        first = timeout(PATIENCE, mux::read(from_viewer)).await??;
+        First(first) = timeout(PATIENCE, mux::read(from_viewer)).await??;
     }
     match first {
         FromViewer::Hello { version, size } => {
@@ -537,11 +548,11 @@ mod tests {
 
     use engine::{Frame, Picture, Receiver, Sender};
     use mux::{Code, HOST_NAME, Keys, Side, Transport};
-    use proto::{Clipboard, Contents, Cursor, Message, Update, WITH_LANES};
+    use proto::{Clipboard, Contents, Cursor, HEADER, Message, Update, WITH_LANES};
     use tokio::net::UnixStream;
 
     use super::*;
-    use crate::{agent, devices};
+    use crate::{agent, devices, waiting::PER_ADDRESS};
 
     const VISITOR: &str = "alice@example.com on alices-macbook";
 
@@ -631,6 +642,25 @@ mod tests {
             version: u16,
             code: Option<&Code>,
         ) -> (Connection, SendStream, RecvStream) {
+            let connection = self.connect(version).await;
+            let (mut send, receive) = connection.open_bi().await.unwrap();
+            if let Some(code) = code {
+                let host = Keys::open(&self.folder, Side::Host).unwrap().identity();
+                let viewer = Keys::open(&self.folder, Side::Viewer).unwrap().identity();
+                let proof = code.proof(&connection, host, viewer).unwrap();
+                mux::write(&mut send, &FromViewer::Code { proof })
+                    .await
+                    .unwrap();
+            }
+            let size = size();
+            mux::write(&mut send, &FromViewer::Hello { version, size })
+                .await
+                .unwrap();
+            (connection, send, receive)
+        }
+
+        /// Says nothing yet.
+        async fn connect(&self, version: u16) -> Connection {
             let mut endpoint = Endpoint::client(([127, 0, 0, 1], 0).into()).unwrap();
             let keys = Keys::open(&self.folder, Side::Viewer).unwrap();
             let host = Keys::open(&self.folder, Side::Host).unwrap().identity();
@@ -643,19 +673,7 @@ mod tests {
             let config = config.unwrap();
             endpoint.set_default_client_config(config);
             let connection = endpoint.connect(self.address, HOST_NAME).unwrap();
-            let connection = connection.await.unwrap();
-            let (mut send, receive) = connection.open_bi().await.unwrap();
-            if let Some(code) = code {
-                let proof = code.proof(&connection, host, keys.identity()).unwrap();
-                mux::write(&mut send, &FromViewer::Code { proof })
-                    .await
-                    .unwrap();
-            }
-            let size = size();
-            mux::write(&mut send, &FromViewer::Hello { version, size })
-                .await
-                .unwrap();
-            (connection, send, receive)
+            connection.await.unwrap()
         }
     }
 
@@ -800,6 +818,43 @@ mod tests {
             assert!(reason.contains(expected), "{reason}");
             assert!(daemon.seen().is_empty());
         }
+    }
+
+    /// Before a viewer is let in, it can make the host read no more than a hello takes.
+    #[tokio::test]
+    async fn nothing_but_a_hello_is_read_at_first() {
+        let daemon = Daemon::start("first", None);
+        let message = FromViewer::Clipboard(Clipboard::Fetch { number: 1 }).encode();
+        let connection = daemon.connect(VERSION).await;
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        // The rest never comes, and the host doesn't wait for it.
+        send.write_all(&message[..HEADER]).await.unwrap();
+        let goodbye = timeout(PATIENCE / 2, mux::read(&mut receive)).await;
+        let goodbye = goodbye.expect("the host waits for the rest").unwrap();
+        assert!(matches!(goodbye, ToViewer::Goodbye { reason } if reason.contains("kind")));
+    }
+
+    #[tokio::test]
+    async fn connections_that_say_nothing_keep_nobody_out() {
+        let daemon = Daemon::start("waiting", None);
+        let mut agent = daemon.agent().await;
+        let (viewer, _send, _receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..PER_ADDRESS + 2 {
+            silent.push(daemon.connect(VERSION).await);
+        }
+        // The oldest make room for the others, long before the host has lost its patience with them.
+        for connection in &silent[..2] {
+            let closed = timeout(PATIENCE / 2, connection.closed()).await;
+            closed.expect("it is still there");
+        }
+        assert!(silent[2..].iter().all(|it| it.close_reason().is_none()));
+        // Whoever has been let in stays, and the same device gets in again.
+        assert!(viewer.close_reason().is_none());
+        let mut agent = daemon.agent().await;
+        let (_again, _send, _receive) = daemon.viewer(VERSION).await;
+        mux::read::<ToAgent>(&mut agent).await.unwrap();
     }
 
     /// The device's key alone does not let another user go on with the desktop that is open.

@@ -10,6 +10,7 @@ mod guest;
 mod here;
 mod ssh;
 mod viewer;
+mod waiting;
 
 use std::{
     convert::Infallible,

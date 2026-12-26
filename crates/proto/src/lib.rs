@@ -1158,6 +1158,30 @@ impl Message for FromViewer {
     }
 }
 
+/// What a viewer may say before it is let in: only [`FromViewer::Code`] and [`FromViewer::Hello`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct First(pub FromViewer);
+
+impl Message for First {
+    fn limit(kind: u8) -> Option<usize> {
+        match kind {
+            CODE | HELLO => FromViewer::limit(kind),
+            _ => None,
+        }
+    }
+
+    fn decode(kind: u8, contents: Vec<u8>) -> Result<Self, Error> {
+        match kind {
+            CODE | HELLO => FromViewer::decode(kind, contents).map(Self),
+            _ => Err(Error::UnknownKind(kind)),
+        }
+    }
+
+    fn parts(&self) -> (Vec<u8>, Bytes) {
+        self.0.parts()
+    }
+}
+
 impl Message for ToViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
