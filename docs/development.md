@@ -56,7 +56,9 @@ run `sudo ./install.sh CHOICES.yaml`. For an update, leave the file out. `sudo .
 `sudo ./uninstall.sh` also removes its keys and its user. See [ADR 0011](adr/0011-one-app-for-both-macs.md).
 
 The programs belong to root. `sudo ./install.sh --mine` gives them to you instead, for testing without passwords. The agent runs as
-root at the login page, so whoever can write files as you can then also run programs as root.
+root at the login page, so whoever can write files as you can then also run programs as root. The folder and `agent.yaml` belong to
+root even then: except in a development build (`cargo build` without `--release`), the agent refuses settings that anybody else
+could change, see [ADR 0011](adr/0011-one-app-for-both-macs.md#the-agents-settings).
 
 `restart.sh` (installed in `/Library/RemoteDesktop`) is described in [ADR 0008](adr/0008-ssh-and-restarts.md). `new-code.sh`
 beside it makes a code for a new device, see [ADR 0007](adr/0007-finding-and-pairing.md#a-code-for-each-device).

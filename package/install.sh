@@ -3,7 +3,7 @@
 #   sudo ./install.sh [--mine] [CHOICES.yaml]
 # CHOICES.yaml looks like config/choices.yaml. Leave it out to keep the installed one.
 # --mine is for testing: you own the programs, so later builds need no sudo. At the login page the agent runs as root, so
-# whoever can write as you can then also run programs as root.
+# whoever can write as you can then also run programs as root. The folder itself and agent.yaml stay root's.
 set -euo pipefail
 # The service and the agents of all users have to read what this writes.
 umask 022
@@ -43,7 +43,10 @@ if is_loaded "system/$DAEMON_ID" && cmp -s build "$ROOT/build"; then
     exit
 fi
 
-# Before the service stops, because this may be the only way to reach this Mac, and macOS may ask about a new user or refuse it.
+# Before the service stops, because this may be the only way to reach this Mac. The agent would refuse its settings there.
+"$APP_NAME.app/Contents/MacOS/rd-agent" check "$(dirname "$ROOT")"
+[[ ! -L $ROOT ]] || { echo "$ROOT is a symbolic link" >&2; exit 1; }
+# Also before, because macOS may ask about a new user or refuse it.
 make_service_user
 SERVICE_UID=$(id -u "$SERVICE_USER")
 sudo -u "$SERVICE_USER" true
@@ -52,15 +55,17 @@ stop_all
 unlock_log
 # launchd makes the folder for the SSH socket anew, as after an update of macOS that removed it.
 rm -rf "$ROOT/run"
+make_root_folder
 mkdir -p "$ROOT"/{keys,state,log}
 # New files, because an old one would keep its permissions. The second app is its name from before.
 rm -rf "$ROOT/$APP_NAME.app" "$ROOT/RemoteDesktopAgent.app" "$ROOT"/{rdd,build,common.sh,restart.sh,new-code.sh,agent.yaml,daemon.yaml}
 ditto --noqtn "$APP_NAME.app" "$ROOT/$APP_NAME.app"
 ditto --noqtn rdd "$ROOT/rdd"
 cp daemon.yaml common.sh restart.sh new-code.sh "$ROOT/"
-sed "s/uid: 501 /uid: $SERVICE_UID /" agent.yaml > "$ROOT/agent.yaml"
 choose
-chown -R "$OWNER":wheel "$ROOT"
+find "$ROOT" -mindepth 1 -maxdepth 1 -exec chown -R "$OWNER":wheel {} +
+# After that, because the agent takes its settings only from root.
+write_agent_settings "$SERVICE_UID"
 # Also what belonged to an administrator before the service had a user of its own. New files get the group of their folder, and
 # the service lets that group read its status.
 chown -R "$SERVICE_UID":wheel "$ROOT/keys"

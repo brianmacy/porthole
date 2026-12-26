@@ -31,7 +31,7 @@ objc2-security.workspace = true
 objc2-service-management.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 serde_json.workspace = true

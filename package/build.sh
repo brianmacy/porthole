@@ -31,6 +31,7 @@ mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
 otool -l "$APP/Contents/MacOS/rd-agent" | grep __cgpreloginapp >/dev/null ||
     { echo "missing the pre-login marker; input would not work at the login page" >&2; exit 1; }
+package/check-agent-settings.sh target/release/rd-agent
 package/check-post-quantum.sh target/release/rdd
 package/check-serve-here.sh without target/release/{rdd,rd-agent,rd-viewer,rd-ssh}
 for part in daemon:rdd viewer:rd-viewer; do

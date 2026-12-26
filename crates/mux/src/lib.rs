@@ -78,7 +78,12 @@ pub async fn write(to: &mut (impl AsyncWrite + Unpin), message: &impl Message) -
 /// Reads a YAML settings file.
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let text = fs::read_to_string(path).with_context(|| path.display().to_string())?;
-    serde_saphyr::from_str(&text).with_context(|| path.display().to_string())
+    from_text(&text).with_context(|| path.display().to_string())
+}
+
+/// What the YAML in `text` says.
+pub fn from_text<T: DeserializeOwned>(text: &str) -> Result<T> {
+    Ok(serde_saphyr::from_str(text)?)
 }
 
 /// `contents` as YAML.

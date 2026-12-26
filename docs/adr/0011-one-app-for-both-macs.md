@@ -43,6 +43,18 @@ programs only if this app brings another build. Otherwise it writes the choices 
 Only launchd uses `run`, for the SSH socket. An update of macOS removed that folder on 2026-12-14, launchd made a new one that belongs
 to root, and the service could not put its own socket there any more. So it does not depend on that folder now.
 
+## The agent's settings
+
+Since 2026-12-26 the agent takes its settings only from a file that nobody but root can change, because they say which service gets
+the screen. The file and every folder above it must belong to root, be writable by nobody else, by mode or by access control list,
+be no symbolic link, and be on a disk whose owners macOS itself trusts. The agent checks the file that it has open, and reads that one.
+
+- Development builds take any file. That is decided when the program is built, and no argument or variable changes it.
+  `package/check-agent-settings.sh` checks each build that is packaged.
+- `install.sh` gives the folder and `agent.yaml` to root in every update, whatever an older version left. Before it stops anything,
+  it checks `/Library` with the new agent, and leaves the old version running if the new one would refuse its settings there.
+- Going back to an older version works as before.
+
 ## The service's own user
 
 The service talks to the network, so a flaw in it should not open an administrator's files. Until 2026-12-14 it ran as the
