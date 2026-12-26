@@ -14,9 +14,9 @@ use quinn::{
     AsyncUdpSocket, UdpPoller,
     udp::{RecvMeta, Transmit},
 };
-use tailscale::netstack::UdpSocket;
+use tailscale::netstack::{Error, UdpSocket};
 use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::gate::{Gate, Known};
 
@@ -77,6 +77,10 @@ impl Door {
     /// Passes on what an allowed user sends. Returns false when nobody reads any more. Waits only if QUIC is slow. Meanwhile the
     /// node keeps what arrives, in a much larger buffer.
     async fn pass(self: &Arc<Self>, datagram: Datagram) -> bool {
+        // Nobody can be answered there, and QUIC would try.
+        if datagram.0.port() == 0 {
+            return true;
+        }
         let ip = datagram.0.ip();
         let admitted = match self.gate.known(ip) {
             Known::Yes(admitted) => admitted,
@@ -139,8 +143,11 @@ impl TailnetSocket {
         tokio::spawn(async move {
             while let Some(batch) = to_send.recv().await {
                 for datagram in batch.datagrams() {
-                    if let Err(e) = sender.send_to(batch.to, datagram).await {
-                        return error!(%address, "sending failed: {e}");
+                    match sender.send_to(batch.to, datagram).await {
+                        Ok(()) => {}
+                        // Only this one cannot be sent. The others can.
+                        Err(e @ Error::BadRequest(_)) => warn!(to = %batch.to, "not sent: {e}"),
+                        Err(e) => return error!(%address, "sending failed: {e}"),
                     }
                 }
             }
@@ -275,9 +282,15 @@ impl UdpPoller for Room {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{net::Ipv4Addr, time::Duration};
 
     use tokio::{sync::Notify, time::timeout};
+    use ts_netstack_smoltcp::{
+        WakingPipe,
+        netcore::{self, HasChannel, NetstackControl},
+        netsock::CreateSocket,
+        piped,
+    };
 
     use super::*;
 
@@ -336,6 +349,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_cannot_be_answered_is_not_heard() {
+        let (door, mut incoming) = door(Arc::new(Notify::new()));
+        door.gate.look_up(from(2).ip()).await;
+        for port in [0, 4500] {
+            let from = (from(2).ip(), port).into();
+            assert!(door.pass((from, vec![1].into())).await);
+        }
+        assert_eq!(incoming.try_recv().unwrap().0.port(), 4500);
+    }
+
+    #[tokio::test]
     async fn a_slow_reader_loses_nothing() {
         let (door, mut incoming) = door(Arc::new(Notify::new()));
         door.gate.look_up(from(2).ip()).await;
@@ -354,6 +378,104 @@ mod tests {
         tokio::join!(sender, reader);
         drop(incoming);
         assert!(!door.pass((from(2), vec![0].into())).await);
+    }
+
+    const HOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 9)), 4433);
+
+    /// An IPv4 packet with a UDP datagram for [`HOST`].
+    fn packet(from: SocketAddr, contents: &[u8]) -> Vec<u8> {
+        let (IpAddr::V4(source), IpAddr::V4(host)) = (from.ip(), HOST.ip()) else {
+            panic!("not IPv4");
+        };
+        let length = |headers: usize| u16::try_from(headers + contents.len()).unwrap();
+        let mut packet = vec![0x45, 0];
+        packet.extend(length(28).to_be_bytes());
+        // Not in parts, for 64 routers at most, and with UDP.
+        packet.extend([0, 0, 0x40, 0, 64, 17, 0, 0]);
+        packet.extend(source.octets());
+        packet.extend(host.octets());
+        let words = packet
+            .chunks(2)
+            .map(|it| u32::from(it[0]) << 8 | u32::from(it[1]));
+        let sum: u32 = words.sum();
+        let checksum = !u16::try_from((sum & 0xffff) + (sum >> 16)).unwrap();
+        packet[10..12].copy_from_slice(&checksum.to_be_bytes());
+        packet.extend(from.port().to_be_bytes());
+        packet.extend(HOST.port().to_be_bytes());
+        packet.extend(length(8).to_be_bytes());
+        // Without a checksum, which IPv4 allows.
+        packet.extend([0, 0]);
+        packet.extend(contents);
+        packet
+    }
+
+    /// Our socket at [`HOST`] on a real network stack, and what is at the other end of that.
+    async fn on_a_stack() -> (TailnetSocket, WakingPipe) {
+        let (mut stack, network) = piped(netcore::Config::default());
+        let channel = stack.command_channel();
+        tokio::spawn(async move { stack.run_tokio().await });
+        channel.set_ips([HOST.ip()]).await.unwrap();
+        let socket = channel.udp_bind(HOST).await.unwrap();
+        let door = door(Arc::new(Notify::new())).0;
+        let gate = Arc::into_inner(door).unwrap().gate;
+        (TailnetSocket::new(socket, gate, 64), network)
+    }
+
+    /// Whether something is sent to `port`.
+    async fn hears(network: &mut WakingPipe, port: u16) -> bool {
+        let heard = async {
+            loop {
+                let packet = network.rx.recv_async().await.unwrap();
+                if packet.as_ref()[22..24] == port.to_be_bytes() {
+                    return;
+                }
+            }
+        };
+        timeout(Duration::from_secs(1), heard).await.is_ok()
+    }
+
+    /// Nobody can be answered at port 0, though a datagram can come from there.
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_sent_does_not_stop_the_others() {
+        let (socket, mut network) = on_a_stack().await;
+        for port in [0, 4500] {
+            let transmit = Transmit {
+                destination: (from(2).ip(), port).into(),
+                ecn: None,
+                contents: b"hello",
+                segment_size: None,
+                src_ip: None,
+            };
+            socket.try_send(&transmit).unwrap();
+        }
+        assert!(hears(&mut network, 4500).await);
+    }
+
+    /// The same from outside, with QUIC, which answers whoever speaks another version of it.
+    #[tokio::test]
+    async fn a_datagram_from_port_0_does_not_silence_the_host() {
+        let (socket, mut network) = on_a_stack().await;
+        let folder = std::env::temp_dir().join(format!("tailnet-port-0-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let keys = mux::Keys::open(&folder, mux::Side::Host).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        let transport = serde_saphyr::from_str("mtu: 1252\nidle_timeout_ms: 10000\n").unwrap();
+        let server = mux::host_config(keys, &transport).unwrap();
+        let _host = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(server),
+            Arc::new(socket),
+            Arc::new(quinn::TokioRuntime),
+        )
+        .unwrap();
+        // A long header with a version that nobody has, and two connection ids of 8 bytes.
+        let mut hello = vec![0xc0, 0x0a, 0x0a, 0x0a, 0x0a, 8, 1, 2, 3, 4, 5, 6, 7, 8, 8];
+        hello.resize(1200, 0);
+        for port in [0, 4500] {
+            let packet = packet((from(2).ip(), port).into(), &hello);
+            network.tx.send_async(&packet).await;
+        }
+        assert!(hears(&mut network, 4500).await);
     }
 
     /// Two of them with a perfect network in between.

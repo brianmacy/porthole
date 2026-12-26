@@ -25,6 +25,7 @@ private-udp = ["dep:ts_runtime", "ts_runtime/apple-private-batching"]
 mux.workspace = true
 serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+ts_netstack_smoltcp = { workspace = true, features = ["tokio"] }
 
 [lints]
 workspace = true

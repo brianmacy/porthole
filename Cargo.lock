@@ -3137,6 +3137,7 @@ dependencies = [
  "tailscale",
  "tokio",
  "tracing",
+ "ts_netstack_smoltcp",
  "ts_runtime",
 ]
 
