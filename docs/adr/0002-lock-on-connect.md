@@ -127,6 +127,12 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
   number of the user it comes from. Only the daemon can write the file. Before, the agents added to it themselves, so any user of
   the Mac could add lines that looked like the agent's. The daemon checks the signatures of agents that connect at the same time
   side by side, so that programs connecting again and again do not hold up the real agent.
+- **Root's desktop is locked like any other** (since 2026-12-26). macOS lets root log in at the screen if an administrator has turned
+  that on. The login page's agent runs as root too, and the agent took every session of root for the login page, which has nothing
+  to hide. So whoever connected saw root's desktop without a password. Now launchd says which of the two it is
+  (`launchctl managername`): only `Aqua` is a desktop. The daemon still sees only root, so it never remembers that login: each
+  connection starts at root's lock screen, and a device is not remembered after it. Not tried on a Mac with root logged in, nor at a
+  real login page.
 - The lock screen switches the display off after 30 s, and then nothing can be captured. The agent wakes the display and keeps it
   on during a session. It stayed on for 71 s in the first test, where it had gone off after 30 s before.
 - Closing the window is told to the host on the connection itself. Until 2026-12-14 that message got lost, so the host
