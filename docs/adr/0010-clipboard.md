@@ -68,8 +68,9 @@ probably was that first program itself.
    this Mac is still the last one, which is answered at once. If it is, whatever is in front of it came from Universal Clipboard.
    What Universal Clipboard has announced also stays valid below something that you copy after it. So both sides look at the
    clipboard's number every 250 ms during the whole session, and remember which one was Universal Clipboard's.
-2. **It looks every 25 ms for 15 s after an offer**, because no notification of a change was found, and never on the main thread. That
-   has to be faster than you can switch to another app and paste.
+2. **It looks every 10 ms for 15 s after an offer**, because no notification of a change was found, and never on the main thread. That
+   has to be faster than you can switch to another app and paste. Its own is back after 10 ms (median), and after 21 to 24 ms if it
+   looks every 25 ms, as until 0.1.9. Every 5 ms gives 9 ms.
 3. **It uses a private function of macOS**, `CFPasteboardGetIsGenerationLocalOnly`, with two more to reach the clipboard without the
    main thread. They are looked up when Porthole starts, with all names in `mac-sys::clipboard::service`. If one is missing, counts
    differently from AppKit or gives answers that we do not know, Porthole's log says which, and Porthole uses the old way:
@@ -90,7 +91,7 @@ macOS's own service and a pretended other device, on macOS 27 and later.
 ## Limits
 
 - What you copy on an iPhone or iPad is not passed on.
-- If another app, such as a clipboard history, asks for the kinds of what Universal Clipboard has brought within the about 25 ms
+- If another app, such as a clipboard history, asks for the kinds of what Universal Clipboard has brought within the about 10 ms
   before Porthole has put its own back, pasting gives nothing until the other Mac has answered or 10 s are over. Porthole cannot
   prevent that. Its log says when the clipboard did not answer for more than 0.5 s.
 - If something from Universal Clipboard and a copy of your own both came before Porthole looked, such as before you connected, it

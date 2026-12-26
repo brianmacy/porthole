@@ -58,8 +58,9 @@ const SOON: Duration = Duration::from_millis(250);
 /// something from another device is taken for that.
 const TWICE: Duration = Duration::from_secs(15);
 /// How often to look within [`TWICE`]. macOS does not tell. Whoever asks Universal Clipboard first makes everybody wait for the
-/// other Mac, for up to 10 s, so we have to be faster than the app in which the user pastes.
-const OFTEN: Duration = Duration::from_millis(25);
+/// other Mac, for up to 10 s, so we have to be faster than the app in which the user pastes. More often gains hardly anything,
+/// because putting ours back takes a few milliseconds too.
+const OFTEN: Duration = Duration::from_millis(10);
 /// Longer than this it should not take until an app can paste what the other side has offered.
 const LATE: Duration = Duration::from_millis(500);
 /// Only on a macOS that does not tell otherwise what Universal Clipboard has brought: by then it usually knows what it is, and
