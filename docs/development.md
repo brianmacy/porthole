@@ -113,7 +113,7 @@ cargo fuzz run update -- -max_total_time=60
 the design. The windows open and close on your screen for about half a minute. `readme.png` and `settings-this-mac.png` of them, in a
 drawn window frame, are the pictures in the README.
 
-To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` in the
+To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` (the viewer has it as `filter` below `log`) in the
 settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
 
 ### Measuring

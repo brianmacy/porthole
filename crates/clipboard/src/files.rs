@@ -14,6 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest;
+use mux::quoted;
 use proto::Item;
 use rustix::fs::{XattrFlags, setxattr, statvfs};
 use tracing::{info, warn};
@@ -91,9 +92,10 @@ impl Packed {
                 LINK => to.write_all(entry.target.as_bytes())?,
                 _ => {
                     let file = File::open(&entry.source);
-                    let mut file = file.with_context(|| entry.source.display().to_string())?;
-                    let hash = copy(&mut file, to, entry.size)
-                        .with_context(|| format!("{} has changed", entry.source.display()))?;
+                    let mut file = file.with_context(|| quoted(entry.source.display()))?;
+                    let hash = copy(&mut file, to, entry.size).with_context(|| {
+                        format!("{} has changed", quoted(entry.source.display()))
+                    })?;
                     info!(direction = "sent", name = ?entry.path, bytes = entry.size, hash, "copied a file");
                 }
             }
@@ -109,14 +111,16 @@ fn add(
     path: String,
     depth: usize,
 ) -> Result<()> {
-    let about = || source.display().to_string();
+    let about = || quoted(source.display());
     ensure!(
         path.len() <= MAX_PATH.into(),
-        "the path is too long: {path}"
+        "the path is too long: {}",
+        quoted(&path)
     );
     ensure!(
         depth <= MAX_DEPTH,
-        "too many folders inside each other: {path}"
+        "too many folders inside each other: {}",
+        quoted(&path)
     );
     ensure!(
         entries.len() < MAX_ENTRIES as usize,
@@ -145,7 +149,10 @@ fn add(
         match target.to_str() {
             Some(target) if stays_inside(&entry.path, target) => entry.target = target.to_owned(),
             _ => {
-                warn!(name = ?entry.path, "left out a link that leads out of the copied folder");
+                warn!(
+                    "left out a link that leads out of the copied folder: {}",
+                    quoted(&entry.path)
+                );
                 return Ok(());
             }
         }
@@ -159,7 +166,10 @@ fn add(
         };
         entry.size = data.len();
     } else if !data.is_dir() {
-        warn!(name = ?entry.path, "left out something that is neither a file nor a folder");
+        warn!(
+            "left out something that is neither a file nor a folder: {}",
+            quoted(&entry.path)
+        );
         return Ok(());
     }
     let (is_folder, path) = (data.is_dir(), entry.path.clone());
@@ -240,7 +250,8 @@ fn check(path: &str) -> Result<()> {
     let ordinary = |name: &str| !matches!(name, "" | "." | "..") && !name.contains('\0');
     ensure!(
         path.split('/').all(ordinary),
-        "a path that leads elsewhere: {path:?}"
+        "a path that leads elsewhere: {}",
+        quoted(path)
     );
     ensure!(
         path.split('/').count() <= MAX_DEPTH,
@@ -321,7 +332,7 @@ pub fn unpack(
             bail!("more files than were offered");
         }
         let place = folder.join(top.to_string()).join(&path);
-        let about = || format!("{path:?}");
+        let about = || quoted(&path);
         match kind & !PRIVATE {
             FOLDER => {
                 ensure!(size == 0, "a folder with contents of its own");
@@ -360,7 +371,8 @@ pub fn unpack(
                 let target = take_text(from, size.try_into()?)?;
                 ensure!(
                     stays_inside(&path, &target),
-                    "a link that leads elsewhere: {path:?}"
+                    "a link that leads elsewhere: {}",
+                    quoted(&path)
                 );
                 links.push((target, place));
                 continue;

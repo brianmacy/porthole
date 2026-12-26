@@ -1,6 +1,9 @@
 # Settings of Porthole, the app that shows the hosts. This file is inside the app; start it with the path of another one
 # to use that instead.
-log: warn,rd_viewer=info
+log:                                # never has what you type or copy, codes or addresses
+  filter: warn,rd_viewer=info       # how much
+  file: Library/Logs/Porthole/Porthole.log  # in your home folder
+  kilobytes: 1024                   # then a new one begins; the one before stays as Porthole.old.log
 data: Library/Application Support/Porthole  # in your home folder: this Mac's own key, and the hosts it knows
 tailnet:                            # the Tailscale apps to ask for the tailnet
   ask: [taillight, tailscale]       # in this order; the first that is connected is used

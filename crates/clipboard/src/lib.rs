@@ -1060,7 +1060,7 @@ fn items(paths: &[PathBuf]) -> Result<Vec<Item>> {
     let item = |path: &PathBuf| {
         let name = path.file_name().context("a disk cannot be dragged")?;
         let name = name.to_str().context("a name that is not text")?;
-        let folder = fs::metadata(path).with_context(|| path.display().to_string())?;
+        let folder = fs::metadata(path).with_context(|| mux::quoted(path.display()))?;
         Ok(Item::new(name.to_owned(), folder.is_dir())?)
     };
     paths.iter().map(item).collect()

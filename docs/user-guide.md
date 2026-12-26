@@ -309,6 +309,10 @@ The service writes its logs to `/Library/RemoteDesktop/log` on the other Mac (`r
 `agent.log` begins with the number of the macOS user whose session it comes from, and 0 is the login page. They have sizes
 and directions and the names of copied files, never what you type or what is in the things that you copy.
 
+The app on your Mac writes its own log to `~/Library/Logs/Porthole/Porthole.log`, which Console shows too, under **Log Reports**. It
+has the names of your Macs and what went wrong, but nothing that you type or copy, not even names of files, and no codes or
+addresses. It takes at most 2 MB with the one before it, `Porthole.old.log`.
+
 ## Removing Porthole
 
 1. **Turn it off:** on the other Mac, **Porthole → Settings… → This Mac**, turn off **Allow Connections to This Mac**, and click
@@ -322,4 +326,5 @@ and directions and the names of copied files, never what you type or what is in 
    This removes the service, its user, its settings, keys and logs. Then remove **Porthole Host** from **Screen & System Audio Recording** and
    **Accessibility** in System Settings, and delete the Mac from the machines of your tailnet in the Tailscale admin page.
 3. **Delete the app** from Applications on both Macs. Your own Mac's key and its list of Macs are in
-   `~/Library/Application Support/Porthole`. Delete that folder too if you want to forget them.
+   `~/Library/Application Support/Porthole`. Delete that folder too if you want to forget them, and the log in
+   `~/Library/Logs/Porthole`.

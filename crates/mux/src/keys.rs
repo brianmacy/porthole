@@ -202,7 +202,11 @@ impl TryFrom<String> for Identity {
 
     fn try_from(text: String) -> Result<Self> {
         let digits = text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
-        ensure!(digits, "not the 64 digits of a key: {text}");
+        ensure!(
+            digits,
+            "not the 64 digits of a key: {}",
+            crate::quoted(&text)
+        );
         let mut bytes = [0; 32];
         for (i, byte) in bytes.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)?;

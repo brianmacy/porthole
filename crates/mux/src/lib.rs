@@ -7,6 +7,7 @@ mod session;
 mod window;
 
 use std::{
+    fmt::Display,
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write},
     mem,
@@ -126,6 +127,12 @@ pub fn runtime() -> io::Result<Runtime> {
         .enable_all()
         .on_thread_start(hurry)
         .build()
+}
+
+/// What the user typed or copied, such as the name of a file, for a message. The viewer's log leaves out what is between
+/// these quotes, so there are none inside.
+pub fn quoted(text: impl Display) -> String {
+    format!("“{}”", text.to_string().replace(['“', '”'], "\""))
 }
 
 /// Logs to stderr. `filter` says how much, such as `warn,rdd=info`.

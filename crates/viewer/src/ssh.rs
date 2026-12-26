@@ -102,7 +102,8 @@ fn arguments(user: &str, host: &Host) -> Result<[String; 8]> {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     ensure!(
         !user.is_empty() && user.chars().all(is_plain),
-        "“{user}” is not the short name of a macOS user"
+        "{} is not the short name of a macOS user",
+        mux::quoted(user)
     );
     let name = host.name.replace(|c| !is_plain(c), "-");
     // The name finds the user's settings and the host's key, as if they had typed it. The address works without MagicDNS.
