@@ -3,18 +3,18 @@
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io::{ErrorKind, Write},
-    mem,
     os::{
         fd::AsFd,
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use mac_sys::signature::Requirement;
+use mux::Refusals;
 use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
@@ -26,7 +26,6 @@ use tracing::{error, info, warn};
 
 /// Only after an error, such as too many open files.
 const RETRY: Duration = Duration::from_secs(1);
-const WARN_EVERY: Duration = Duration::from_secs(60);
 /// Signatures checked at a time. Others who connect meanwhile are turned away, and the agent connects again a second later.
 const CHECKS: usize = 32;
 /// Agents that send their log at a time: one for each user who is logged in, and one at the login page.
@@ -181,7 +180,9 @@ async fn take_logs(
     let refusals = Arc::new(Mutex::new(Refusals::default()));
     let warn = move |reason: &str| {
         let mut refusals = refusals.lock().unwrap_or_else(PoisonError::into_inner);
-        refusals.warn(reason);
+        if let Some(times) = refusals.count() {
+            warn!(times, "refused as the agent: {reason}");
+        }
     };
     let connected = Arc::new(Semaphore::new(LOGGING));
     loop {
@@ -236,37 +237,14 @@ async fn copy_log(stream: UnixStream, uid: u32, log: &Mutex<File>) -> Result<()>
     }
 }
 
-/// Warns at most once a minute, or any program on this Mac could fill the disk with the log.
-#[derive(Default)]
-struct Refusals {
-    said: Option<Instant>,
-    unsaid: u32,
-}
-
-impl Refusals {
-    /// How many there were since the last warning, if it is time for another.
-    fn count(&mut self) -> Option<u32> {
-        self.unsaid = self.unsaid.saturating_add(1);
-        if self.said.is_some_and(|at| at.elapsed() < WARN_EVERY) {
-            return None;
-        }
-        self.said = Some(Instant::now());
-        Some(mem::take(&mut self.unsaid))
-    }
-
-    fn warn(&mut self, reason: &str) {
-        if let Some(times) = self.count() {
-            warn!(times, "refused as the agent: {reason}");
-        }
-    }
-}
-
 /// Checks each agent beside the others, so that programs that connect again and again do not hold up the real one.
 async fn accept(listener: UnixListener, agents: Arc<Agents>) {
     let refusals = Arc::new(Mutex::new(Refusals::default()));
     let warn = move |reason: &str| {
         let mut refusals = refusals.lock().unwrap_or_else(PoisonError::into_inner);
-        refusals.warn(reason);
+        if let Some(times) = refusals.count() {
+            warn!(times, "refused as the agent: {reason}");
+        }
     };
     let checks = Arc::new(Semaphore::new(CHECKS));
     loop {
@@ -340,16 +318,6 @@ pub mod tests {
         assert!(log == expected, "{}", &log[..log.len().min(200)]);
         drop(agent);
         fs::remove_dir_all(&folder).unwrap();
-    }
-
-    #[test]
-    fn many_refusals_are_one_warning() {
-        let mut refusals = Refusals::default();
-        assert_eq!(refusals.count(), Some(1));
-        assert_eq!(refusals.count(), None);
-        assert_eq!(refusals.count(), None);
-        refusals.said = Instant::now().checked_sub(WARN_EVERY);
-        assert_eq!(refusals.count(), Some(3));
     }
 
     #[tokio::test]

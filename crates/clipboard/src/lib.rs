@@ -6,6 +6,7 @@ mod files;
 mod transfer;
 
 use std::{
+    collections::HashMap,
     env, fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
@@ -24,11 +25,15 @@ use bytes::Bytes;
 use mac_sys::clipboard::{
     Clipboard as Board, Contents as Found, Found as Pasted, Over, Wanted, wait,
 };
+use mux::Refusals;
 use proto::{Bulk, Clipboard as Message, Contents, Item, Large, Secret};
 use rustix::process::{Pid, test_kill_process};
 use tokio::{
     sync::{
-        mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel},
+        mpsc::{
+            Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, error::TrySendError,
+            unbounded_channel,
+        },
         watch,
     },
     task::spawn_blocking,
@@ -144,6 +149,10 @@ struct State {
     waiting: Option<(u64, mpsc::Sender<Secret>)>,
     /// What we send.
     sending: Option<(u64, Arc<Credit>)>,
+    /// What the other side may not have, while a thread waits to tell it so.
+    declined: Option<Declined>,
+    /// How often it was told so, for each reason.
+    refusals: HashMap<&'static str, Refusals>,
     /// What arrives or has arrived last.
     download: Option<Download>,
     /// The files from before that, which may still be in use.
@@ -179,6 +188,26 @@ struct Promised {
 struct Peer {
     messages: UnboundedSender<Message>,
     bulk: Sender<Bulk>,
+}
+
+/// The answer to a [`Message::Get`] that gets nothing.
+#[derive(Clone)]
+struct Declined {
+    transfer: u64,
+    to: Sender<Bulk>,
+}
+
+impl Declined {
+    fn is(&self, other: &Self) -> bool {
+        self.transfer == other.transfer && self.to.same_channel(&other.to)
+    }
+
+    fn answer(&self) -> Bulk {
+        Bulk::Done {
+            transfer: self.transfer,
+            whole: false,
+        }
+    }
 }
 
 /// A picture or files that an app has asked for.
@@ -285,6 +314,14 @@ impl State {
         if let Some(peer) = &self.peer {
             // Nobody listens only when the connection has just ended.
             let _ = peer.messages.send(message);
+        }
+    }
+
+    /// Logs that the other side got nothing, but not each time that it asks.
+    fn log_refusal(&mut self) {
+        let reason = refusal(self);
+        if let Some(times) = self.refusals.entry(reason).or_default().count() {
+            warn!(times, "gave nothing: {reason}");
         }
     }
 
@@ -792,7 +829,7 @@ impl Clipboard {
     /// Sends a picture or files that an app on the other side wants.
     fn give(self: &Arc<Self>, transfer: u64, number: u64, what: Large, credit: u64) {
         let credit = Credit::new(credit);
-        let (peer, allowed, dragged, private) = {
+        let (peer, dragged, private) = {
             let mut state = self.state();
             let private = self.shares_private && state.private_allowed();
             let Some(peer) = state.peer.clone() else {
@@ -804,28 +841,54 @@ impl Clipboard {
             if what == Large::Dragged {
                 let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
                 let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
-                (peer, dragged.is_some(), dragged, private)
+                if dragged.is_none() {
+                    return self.decline(&mut state, transfer, peer.bulk);
+                }
+                (peer, dragged, private)
             } else {
                 let offered = state.offered == Some(number.cast_signed());
                 let allowed = state.open && !state.busy && offered;
                 if !allowed {
-                    warn!(?what, "gave nothing: {}", refusal(&state));
+                    state.log_refusal();
+                    return self.decline(&mut state, transfer, peer.bulk);
                 }
-                state.busy |= allowed;
-                (peer, allowed, None, private)
+                state.busy = true;
+                (peer, None, private)
             }
         };
         let clipboard = self.clone();
         thread::spawn(move || {
-            let whole = allowed && {
-                let ours = match dragged {
-                    Some(paths) => Ok(Ours::Files(paths)),
-                    None => clipboard.read(number.cast_signed(), what, private),
-                };
-                clipboard.send(transfer, what, ours, &credit, &peer.bulk)
+            let ours = match dragged {
+                Some(paths) => Ok(Ours::Files(paths)),
+                None => clipboard.read(number.cast_signed(), what, private),
             };
+            let whole = clipboard.send(transfer, what, ours, &credit, &peer.bulk);
             // Nobody listens only when the connection has just ended.
             let _ = peer.bulk.blocking_send(Bulk::Done { transfer, whole });
+        });
+    }
+
+    /// Tells the other side that it gets nothing. If there is no room for that now, one thread waits for some, however often the
+    /// other side asks: it only waits for what it has asked for last.
+    fn decline(self: &Arc<Self>, state: &mut State, transfer: u64, to: Sender<Bulk>) {
+        let declined = Declined { transfer, to };
+        // Nobody listens only when the connection has just ended.
+        let Err(TrySendError::Full(_)) = declined.to.try_send(declined.answer()) else {
+            return;
+        };
+        // While there is one, a thread waits.
+        if state.declined.replace(declined.clone()).is_some() {
+            return;
+        }
+        let clipboard = self.clone();
+        thread::spawn(move || {
+            let mut next = Some(declined);
+            while let Some(declined) = next {
+                let _ = declined.to.blocking_send(declined.answer());
+                let mut state = clipboard.state();
+                state.declined.take_if(|it| it.is(&declined));
+                next = state.declined.clone();
+            }
         });
     }
 
@@ -958,7 +1021,7 @@ impl Clipboard {
                 return;
             };
             if !allowed || !offered {
-                warn!("gave nothing: {}", refusal(&state));
+                state.log_refusal();
                 // Nobody listens only when the connection has just ended.
                 let _ = peer.messages.send(Message::Text {
                     number,

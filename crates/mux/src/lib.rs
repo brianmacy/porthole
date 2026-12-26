@@ -2,6 +2,7 @@
 
 mod keys;
 mod lanes;
+mod refusals;
 mod session;
 mod window;
 
@@ -21,6 +22,7 @@ pub use lanes::{
     send_bulk, send_others, version, widen,
 };
 use proto::{HEADER, Message, header};
+pub use refusals::Refusals;
 use serde::{Serialize, de::DeserializeOwned};
 pub use session::{
     HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, before_lanes, host_config,
