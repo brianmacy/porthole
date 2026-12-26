@@ -77,5 +77,4 @@ zstd = { version = "0.14.5", default-features = false }
 
 # `panic` stays "unwind", so that a task that panics is an error for whoever waits for it, and the rest can clean up.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+panic = "unwind"
