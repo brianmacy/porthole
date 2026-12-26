@@ -545,6 +545,23 @@ mod tests {
         }
     }
 
+    /// As apps without support for HiDPI look on such a display: every row is there twice.
+    #[test]
+    fn scrolling_is_found_when_every_row_is_there_twice() {
+        let doubled = |scrolled: usize| {
+            let rows = text(scrolled);
+            let rows = rows.chunks(WIDTH * 4);
+            let twice = rows.flat_map(|row| [row, row]).take(HEIGHT);
+            twice.collect::<Vec<_>>().concat()
+        };
+        let mut pair = Pair::new();
+        pair.show(&doubled(100));
+        for scrolled in [112, 101, 90] {
+            let (sent, _) = pair.show(&doubled(scrolled)).unwrap();
+            assert!(sent.moved > sent.replaced, "{scrolled}: {sent:?}");
+        }
+    }
+
     #[test]
     fn damaged_changes_do_not_touch_the_picture() {
         let mut pair = Pair::new();

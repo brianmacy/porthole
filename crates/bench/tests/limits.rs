@@ -53,15 +53,15 @@ fn main() -> Result<()> {
     let key = || session.key().map(drop);
     let change = |change| session.change(change).map(drop);
     let limit = |calls, kilobytes| Limit { calls, kilobytes };
-    check(&session, "a key", 100, limit(200.0, 60.0), key)?;
+    check(&session, "a key", 100, limit(200.0, 34.0), key)?;
     let scroll = || change(Change::Scroll);
-    check(&session, "scrolling", 40, limit(800.0, 640.0), scroll)?;
+    check(&session, "scrolling", 40, limit(200.0, 310.0), scroll)?;
     let switch = || change(Change::Switch);
     check(
         &session,
         "switching windows",
         20,
-        limit(800.0, 670.0),
+        limit(800.0, 520.0),
         switch,
     )?;
     for (count, way) in [Way::ToHost, Way::ToViewer].into_iter().enumerate() {

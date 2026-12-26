@@ -9,7 +9,8 @@
 
 1. **The normal path sends exactly what changed, without loss.** The host compares frames in 32x32 tiles, compresses the
    changed ones with zstd level 1, and sends them. This covers typing, the text cursor, menus and switching windows.
-2. **Scrolling is sent as "this area moved" plus the new strip.** The host finds the distance by itself.
+2. **Scrolling is sent as "this area moved" plus the new strip.** The host finds the distance by itself, from
+   pairs of rows, since every single row is there twice where an app does not support HiDPI (added 2026-12-26).
 3. **Video (HEVC) is only for changes that are too big for the connection,** such as playing a video, dragging a large
    window, or switching windows on a slow WAN. The exact pixels follow once the picture settles.
 4. **When we use video, we use normal rate control tuned for speed, not Apple's low-latency mode,** which is slower.

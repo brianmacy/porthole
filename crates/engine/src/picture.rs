@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    mem,
     ops::Range,
 };
 
@@ -259,6 +260,18 @@ impl Grid {
         tiles
     }
 
+    /// A number for each row of a column of tiles together with the one above, unless both have a single color. Together, because an
+    /// app without support for HiDPI shows every row twice.
+    fn pairs<'a>(&self, frame: &'a Frame<'_>, x: usize) -> impl Iterator<Item = (usize, u64)> + 'a {
+        let mut above = None;
+        (0..self.height).filter_map(move |y| {
+            let this = row_hash(frame.row(x, y, TILE));
+            let pair = (mem::replace(&mut above, this), this);
+            let number = |hash: Option<u64>| hash.unwrap_or(0);
+            (pair != (None, None)).then(|| (y, number(pair.0).rotate_left(1) ^ number(pair.1)))
+        })
+    }
+
     /// How many rows further down `before` had what `now` shows in `tiles`. `None` if nothing scrolled.
     pub fn scrolled(&self, now: &Frame<'_>, before: &Frame<'_>, tiles: &[usize]) -> Option<isize> {
         let mut columns: HashMap<usize, usize> = HashMap::new();
@@ -271,19 +284,17 @@ impl Grid {
         let mut columns: Vec<_> = columns.into_iter().map(|(x, count)| (count, x)).collect();
         columns.sort_unstable_by(|a, b| b.cmp(a));
         let mut votes: HashMap<isize, usize> = HashMap::new();
+        let mut rows: HashMap<u64, Option<usize>> = HashMap::with_capacity(self.height);
         for (_, x) in columns.into_iter().take(SCROLL_COLUMNS) {
-            let mut rows: HashMap<u64, Option<usize>> = HashMap::new();
-            for y in 0..self.height {
-                if let Some(hash) = row_hash(before.row(x, y, TILE)) {
-                    // A row that occurs twice does not say where it went.
-                    rows.entry(hash)
-                        .and_modify(|y| *y = None)
-                        .or_insert(Some(y));
-                }
+            rows.clear();
+            for (y, hash) in self.pairs(before, x) {
+                // Rows that occur twice do not say where they went.
+                rows.entry(hash)
+                    .and_modify(|y| *y = None)
+                    .or_insert(Some(y));
             }
-            for y in 0..self.height {
-                let from = row_hash(now.row(x, y, TILE)).and_then(|hash| *rows.get(&hash)?);
-                if let Some(from) = from {
+            for (y, hash) in self.pairs(now, x) {
+                if let Some(from) = rows.get(&hash).copied().flatten() {
                     *votes.entry(from as isize - y as isize).or_default() += 1;
                 }
             }
