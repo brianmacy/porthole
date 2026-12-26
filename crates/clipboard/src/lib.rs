@@ -21,7 +21,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use bytes::Bytes;
 use mac_sys::clipboard::{
     Clipboard as Board, Contents as Found, Found as Pasted, Over, Wanted, wait,
 };
@@ -43,7 +42,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     files::Packed,
-    transfer::{Credit, Incoming, Outgoing, Pieces, WINDOW},
+    transfer::{Credit, FIRST, Incoming, Outgoing, Pieces},
 };
 
 /// How often to look for something new. macOS does not tell.
@@ -726,7 +725,7 @@ impl Clipboard {
             transfer,
             number,
             what,
-            credit: WINDOW,
+            credit: FIRST,
         };
         state.peer.as_ref()?.messages.send(get).ok()?;
         let (send, pieces) = mpsc::channel();
@@ -736,8 +735,8 @@ impl Clipboard {
             what,
             pieces: Some(Pieces {
                 send,
-                left: WINDOW,
-                credit: WINDOW,
+                left: FIRST,
+                credit: FIRST,
             }),
             waiting: 0,
             refused: None,
@@ -778,15 +777,7 @@ impl Clipboard {
             }
             state.tell(Message::More { transfer, credit });
         };
-        let mut from = Incoming {
-            pieces,
-            piece: Bytes::new(),
-            read: 0,
-            before: 0,
-            credit: WINDOW,
-            ended: false,
-            more,
-        };
+        let mut from = Incoming::new(pieces, more);
         let mut unpack = |folder: Arc<Folder>, files, prepared| {
             let known = |bytes| total.store(bytes, Ordering::Relaxed);
             let paths = files::unpack(&mut from, &folder.0, files, prepared, known)?;

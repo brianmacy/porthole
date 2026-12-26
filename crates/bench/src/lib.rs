@@ -11,7 +11,7 @@ use std::{
     process,
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicU32, Ordering},
         mpsc as blocking,
     },
     thread,
@@ -19,7 +19,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clipboard::Clipboard;
+use clipboard::{Clipboard, Connection, Progress};
 use engine::Rect;
 use mac_sys::{
     clipboard::Clipboard as Board,
@@ -30,8 +30,7 @@ use mac_sys::{
 };
 use mux::{Buffered, HOST_NAME, Keys, Side, Socket, Transport};
 use proto::{
-    Bulk, Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Secret, Size, ToAgent,
-    ToViewer,
+    Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Secret, Size, ToAgent, ToViewer,
 };
 use quinn::Endpoint;
 use rd_agent::{Outgoing, Pipeline, Report};
@@ -58,8 +57,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 struct Log {
     seen: Mutex<Events>,
     changed: Condvar,
-    /// Large contents that have arrived at the host, in bytes.
-    bulk: AtomicU64,
     /// Seconds that drawing the screen took, which macOS and the apps do in the product.
     drawing: Mutex<f64>,
 }
@@ -78,6 +75,8 @@ struct Events {
     texts: Vec<f64>,
     /// Mouse moves that reached the host.
     moves: u32,
+    /// When a file was whole on the other side.
+    files: Vec<f64>,
 }
 
 impl Log {
@@ -158,13 +157,21 @@ impl Canvas for Watching {
     }
 }
 
-/// Instead of the viewer's window.
-struct Ears(Arc<Log>);
+/// Instead of the viewer's window. What is dragged on the host is dropped here at once.
+struct Ears(Arc<Log>, Arc<Clipboard>);
 
 impl Listener for Ears {
     fn clipboard_ready(&self) {}
 
-    fn dragged(&self, _: u64, _: &[proto::Item]) {}
+    fn dragged(&self, number: u64, items: &[proto::Item]) {
+        let (log, clipboard, files) = (self.0.clone(), self.1.clone(), items.len());
+        thread::spawn(
+            move || match clipboard.fetch_dragged(number, files, 0, |_| Ok(())) {
+                Ok(()) => log.add(|events| events.files.push(mac_sys::now())),
+                Err(e) => eprintln!("the file did not arrive: {e:#}"),
+            },
+        );
+    }
 
     fn refused(&self) {}
 
@@ -197,7 +204,8 @@ pub struct Session {
     acts: blocking::Sender<Act>,
     /// What the viewer's clipboard sends.
     copied: mpsc::UnboundedSender<Message>,
-    bulk: mpsc::Sender<Bulk>,
+    /// The clipboards of the viewer and the host.
+    clipboards: [Arc<Connection>; 2],
     pointer: watch::Sender<Option<Cursor>>,
     /// Why the session ended, if it did.
     ended: Arc<Mutex<Option<String>>>,
@@ -206,7 +214,8 @@ pub struct Session {
     /// The last one of it has to go on the main thread.
     /// The viewer's clipboard, which no other program knows.
     board: Board,
-    _shared: Arc<Clipboard>,
+    /// The viewer's and the host's.
+    shared: [Arc<Clipboard>; 2],
     /// Both sides end when it goes.
     stop: Option<watch::Sender<()>>,
     sides: Vec<thread::JoinHandle<()>>,
@@ -264,6 +273,7 @@ async fn host(
     log: Arc<Log>,
     (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
     outgoing: impl FnOnce(mpsc::UnboundedReceiver<proto::Update>) -> Outgoing,
+    clipboard: Arc<Connection>,
 ) -> Result<()> {
     let socket = UnixStream::connect(socket).await?;
     mux::widen(&socket)?;
@@ -296,9 +306,19 @@ async fn host(
                 ToAgent::Clipboard(Message::Text { .. }) => {
                     log.add(|events| events.texts.push(mac_sys::now()));
                 }
-                ToAgent::Bulk(Bulk::Piece { bytes, .. }) => {
-                    log.bulk.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                ToAgent::Clipboard(Message::Drag { number, items }) => {
+                    let dragged = clipboard.receive_drag(number, &items)?;
+                    let (clipboard, log) = (clipboard.clone(), log.clone());
+                    tokio::spawn(async move {
+                        if clipboard.fetch(&dragged).await {
+                            log.add(|events| events.files.push(mac_sys::now()));
+                        }
+                    });
                 }
+                ToAgent::Clipboard(
+                    message @ (Message::Get { .. } | Message::More { .. } | Message::Stop { .. }),
+                ) => clipboard.receive(message),
+                ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(()),
                 _ => {}
             }
@@ -319,10 +339,11 @@ async fn viewer(
     folder: PathBuf,
     size: Size,
     canvas: Watching,
-    (clipboard, copied, bulk): (
-        clipboard::Connection,
+    (shared, clipboard, copied, bulk): (
+        Arc<Clipboard>,
+        Arc<Connection>,
         mpsc::UnboundedReceiver<Message>,
-        mpsc::Receiver<Bulk>,
+        mpsc::Receiver<proto::Bulk>,
     ),
     mut input: mpsc::UnboundedReceiver<Event>,
 ) -> Result<()> {
@@ -336,7 +357,7 @@ async fn viewer(
     mux::write(&mut to_host, &FromViewer::Hello { version, size }).await?;
     let welcome = mux::read::<ToViewer>(&mut from_host).await?;
     ensure!(welcome == ToViewer::Welcome { size }, "{welcome:?}");
-    let ears = Ears(canvas.log.clone());
+    let ears = Ears(canvas.log.clone(), shared);
     let canvas = Arc::new(tokio::sync::Mutex::new(canvas));
     let streams = Streams {
         connection: &connection,
@@ -344,7 +365,13 @@ async fn viewer(
         from_host,
     };
     streams
-        .run(size, &canvas, &ears, (&clipboard, copied, bulk), &mut input)
+        .run(
+            size,
+            &canvas,
+            &ears,
+            (&*clipboard, copied, bulk),
+            &mut input,
+        )
         .await
 }
 
@@ -388,9 +415,12 @@ impl Session {
 
         let (open, opened) = oneshot::channel();
         let (pointer, pointers) = watch::channel(None);
-        // Nothing comes from the host's clipboard.
-        let (_, copied) = mpsc::unbounded_channel();
-        let (_, bulk) = mpsc::channel(1);
+        // Never looked at, and no other program knows them.
+        let name = |side| format!("porthole-bench-{}-{number}-{side}", process::id());
+        let there_shared = Clipboard::new(Board::named(&name("host")), false);
+        let (there_clipboard, copied, bulk) = there_shared.connect();
+        there_clipboard.open(false);
+        let there_clipboard = Arc::new(there_clipboard);
         let (_, lines) = mpsc::unbounded_channel();
         let outgoing = move |updates| Outgoing {
             updates,
@@ -404,6 +434,7 @@ impl Session {
         let (stop, stopped) = watch::channel(());
         let host = {
             let (socket, log, acts) = (folder.join("agent.sock"), log.clone(), acts.clone());
+            let clipboard = there_clipboard.clone();
             let (done, handle, mut stopped) =
                 (end("the host"), there.handle().clone(), stopped.clone());
             // Its future stays on one thread, as in the product.
@@ -411,7 +442,7 @@ impl Session {
                 mux::hurry();
                 handle.block_on(async {
                     tokio::select! {
-                        result = host(socket, log, (acts, todo), outgoing) => done(result),
+                        result = host(socket, log, (acts, todo), outgoing, clipboard) => done(result),
                         _ = stopped.changed() => {}
                     }
                 });
@@ -424,21 +455,30 @@ impl Session {
             seen: Seen::default(),
             log: log.clone(),
         };
-        // Never looked at, and no other program knows it.
-        let name = format!("porthole-bench-{}-{number}", process::id());
-        let board = Board::named(&name);
-        let shared = Clipboard::new(Board::named(&name), false);
-        let (clipboard, _, _) = shared.connect();
+        let board = Board::named(&name("viewer"));
+        let shared = Clipboard::new(Board::named(&name("viewer")), false);
+        let (clipboard, mut its_own, pieces) = shared.connect();
         clipboard.open(false);
+        let clipboard = Arc::new(clipboard);
         let (copied, from_clipboard) = mpsc::unbounded_channel();
-        let (bulk, pieces) = mpsc::channel(4);
+        // Between them comes what the measurements send.
+        here.spawn({
+            let copied = copied.clone();
+            async move {
+                while let Some(message) = its_own.recv().await {
+                    if copied.send(message).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
         let (input, events) = mpsc::unbounded_channel();
         let watching = viewer(
             (address, transport),
             folder.clone(),
             size,
             canvas,
-            (clipboard, from_clipboard, pieces),
+            (shared.clone(), clipboard.clone(), from_clipboard, pieces),
             events,
         );
         let viewer = {
@@ -459,12 +499,12 @@ impl Session {
             input,
             acts,
             copied,
-            bulk,
+            clipboards: [clipboard, there_clipboard],
             pointer,
             ended,
             _open: open,
             board,
-            _shared: shared,
+            shared: [shared, there_shared],
             stop: Some(stop),
             sides: vec![host, viewer],
             runtimes,
@@ -595,23 +635,33 @@ impl Session {
         })
     }
 
-    /// Copies files to the host for as long as the returned value lives.
-    pub fn copy_files(&self) -> Copying {
-        let bulk = self.bulk.clone();
-        let (running, stop) = watch::channel(());
-        thread::spawn(move || {
-            let piece = Bulk::Piece {
-                transfer: 1,
-                bytes: vec![7; Bulk::MAX_PIECE].into(),
-            };
-            while stop.has_changed().is_ok() && bulk.blocking_send(piece.clone()).is_ok() {}
+    /// Drags a file of so many bytes from one side to the other, and drops it there.
+    pub fn send_file(&self, way: Way, bytes: u64) -> Result<()> {
+        let path = self.folder.join(format!("file of {bytes}"));
+        fs::File::create(&path)?.set_len(bytes)?;
+        let clipboard = &self.clipboards[way as usize];
+        let known = self.runtimes[way as usize].block_on(async {
+            clipboard.settled().await;
+            clipboard.drag(vec![path]).await
         });
-        Copying { _running: running }
+        ensure!(known, "nothing was dragged");
+        Ok(())
     }
 
-    /// Bytes of files that the host has got until now.
-    pub fn copied(&self) -> u64 {
-        self.log.bulk.load(Ordering::Relaxed)
+    /// Waits until so many files are whole on the other side.
+    pub fn files(&self, count: usize) -> Result<()> {
+        self.wait("the file", |events| {
+            (events.files.len() >= count).then_some(())
+        })
+    }
+
+    /// How many bytes of the file have arrived until now.
+    pub fn arrived(&self, way: Way) -> u64 {
+        let receives = &self.shared[1 - way as usize];
+        match *receives.progress().borrow() {
+            Some(Progress::Moving { done, .. }) => done,
+            _ => 0,
+        }
     }
 
     /// What `work` uses.
@@ -637,9 +687,13 @@ impl Session {
     }
 }
 
-/// Files on their way.
-pub struct Copying {
-    _running: watch::Sender<()>,
+/// Which way a file goes.
+#[derive(Debug, Clone, Copy)]
+pub enum Way {
+    /// From the viewer.
+    ToHost,
+    /// From the host.
+    ToViewer,
 }
 
 /// What some work has cost viewer, daemon and agent together.

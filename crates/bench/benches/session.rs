@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
-use bench::{Change, Cost, Road, Session, Setup};
+use bench::{Change, Cost, Road, Session, Setup, Way};
 
 /// What a window on a 27-inch display has.
 const SIZE: (u16, u16) = (2560, 1440);
@@ -29,6 +29,21 @@ const LOSSY: Road = Road {
     loses_every: 50,
     ..AWAY
 };
+
+/// A slow uplink: 10 Mbit/s, 20 ms there and back.
+const SLOW: Road = Road {
+    speed: 10e6 / 8.0,
+    delay: Duration::from_millis(10),
+    loses_every: 0,
+};
+/// Fast, but far away: 200 Mbit/s, 100 ms there and back.
+const FAR: Road = Road {
+    speed: 200e6 / 8.0,
+    delay: Duration::from_millis(50),
+    loses_every: 0,
+};
+/// More than arrives during a measurement.
+const ENDLESS: u64 = 4 << 30;
 
 /// Median, 95th percentile and maximum, in milliseconds.
 fn summary(mut seconds: Vec<f64>) -> String {
@@ -173,12 +188,9 @@ fn texts(road: Road, what: &str) -> Result<()> {
 
 fn from_away() -> Result<()> {
     text_before(AWAY)?;
-    let mut copying = None;
-    away(AWAY, "copying files to the host", |session| {
-        copying = Some(session.copy_files());
-        Ok(())
+    away(AWAY, "copying a file to the host", |session| {
+        session.send_file(Way::ToHost, ENDLESS)
     })?;
-    drop(copying);
     let session = Session::start(Setup {
         road: Some(AWAY),
         ..HERE
@@ -199,10 +211,80 @@ fn from_away() -> Result<()> {
     Ok(())
 }
 
+/// Keys while a file is on its way, and how fast files are.
+fn files() -> Result<()> {
+    let start = |road| {
+        let road = Some(road);
+        Session::start(Setup { road, ..HERE })
+    };
+    println!("  10 Mbit/s, 20 ms there and back");
+    for (what, way) in [
+        ("nothing else", None),
+        ("a file to the host", Some(Way::ToHost)),
+        ("a file from the host", Some(Way::ToViewer)),
+    ] {
+        let session = start(SLOW)?;
+        if let Some(way) = way {
+            session.send_file(way, ENDLESS)?;
+            // It has found its speed by then.
+            thread::sleep(Duration::from_secs(3));
+        }
+        let files = || way.map_or(0, |way| session.arrived(way));
+        let before = files();
+        let started = Instant::now();
+        let (mut arrived, mut shown) = (Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let (there, back) = session.key()?;
+            arrived.push(there);
+            shown.push(back);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let speed = (files() - before) as f64 / started.elapsed().as_secs_f64();
+        delay(&format!("key press to the app, {what}"), arrived);
+        delay("  to the changed pixel", shown);
+        println!("  meanwhile {:.2} MB/s of files", speed / 1e6);
+    }
+    for (what, road, bytes) in [
+        ("10 Mbit/s, 20 ms", SLOW, 5_000_000),
+        ("200 Mbit/s, 100 ms", FAR, 100_000_000),
+    ] {
+        for way in [Way::ToHost, Way::ToViewer] {
+            let session = start(road)?;
+            let started = Instant::now();
+            session.send_file(way, bytes)?;
+            session.files(1)?;
+            let speed = bytes as f64 / started.elapsed().as_secs_f64() / 1e6;
+            println!("a file, {what}, {way:?}: {speed:.2} MB/s");
+        }
+    }
+    println!("  50 Mbit/s, 20 ms there and back, a video of 1280x720 at 30 Hz");
+    for (what, way) in [
+        ("nothing else", None),
+        ("a file from the host", Some(Way::ToViewer)),
+    ] {
+        let session = start(Road {
+            loses_every: 0,
+            ..AWAY
+        })?;
+        if let Some(way) = way {
+            session.send_file(way, ENDLESS)?;
+            thread::sleep(Duration::from_secs(1));
+        }
+        let files = || way.map_or(0, |way| session.arrived(way));
+        let before = files();
+        let started = Instant::now();
+        let shown = session.changes(Change::Video, 150, 30.0)?;
+        let speed = (files() - before) as f64 / started.elapsed().as_secs_f64();
+        delay(&format!("video, to its display, {what}"), shown);
+        println!("  meanwhile {:.2} MB/s of files", speed / 1e6);
+    }
+    Ok(())
+}
+
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 5] = [
+const PARTS: [Part; 6] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -219,6 +301,7 @@ const PARTS: [Part; 5] = [
         texts(AWAY, "0.2% loss")?;
         texts(LOSSY, "2% loss")
     }),
+    ("files", "Files between the Macs", files),
 ];
 
 fn main() -> Result<()> {

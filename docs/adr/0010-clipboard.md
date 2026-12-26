@@ -38,8 +38,10 @@
 ### Pictures and files
 
 1. **They never hold up keys or the screen.** They have QUIC streams of their own, which send only when nothing else wants to. The side
-   that pastes asks for 1 MiB at a time and for more as it uses it, so neither side has to keep more than that in memory or believe
-   the other about sizes.
+   that pastes asks for a part at a time and for more as it uses it, so neither side has to keep more than 1.3 MB in memory or
+   believe the other about sizes. How much it asks for follows how fast the data comes and how soon the other side answers: enough
+   to keep the connection busy, and about 30 ms more. What already waits in the network is in front of the next key, whatever its
+   priority. Until 0.1.10 it was always 1 MiB.
 2. **An app that pastes waits for at most 115 s.** macOS gives up after 120 s, and Finder cannot do anything else until then. Larger
    files go on arriving after that, the title of Porthole's window shows how far they are, and then says to paste again, which works
    at once. Porthole itself goes on working while it waits.
