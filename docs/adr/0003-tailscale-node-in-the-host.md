@@ -65,8 +65,9 @@ Upstream accepts code only from Tailscale's employees for now, so the fork is wh
 branch goes away.
 
 Versions are upstream's number and the number of our release on top of it, such as `0.8.0+brianmacy.1`. The node reports that to
-Tailscale, and the release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The tag has no `v` in front, because
-upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
+Tailscale. Since `0.8.0+brianmacy.36` it also reports the version of macOS, the Mac's model, and that its keys are not stored
+encrypted, for a tailnet's device posture rules. The release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The
+tag has no `v` in front, because upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
 raise the version there, tag it, and change the tag here. To try a change before that, build with
 `--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`, always after the subcommand, because
 `cargo clippy` ignores it before. If the fork already has the next version, run `cargo update tailscale` with the same `--config` first, and again after
