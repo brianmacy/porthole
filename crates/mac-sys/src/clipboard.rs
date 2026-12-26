@@ -269,6 +269,12 @@ impl Clipboard {
         Self::new(Some(name.into()))
     }
 
+    /// Behaves as on macOS 26, which cannot tell what Universal Clipboard has brought. For tests.
+    pub fn that_cannot_tell(mut self) -> Self {
+        self.service = Err(anyhow!("as on macOS 26"));
+        self
+    }
+
     /// The one with what the user drags. macOS lets every program read it.
     pub fn dragged() -> Self {
         // SAFETY: an immutable string constant exported by AppKit.
