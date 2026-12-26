@@ -14,6 +14,7 @@
 3. **Video (HEVC) is only for changes that are too big for the connection,** such as playing a video, dragging a large
    window, or switching windows on a slow WAN. The exact pixels follow once the picture settles.
 4. **When we use video, we use normal rate control tuned for speed, not Apple's low-latency mode,** which is slower.
+   Since 2026-12-26 that means a constant bit rate, see the design below.
 5. **The exact path moves from M2 to M1 and comes before video.** It is both faster and simpler.
 6. **A big change travels in pieces** (added 2026-12-14). Each takes the connection about 50 ms, and the viewer shows it as
    soon as it arrives. In the first real sessions 4.1 MB went out as one change, and the window stood still for 5.8 s.
@@ -81,6 +82,64 @@ Normal mode needs `RealTime` off. With it on, single changes took 16 ms instead 
 when asked. After a loss without one, the HEVC decoder refuses the next frame, so the viewer notices.
 
 Letting macOS deliver video-format frames instead of BGRA would save about 0.6 ms at 1440p. Comparing needs BGRA.
+
+## Video: the design (2026-12-26, not built yet)
+
+**Today,** a video of 1280x720 at 30 Hz over 50 Mbit/s, 20 ms there and back and 0.2% loss, reaches its display after 205 ms (p50) and
+368 ms (p95), exact and in pieces. **Goal:** under 80 and 150 ms, and keys no slower than today.
+
+**Measured** on an M1 Max with drawn pictures like film, one run each, at 40 Mbit/s unless named. The median, and in brackets p95:
+
+| | |
+|---|---|
+| Encode 1280x720, `ConstantBitRate` | 5.3 ms (5.8) |
+| Decode 1280x720 | 3.1 ms (3.9) |
+| Processor time to encode one | 0.7 to 1.7 ms; the exact way costs the host and the viewer 33 ms together |
+| Part of the captured picture, without a copy of ours | encoded 0.8 ms sooner than with one, for 0.8 ms more processor time |
+| First encoder of a process, and its first picture | about 100 ms, then 45 ms |
+
+Whether the size of the pictures follows the connection decides more than the time to encode them. From 40 to 8 Mbit/s and back:
+
+| Control | Encode | What it did |
+|---|---|---|
+| `AverageBitRate` | 3.8 ms | **stayed at 40** for all 60 pictures; every second one was over twice as big as the next |
+| the same with `DataRateLimits` | 4.1 ms | followed after 6 pictures, then sent next to nothing for several; used only 70% of the rate |
+| the same with `RealTime` | 13.5 ms | followed after 2 |
+| **`ConstantBitRate`** | **5.3 ms** | **followed after 2; even sizes; for 10 pictures up to 40% over a rate that rose** |
+| a new encoder at each change | 3.8 ms | followed at once, for 40 ms and a complete picture each time |
+| our own QP for each picture | 4.0 ms | not supported; it was ignored |
+| low-latency mode | 11.1 ms | never used more than 13 Mbit/s |
+
+So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
+
+1. **When.** Exact pixels stay the rule, and on a fast network video never starts. If changes were left over for 200 ms, and tiles that
+   changed in most pictures of the last 300 ms cause most of them, the rectangle around those becomes the video: one at a time, at least
+   256x256, even coordinates. It ends when exact pixels would fit again, or when nothing in it has changed for 250 ms.
+   The encoder is made on another thread, and exact pieces go on until its first picture is there.
+2. **Bit rate:** 80% of the connection's speed. The speed that `Flow` measures now won't do: it counts the way there and back as time to
+   send. For 30 small pictures a second, that leaves the video 20% of the connection at a delay of 20 ms, and nothing at 27 (calculated).
+   For pictures of at least 64 KB, `Flow` will take the size by the time beyond the shortest delay instead. That has to hold in its
+   simulated connection, with speeds that change, before anything is built on it.
+3. **Only the newest picture waits,** and it is encoded only while `Flow` has room, as today. So nothing queues up.
+4. **On the way:** a new message with sequence number, area, whether it is a complete picture, and the HEVC data. Same lane and numbers as
+   updates, so order, confirmation and `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. The
+   daemon tells the agent whether the viewer knows video; with a peer that speaks 7, everything stays exact.
+5. **No stream for each picture yet.** Leaving out a late one breaks all that follow until the next complete picture, which is as big as an
+   ordinary one or bigger and has to be asked for first. Waiting for a lost packet takes about one trip there and back. Measured with 1% loss
+   and 100 ms before we decide otherwise.
+6. **Viewer:** every picture is decoded, and drawn from the decoder's surface without a copy. If decoding fails, the viewer says so, and the
+   host stays with exact pixels for the rest of the session. Sizes are checked before decoding, and the message is fuzzed.
+7. **Exact again.** The host marks the area's tiles as unknown at the viewer. An unknown tile never counts as equal and is never the source of
+   a scroll. When the video ends, they go out exact, in the usual pieces, and the fingerprints have to match.
+8. **No hardware encoder,** as in some virtual machines: exact pixels, as today. There is no H.264.
+
+**Expected** at 50 Mbit/s and 20 ms: compare 1, encode 5, send 167 KB 27, way 10, decode 3, between the processes 1, together **about 47 ms**,
+before the display's turn. Sending is the largest part, and a lower rate shortens it.
+
+**The price:** colored text inside a video area is blurred until it stands still, since HEVC as we use it halves the resolution of color.
+
+**Steps,** each with its tests: `Flow`'s speed; encoder and decoder in `mac-sys`; choosing the area and unknown tiles; message, version 8 and
+viewer; the benchmark before and after, and limits in CI for copies, memory and calls.
 
 ## Not tested
 
