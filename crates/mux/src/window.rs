@@ -10,13 +10,47 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use quinn::{
     Connection,
     congestion::{Controller, ControllerFactory, ControllerMetrics, CubicConfig},
 };
+
+/// A connection is full when answers take this much longer than the quickest one.
+const FULL: Duration = Duration::from_millis(40);
+/// Or when more than one of so many bytes is lost.
+const ONE_OF: u64 = 33;
+/// What was lost longer ago than this many confirmed bytes counts half, and so on.
+const MEMORY: u64 = 1 << 20;
+
+/// Whether losses mean that the connection is full. On wireless networks a few are lost anyway, and going slower does not help.
+#[derive(Clone, Default)]
+struct Losses {
+    arrived: u64,
+    lost: u64,
+    /// Whether datagrams wait somewhere in the network.
+    waits: bool,
+}
+
+impl Losses {
+    fn arrived(&mut self, bytes: u64, waits: bool) {
+        self.arrived += bytes;
+        self.waits = waits;
+        if self.arrived > MEMORY {
+            self.arrived /= 2;
+            self.lost /= 2;
+        }
+    }
+
+    /// `true` if the connection has to slow down because of these.
+    fn lost(&mut self, bytes: u64) -> bool {
+        self.lost += bytes;
+        // As if a part of the memory had arrived before, so that the first loss does not count for much.
+        self.waits || self.lost > (self.arrived + MEMORY / 4) / ONE_OF
+    }
+}
 
 /// Says that something urgent is about to be written.
 #[derive(Clone, Default)]
@@ -50,12 +84,14 @@ impl ControllerFactory for WithRoom {
             inner: self.0.clone().build(now, mtu),
             mtu: mtu.into(),
             urgent: Urgent::default(),
+            losses: Losses::default(),
         })
     }
 }
 
 struct Stretched {
     inner: Box<dyn Controller>,
+    losses: Losses,
     mtu: u64,
     urgent: Urgent,
 }
@@ -73,6 +109,7 @@ impl Controller for Stretched {
         app_limited: bool,
         rtt: &quinn_proto::RttEstimator,
     ) {
+        self.losses.arrived(bytes, rtt.get() > rtt.min() + FULL);
         self.inner.on_ack(now, sent, bytes, app_limited, rtt);
     }
 
@@ -94,8 +131,12 @@ impl Controller for Stretched {
         is_persistent_congestion: bool,
         lost_bytes: u64,
     ) {
-        self.inner
-            .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
+        // Without lost bytes, a router says that it is full.
+        let full = lost_bytes == 0 || self.losses.lost(lost_bytes);
+        if full || is_persistent_congestion {
+            self.inner
+                .on_congestion_event(now, sent, is_persistent_congestion, lost_bytes);
+        }
     }
 
     fn on_mtu_update(&mut self, mtu: u16) {
@@ -121,6 +162,7 @@ impl Controller for Stretched {
             inner: self.inner.clone_box(),
             mtu: self.mtu,
             urgent: self.urgent.clone(),
+            losses: self.losses.clone(),
         })
     }
 
@@ -135,7 +177,7 @@ impl Controller for Stretched {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, fs, iter, net::SocketAddr, process, time::Duration};
+    use std::{env, fs, iter, net::SocketAddr, process};
 
     use quinn_proto::{ConnectionHandle, DatagramEvent, Dir, Endpoint, EndpointConfig, StreamId};
 
@@ -380,11 +422,40 @@ mod tests {
     }
 
     #[test]
+    fn a_single_loss_does_not_shrink_the_window() {
+        let mut link = Link::full("single");
+        let before = link.window();
+        link.on_its_way.remove(0);
+        let later: Vec<_> = link.on_its_way.drain(3..5).collect();
+        link.arrive(&later);
+        assert!(link.viewer.connection().stats().path.lost_packets > 0);
+        assert!(link.window() >= before);
+    }
+
+    #[test]
+    fn few_losses_count_only_while_something_waits() {
+        const DATAGRAM: u64 = 1200;
+        let mut losses = Losses::default();
+        let mut slows = |every, waits| {
+            (1..=10_000_u64).any(|number| {
+                losses.arrived(DATAGRAM, waits);
+                number.is_multiple_of(every) && losses.lost(DATAGRAM)
+            })
+        };
+        assert!(!slows(100, false));
+        assert!(slows(100, true));
+        assert!(slows(20, false));
+        // It forgets them.
+        assert!(!slows(20_000, false));
+        assert!(!slows(100, false));
+    }
+
+    #[test]
     fn a_key_waits_while_the_window_has_shrunk_below_what_is_on_its_way() {
         let mut link = Link::full("loss");
         let before = link.window();
-        // The first is lost, which quinn sees once a later one is confirmed.
-        link.on_its_way.remove(0);
+        // The first ones are lost, which quinn sees once a later one is confirmed.
+        link.on_its_way.drain(..10);
         let later: Vec<_> = link.on_its_way.drain(3..5).collect();
         link.arrive(&later);
         let window = link.window();

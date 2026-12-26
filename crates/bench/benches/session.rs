@@ -46,13 +46,22 @@ const FAR: Road = Road {
 const ENDLESS: u64 = 4 << 30;
 
 /// Median, 95th percentile and maximum, in milliseconds.
-fn summary(mut seconds: Vec<f64>) -> String {
+fn summary(seconds: Vec<f64>) -> String {
+    with_percentile(95, seconds)
+}
+
+/// The same with the 99th percentile.
+fn tail(seconds: Vec<f64>) -> String {
+    with_percentile(99, seconds)
+}
+
+fn with_percentile(high: usize, mut seconds: Vec<f64>) -> String {
     seconds.sort_unstable_by(f64::total_cmp);
     let at = |percent: usize| {
         let index = (seconds.len() * percent / 100).min(seconds.len() - 1);
         seconds[index] * 1000.0
     };
-    format!("{:7.2} {:7.2} {:7.2}", at(50), at(95), at(100))
+    format!("{:7.2} {:7.2} {:7.2}", at(50), at(high), at(100))
 }
 
 fn delay(what: &str, seconds: Vec<f64>) {
@@ -281,10 +290,64 @@ fn files() -> Result<()> {
     Ok(())
 }
 
+/// Pictures from away, with and without losses.
+fn losses() -> Result<()> {
+    println!("{:46} {:>7} {:>7} {:>7}", "", "p50", "p99", "worst");
+    for loses_every in [0, 1000, 100] {
+        for delay in [20, 50, 100] {
+            let session = Session::start(Setup {
+                road: Some(Road {
+                    speed: AWAY.speed,
+                    delay: Duration::from_millis(delay / 2),
+                    loses_every,
+                }),
+                ..HERE
+            })?;
+            let share = 100.0 / loses_every.max(1) as f64 * f64::from(loses_every > 0);
+            let what = format!("{share}% loss, {delay} ms");
+            // It has found its speed by then.
+            session.changes(Change::Scroll, 120, 60.0)?;
+            let scrolled = session.changes(Change::Scroll, 600, 60.0)?;
+            println!("{:46} {} ms", format!("scrolling, {what}"), tail(scrolled));
+            let switched: Result<_> = (0..40).map(|_| session.change(Change::Switch)).collect();
+            println!("{:46} {} ms", "  switching windows", tail(switched?));
+        }
+    }
+    Ok(())
+}
+
+/// A connection that gets slower while it is used, as when a Mac leaves its network for a phone's.
+fn slower() -> Result<()> {
+    let session = Session::start(Setup {
+        road: Some(Road {
+            loses_every: 0,
+            ..AWAY
+        }),
+        ..HERE
+    })?;
+    let scroll = |what: &str, count| {
+        let shown = session.changes(Change::Scroll, count, 60.0)?;
+        delay(&format!("scrolling, {what}"), shown);
+        anyhow::Ok(())
+    };
+    scroll("50 Mbit/s", 300)?;
+    session.set_speed(SLOW.speed)?;
+    scroll("just after a change to 10 Mbit/s", 120)?;
+    scroll("later", 300)?;
+    session.send_file(Way::ToViewer, ENDLESS)?;
+    thread::sleep(Duration::from_secs(3));
+    let (arrived, shown) = keys(&session, 200)?;
+    delay("key press to the app, a file from the host", arrived);
+    delay("  to the changed pixel", shown);
+    session.set_speed(AWAY.speed)?;
+    scroll("with the file, just after a change to 50 Mbit/s", 120)?;
+    scroll("later", 300)
+}
+
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 6] = [
+const PARTS: [Part; 8] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -302,6 +365,12 @@ const PARTS: [Part; 6] = [
         texts(LOSSY, "2% loss")
     }),
     ("files", "Files between the Macs", files),
+    ("losses", "Pictures from away: 50 Mbit/s", losses),
+    (
+        "slower",
+        "A connection that changes: 20 ms there and back",
+        slower,
+    ),
 ];
 
 fn main() -> Result<()> {

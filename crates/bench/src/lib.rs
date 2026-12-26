@@ -43,6 +43,7 @@ use tokio::{
     task::spawn_blocking,
 };
 
+use crate::road::Speed;
 use crate::screen::{Screen, Seen, Shot};
 pub use crate::{road::Road, screen::Change};
 
@@ -207,6 +208,8 @@ pub struct Session {
     /// The clipboards of the viewer and the host.
     clipboards: [Arc<Connection>; 2],
     pointer: watch::Sender<Option<Cursor>>,
+    /// Of the road.
+    speed: Option<Speed>,
     /// Why the session ended, if it did.
     ended: Arc<Mutex<Option<String>>>,
     /// Kept until the end.
@@ -396,9 +399,12 @@ impl Session {
             let _inside = network.enter();
             rdd::serve_here(&folder, &settings)?
         };
-        let address = match setup.road {
-            Some(road) => network.block_on(road.open(address))?,
-            None => address,
+        let (address, speed) = match setup.road {
+            Some(road) => {
+                let (address, speed) = network.block_on(road.open(address))?;
+                (address, Some(speed))
+            }
+            None => (address, None),
         };
         let ended = Arc::new(Mutex::new(None));
         let end = |who: &'static str| {
@@ -501,6 +507,7 @@ impl Session {
             copied,
             clipboards: [clipboard, there_clipboard],
             pointer,
+            speed,
             ended,
             _open: open,
             board,
@@ -617,6 +624,12 @@ impl Session {
     /// How many mouse moves the host has got until now.
     pub fn moved(&self) -> u32 {
         self.log.events().moves
+    }
+
+    /// From now on the road has another speed, in bytes per second.
+    pub fn set_speed(&self, speed: f64) -> Result<()> {
+        self.speed.as_ref().context("no road")?.set(speed);
+        Ok(())
     }
 
     /// Text of the viewer's clipboard sets out for the host.
