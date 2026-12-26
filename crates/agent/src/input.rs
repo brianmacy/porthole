@@ -12,8 +12,59 @@ use proto::{Input, Secret, Size, UNLOCKS_WITHIN};
 use tracing::warn;
 use zeroize::{Zeroize, Zeroizing};
 
+/// What macOS gets to see. `modifiers` are the bits of `NSEventModifierFlags`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Played {
+    Key {
+        code: u16,
+        down: bool,
+        repeated: bool,
+        modifiers: u64,
+    },
+    Mouse {
+        what: Mouse,
+        at: (f64, f64),
+        clicks: u8,
+        modifiers: u64,
+    },
+    Scroll {
+        by: (i16, i16),
+        phase: u8,
+        momentum: u8,
+        modifiers: u64,
+    },
+}
+
+impl Played {
+    /// Does it on this Mac.
+    pub fn post(self) -> Result<()> {
+        match self {
+            Self::Key {
+                code,
+                down,
+                repeated,
+                modifiers,
+            } => input::key(code, down, repeated, modifiers),
+            Self::Mouse {
+                what,
+                at,
+                clicks,
+                modifiers,
+            } => input::mouse(what, at, clicks, modifiers),
+            Self::Scroll {
+                by: (x, y),
+                phase,
+                momentum,
+                modifiers,
+            } => input::scroll(x, y, phase, momentum, modifiers),
+        }
+    }
+}
+
 /// Remembers what is pressed, so that nothing stays pressed when the viewer goes away.
 pub struct Player {
+    /// Gets everything that is played. Not [`Played::post`] only in tests, which must not type on the Mac where they run.
+    post: Box<dyn Fn(Played) -> Result<()>>,
     display: u32,
     size: Size,
     held: Held,
@@ -22,8 +73,9 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(display: u32, size: Size) -> Self {
+    pub fn new(display: u32, size: Size, post: impl Fn(Played) -> Result<()> + 'static) -> Self {
         Self {
+            post: Box::new(post),
             display,
             size,
             held: Held::default(),
@@ -39,7 +91,7 @@ impl Player {
                 repeated,
             } => {
                 self.held.key(code, down);
-                input::key(code, down, repeated, self.held.modifiers())
+                self.key(code, down, repeated)
             }
             Input::Pointer { x, y } => {
                 let origin = display::origin(self.display);
@@ -61,9 +113,32 @@ impl Player {
                 y,
                 phase,
                 momentum,
-            } => input::scroll(x, y, phase, momentum, self.held.modifiers()),
+            } => (self.post)(Played::Scroll {
+                by: (x, y),
+                phase,
+                momentum,
+                modifiers: self.held.modifiers(),
+            }),
             Input::Release => self.release(),
         }
+    }
+
+    fn key(&self, code: u16, down: bool, repeated: bool) -> Result<()> {
+        (self.post)(Played::Key {
+            code,
+            down,
+            repeated,
+            modifiers: self.held.modifiers(),
+        })
+    }
+
+    fn mouse(&self, what: Mouse, clicks: u8) -> Result<()> {
+        (self.post)(Played::Mouse {
+            what,
+            at: self.pointer,
+            clicks,
+            modifiers: self.held.modifiers(),
+        })
     }
 
     /// Where the mouse is, in points on all displays together.
@@ -76,6 +151,11 @@ impl Player {
         !self.held.keys.is_empty() || !self.held.buttons.is_empty()
     }
 
+    /// Whether this key is pressed.
+    pub fn holds_key(&self, code: u16) -> bool {
+        self.held.keys.contains(&code)
+    }
+
     /// Whether this button is pressed.
     pub fn holds(&self, button: u8) -> bool {
         self.held.buttons.contains(&button)
@@ -84,13 +164,13 @@ impl Player {
     /// Moves the mouse to where it is, so that apps look at it once more.
     pub fn stay(&self) -> Result<()> {
         let what = self.held.button().map_or(Mouse::Move, Mouse::Drag);
-        input::mouse(what, self.pointer, 0, self.held.modifiers())
+        self.mouse(what, 0)
     }
 
     /// Presses and releases a key.
     pub fn tap(&self, code: u16) -> Result<()> {
-        input::key(code, true, false, self.held.modifiers())?;
-        input::key(code, false, false, self.held.modifiers())
+        self.key(code, true, false)?;
+        self.key(code, false, false)
     }
 
     /// Presses or releases a button where the mouse is.
@@ -102,16 +182,22 @@ impl Player {
             self.held.buttons.remove(&button);
             Mouse::Up(button)
         };
-        input::mouse(what, self.pointer, clicks, self.held.modifiers())
+        self.mouse(what, clicks)
     }
 
     /// Releases everything.
     pub fn release(&mut self) -> Result<()> {
-        while let Some(button) = self.held.button() {
+        self.release_except(None)
+    }
+
+    /// Releases everything but this button.
+    pub fn release_except(&mut self, kept: Option<u8>) -> Result<()> {
+        let buttons: Vec<_> = self.held.buttons.iter().copied().collect();
+        for button in buttons.into_iter().filter(|&it| Some(it) != kept) {
             self.button(button, false, 1)?;
         }
         while let Some(code) = self.held.keys.pop_first() {
-            input::key(code, false, false, self.held.modifiers())?;
+            self.key(code, false, false)?;
         }
         Ok(())
     }

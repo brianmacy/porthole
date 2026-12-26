@@ -149,6 +149,8 @@ struct State {
     waiting: Option<(u64, mpsc::Sender<Secret>)>,
     /// What we send.
     sending: Option<(u64, Arc<Credit>)>,
+    /// The transfer of files that the user has dropped on the other side, while it goes on.
+    dropping: Option<u64>,
     /// What the other side may not have, while a thread waits to tell it so.
     declined: Option<Declined>,
     /// How often it was told so, for each reason.
@@ -844,6 +846,7 @@ impl Clipboard {
                 if dragged.is_none() {
                     return self.decline(&mut state, transfer, peer.bulk);
                 }
+                state.dropping = Some(transfer);
                 (peer, dragged, private)
             } else {
                 let offered = state.offered == Some(number.cast_signed());
@@ -865,6 +868,7 @@ impl Clipboard {
             let whole = clipboard.send(transfer, what, ours, &credit, &peer.bulk);
             // Nobody listens only when the connection has just ended.
             let _ = peer.bulk.blocking_send(Bulk::Done { transfer, whole });
+            clipboard.state().dropping.take_if(|it| *it == transfer);
         });
     }
 
@@ -1131,6 +1135,11 @@ impl Connection {
     /// What is dragged has left the window, in either direction.
     pub fn end_drag(&self) {
         self.0.state().tell(Message::DragEnd);
+    }
+
+    /// Whether files that were dropped on the other side are still on their way there. Its mouse waits for them.
+    pub fn is_dropping(&self) -> bool {
+        self.0.state().dropping.is_some()
     }
 
     /// Prepares for files that the user drags on the other side, with something empty for each of them.

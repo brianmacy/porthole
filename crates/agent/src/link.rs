@@ -42,7 +42,7 @@ use tracing::{debug, info, warn};
 use crate::{
     guard::{self, Deadline},
     hands::{self, Act, Gate, Hands},
-    input::{Ended, Player, Typed},
+    input::{Ended, Played, Player, Typed},
     pipeline::Pipeline,
     report::Report,
     screen::Screen,
@@ -53,7 +53,7 @@ use crate::{
 const RETRY: Duration = Duration::from_secs(1);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
-/// What the user does while the hands are busy with files. If there is more, it waits in the daemon.
+/// What the user does while the hands are busy with a drag. If there is more, it waits in the daemon.
 const ACTS: usize = 4096;
 
 #[derive(Debug, Deserialize)]
@@ -287,7 +287,7 @@ async fn show(
         let _capture = spawn_blocking(move || screen.capture(display, handler)).await??;
         std::future::pending::<Result<End>>().await
     };
-    let mut hands = Hands::new(Player::new(display, size), carrier.clone());
+    let mut hands = Hands::new(Player::new(display, size, Played::post), carrier.clone());
     let pictures = pictures(
         size,
         &pipeline,

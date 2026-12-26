@@ -153,8 +153,8 @@ folders** that you copy in Finder.
 Drag files and folders from Finder into Porthole's window, and drop them on whatever takes files there: a Finder window, a folder, the Dock,
 an email. Or drag them out of the window, onto your own Mac. It always copies, and the originals stay.
 
-- **Into the window,** the drop waits until the files have arrived. The title shows how far they are. Until then the other Mac does
-  not react to your mouse and keyboard. Escape stops it.
+- **Into the window,** the drop waits until the files have arrived. The title shows how far they are. Until then you can type
+  there, but the mouse waits: a click only beeps. Escape stops it.
 - **Out of the window,** drag until the mouse is clearly outside, then drop. The app has to take promised files, as Finder, Mail and
   browsers do. Terminal does not.
 - It works only after you have logged in, and not if sharing the clipboard is switched off.

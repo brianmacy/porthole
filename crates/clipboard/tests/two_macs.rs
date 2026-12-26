@@ -150,7 +150,17 @@ async fn drag_both_ways() -> Result<()> {
         // Into the host.
         let dragged = b.receive_drag(number, &items)?;
         ensure!(fs::metadata(&dragged.paths()[0])?.len() == 0, "too early");
-        ensure!(b.fetch(&dragged).await, "nothing arrived");
+        ensure!(!a.is_dropping(), "nothing was dropped yet");
+        let seen = async {
+            while !a.is_dropping() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let (whole, ()) = tokio::join!(b.fetch(&dragged), seen);
+        ensure!(whole, "nothing arrived");
+        while a.is_dropping() {
+            tokio::task::yield_now().await;
+        }
         same(&paths[0], &dragged.paths()[0])?;
         same(&paths[1], &dragged.paths()[1])?;
         // Something else is dragged by now.

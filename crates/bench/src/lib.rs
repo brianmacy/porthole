@@ -166,6 +166,8 @@ impl Listener for Ears {
 
     fn dragged(&self, _: u64, _: &[proto::Item]) {}
 
+    fn refused(&self) {}
+
     fn pointer(&self, _: &Image) -> Result<()> {
         self.0.add(|events| events.pointers.push(mac_sys::now()));
         Ok(())

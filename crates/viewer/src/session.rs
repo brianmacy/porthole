@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clipboard::{Clipboard, Progress};
 use engine::Receiver;
 use mac_sys::{
+    app,
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
@@ -736,6 +737,8 @@ pub trait Listener {
     fn clipboard_ready(&self) -> impl Future<Output = ()> + Send;
     /// The user drags files on the host.
     fn dragged(&self, number: u64, items: &[proto::Item]);
+    /// The host does not do what the user has just done.
+    fn refused(&self);
     /// The mouse pointer looks like this from now on.
     fn pointer(&self, image: &Image) -> Result<()>;
 }
@@ -764,6 +767,10 @@ impl Listener for Front<'_> {
             let offer = offer(&self.sharing.clipboard, number, items);
             self.window.offer_files(Some(offer));
         }
+    }
+
+    fn refused(&self) {
+        app::beep();
     }
 
     fn pointer(&self, image: &Image) -> Result<()> {
@@ -857,7 +864,7 @@ impl Streams<'_> {
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
-            result = report(&lanes, confirmations, input, (clipboard, copied), size) => result,
+            result = report(&lanes, confirmations, input, (clipboard, copied), (size, listener)) => result,
             result = main.send(&mut to_host) => result,
             result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
             result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
@@ -1067,7 +1074,7 @@ async fn report(
         &clipboard::Connection,
         mpsc::UnboundedReceiver<proto::Clipboard>,
     ),
-    size: Size,
+    (size, listener): (Size, &impl Listener),
 ) -> Result<()> {
     let mut scrolled = Scrolled::default();
     let mut ahead = None;
@@ -1098,6 +1105,9 @@ async fn report(
                     }
                     event => event,
                 };
+                if event.as_ref().is_some_and(waits_for_drop) && clipboard.is_dropping() {
+                    listener.refused();
+                }
                 match event.and_then(|event| translate(event, size, &mut scrolled)) {
                     Some(input) => FromViewer::Input(input),
                     None => continue,
@@ -1112,6 +1122,14 @@ async fn report(
         // Never waits, so that text does not hold up the keys.
         to_host.push(Packed::new(&message))?;
     }
+}
+
+/// Whether the host does nothing for this while files that were dropped there are on their way.
+fn waits_for_drop(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Button { down: true, .. } | Event::FilesDropped
+    )
 }
 
 /// The next event. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
@@ -1287,6 +1305,25 @@ mod tests {
         }
         // A click stays where the mouse was.
         assert_eq!(heard, [0.2, 1.0, 0.4, 0.0]);
+    }
+
+    #[test]
+    fn only_clicks_and_drops_wait_for_dropped_files() {
+        let click = |down| Event::Button {
+            button: 0,
+            down,
+            clicks: 1,
+        };
+        let key = Event::Key {
+            code: 0,
+            down: true,
+            repeated: false,
+        };
+        assert!(waits_for_drop(&click(true)));
+        assert!(waits_for_drop(&Event::FilesDropped));
+        for fine in [click(false), key, Event::Pointer(0.0, 0.0), Event::Left] {
+            assert!(!waits_for_drop(&fine));
+        }
     }
 
     #[test]
