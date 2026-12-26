@@ -21,8 +21,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # As in package/build.sh, so that the build there changes nothing.
+  # As in package/build.sh, so that it finds everything built already.
   MACOSX_DEPLOYMENT_TARGET: "26.0"
+  # For package/build.sh too.
+  FEATURES: viewer/taillight,viewer/private-udp,daemon/private-udp
 
 jobs:
   release:
@@ -59,7 +61,9 @@ jobs:
       # Before the certificate is there: dependencies run their own code while they are built, and they must not see it.
       # No cache either, so that nothing but the source goes into the release.
       - name: Build
-        run: cargo build --release --workspace --exclude bench --locked
+        run: |
+          cargo build --release --workspace --exclude bench --locked --features "$FEATURES"
+          cargo build --release -p mac-sys --example icon --locked
 
       # Also before the certificate: only these exact files, and nothing that is built here.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -100,7 +104,6 @@ jobs:
       - name: Package and sign
         env:
           SECURE_TIMESTAMP: "1"
-          FEATURES: viewer/taillight,viewer/private-udp,daemon/private-udp
         run: |
           package/build.sh "$IDENTITY"
           package/verify.sh signed target/package/Porthole.app
