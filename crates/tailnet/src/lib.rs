@@ -71,9 +71,8 @@ fn configure(
     identity: &Identity,
     port_mapping: bool,
 ) {
-    // Every device on the tailnet sees this, so viewers can find hosts without any setup.
     let version = env!("CARGO_PKG_VERSION");
-    settings.client_name = Some(format!("porthole/{version} port/{}", config.port));
+    settings.client_name = Some(proto::announcement(version, config.port));
     settings.ssh_host_keys.clone_from(&identity.ssh_host_keys);
     settings.requested_hostname = Some(identity.name.clone());
     settings.requested_tags.clone_from(&identity.tags);
@@ -258,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_keeps_what_tailnet_lock_has_checked() {
+    fn the_node_is_set_up_as_configured() {
         let config: Config = serde_saphyr::from_str(
             "state_file: state/node.json\ntailnet_lock_dir: state/tailnet-lock\nport: 4500\nudp_port: 41642\n\
              udp_buffer_bytes: 1048576\nudp_buffer_datagrams: 1024\nsocket_queue: 64\n",
@@ -277,6 +276,10 @@ mod tests {
             Some(Path::new("state/tailnet-lock"))
         );
         assert_eq!(settings.requested_hostname.as_deref(), Some("mini"));
+
+        // What the node really sends, which viewers must understand.
+        let sent = ts_control::Config::from(&settings).format_client_name();
+        assert_eq!(proto::announced_port(&sent), Some(4500), "{sent}");
     }
 
     #[test]
