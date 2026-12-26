@@ -6,7 +6,7 @@ exclude = ["forks", "fuzz"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.8"
+version = "0.1.9"
 publish = false
 license = "Apache-2.0"
 
