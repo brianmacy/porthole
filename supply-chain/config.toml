@@ -751,10 +751,6 @@ criteria = "safe-to-deploy"
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.objc2-video-toolbox]]
-version = "0.3.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.objc2-system-extensions]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
@@ -764,6 +760,10 @@ version = "0.3.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.objc2-user-notifications]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.objc2-video-toolbox]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
