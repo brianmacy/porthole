@@ -1,7 +1,7 @@
 # ADR 0012: The download is a disk image, not an installer package
 
-- **Status:** chosen on 2026-12-14 for the first public version. The owner may overrule it. Built in `.github/workflows/release.yml`,
-  tried only with an ad-hoc signature so far: the Developer ID and Apple's notary are not yet connected, see the end
+- **Status:** chosen on 2026-12-14 for the first public version. The owner may overrule it. Built in `.github/workflows/release.yml`
+  and in use for every public release
 
 ## Decision
 
@@ -47,9 +47,7 @@ to this Mac*. The earlier plan ([M1 plan](https://github.com/brianmacy/porthole/
 - **A zip of the app.** It works, but nothing leads people to Applications. An app that runs from Downloads is run from a hidden copy by macOS, which is confusing for an app that installs a service from its own folder.
 - **Notarizing only the image.** Apple then knows the app too, but an app without its own ticket needs internet at its first start.
 
-## Not yet verified
+## Checked
 
-The signing, notarizing and stapling steps were written against Apple's tools and tried only as far as possible without a Developer
-ID: the app and the image are made and checked with an ad-hoc signature, and the checks refuse it, as they should. Nobody has
-yet seen Apple's notary accept a build. The first run of the release workflow on a tag is the real test, and its draft shows
-whether it worked before anything is published.
+Looked at on 2026-12-26: the workflow signed, notarized and published 0.1.9. On a Mac that has it installed, `spctl` accepts the app as
+"Notarized Developer ID", and `stapler validate` finds its ticket.
