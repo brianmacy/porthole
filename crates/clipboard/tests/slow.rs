@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::Clipboard;
+use clipboard::{Clipboard, KNOWN};
 use dispatch2::run_on_main;
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{Clipboard as Message, Contents};
@@ -94,6 +94,13 @@ async fn test() -> Result<()> {
     connection.look();
     ensure!(started.elapsed() < AT_ONCE / 2, "looking held up the keys");
     connection.settled().await;
+    if !board.can_tell() {
+        // As on macOS 26: so soon after an offer it may be from Universal Clipboard, and nobody asks before macOS knows.
+        ensure!(messages.try_recv().is_err(), "offered too early");
+        tokio::time::sleep(KNOWN).await;
+        connection.look();
+        connection.settled().await;
+    }
     let offered = messages
         .try_recv()
         .context("a paste would come too early")?;
