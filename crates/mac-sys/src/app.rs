@@ -247,7 +247,9 @@ pub fn set_badge(label: Option<&str>) {
 
 /// Tells the user that what they have just done does nothing. Does not wait for the main thread.
 pub fn beep() {
-    DispatchQueue::main().exec_async(|| NSBeep());
+    DispatchQueue::main().exec_async(|| {
+        NSBeep();
+    });
 }
 
 /// Opens a page of System Settings, an app or a website.
