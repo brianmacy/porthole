@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection};
+use clipboard::Clipboard;
 use dispatch2::run_on_main;
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{Clipboard as Message, Contents};
@@ -15,8 +15,6 @@ use proto::{Clipboard as Message, Contents};
 const BUSY: Duration = Duration::from_secs(1);
 /// More than anything here takes that does not wait, also on a busy Mac.
 const AT_ONCE: Duration = Duration::from_millis(100);
-/// How long a paste waits at most.
-const PASTE_WAITS: Duration = Duration::from_millis(250);
 
 fn main() -> Result<()> {
     thread::spawn(|| {
@@ -43,28 +41,13 @@ fn hold_up(time: Duration) {
     begun.recv().unwrap();
 }
 
-/// Waits as a paste does, and then until everything is done: on a busy Mac that can take longer than a paste waits.
-async fn done(connection: &Connection) -> Result<()> {
-    let started = Instant::now();
-    connection.settled().await;
-    ensure!(
-        connection.is_settled() || started.elapsed() >= PASTE_WAITS,
-        "a paste would come too early"
-    );
-    while !connection.is_settled() {
-        ensure!(started.elapsed() < 10 * BUSY, "it is never done");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    Ok(())
-}
-
 async fn test() -> Result<()> {
     let name = format!("porthole-test-{}-slow", process::id());
     let board = Board::named(&name);
     let clipboard = Clipboard::new(Board::named(&name), false);
     let (connection, mut messages, _bulk) = clipboard.connect();
     connection.open(false);
-    done(&connection).await?;
+    connection.settled().await;
     let offer = |number| Message::Offer {
         number,
         private: false,
@@ -82,7 +65,7 @@ async fn test() -> Result<()> {
     );
     ensure!(!connection.is_settled(), "it is there already");
     // A paste waits until it is there.
-    done(&connection).await?;
+    connection.settled().await;
     ensure!(board.number()? != before, "a paste would come too early");
 
     // But not for long.
@@ -103,15 +86,17 @@ async fn test() -> Result<()> {
 
     // The same for what is copied here, which was offered by the time that a paste goes on.
     connection.open(false);
-    done(&connection).await?;
+    connection.settled().await;
     ensure!(board.number()? == after, "it opened with something new");
     board.copy("mine", false)?;
     hold_up(Duration::from_millis(100));
     let started = Instant::now();
     connection.look();
     ensure!(started.elapsed() < AT_ONCE / 2, "looking held up the keys");
-    done(&connection).await?;
-    let offered = messages.try_recv().context("nothing was offered")?;
+    connection.settled().await;
+    let offered = messages
+        .try_recv()
+        .context("a paste would come too early")?;
     ensure!(matches!(offered, Message::Offer { .. }), "{offered:?}");
 
     // Files that have left the window before their names were known.
