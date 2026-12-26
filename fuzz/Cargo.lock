@@ -34,7 +34,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "proto",
  "zstd",
@@ -101,7 +101,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "proto"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "bytes",
  "zeroize",
