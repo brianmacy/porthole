@@ -42,6 +42,8 @@ pub struct Config {
     pub console: PathBuf,
     /// The agent's name in its signature. Another program of the same user is refused, if this one is signed too.
     pub identifier: String,
+    /// The first version of the agent that is accepted. Never newer than the release before this one.
+    pub oldest: String,
     /// Where the agents of all users send their log.
     pub log_socket: PathBuf,
     /// Where it goes, with the user of each line. Only this program writes it.
@@ -130,7 +132,7 @@ fn bind(path: &Path) -> Result<UnixListener> {
 
 pub fn listen(config: &Config) -> Result<Arc<Agents>> {
     let listener = bind(&config.socket)?;
-    let signed = Requirement::same_developer(&config.identifier)?.map(Arc::new);
+    let signed = Requirement::same_developer(&config.identifier, &config.oldest)?.map(Arc::new);
     if signed.is_none() {
         warn!(
             "this program has no developer's signature, so any program of the user on the screen can pose as the agent, and any program can add to the agents' log"
@@ -284,6 +286,7 @@ pub mod tests {
             socket: folder.join("agent.sock"),
             console: folder.to_owned(),
             identifier: "com.example.agent".into(),
+            oldest: "0.1.10".into(),
             log_socket: folder.join("agent-log.sock"),
             log: folder.join("agent.log"),
         }
