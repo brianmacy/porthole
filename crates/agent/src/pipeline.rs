@@ -7,13 +7,16 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use engine::{Dirty, Flow, Frame, Rect, Sender};
+use engine::{Dirty, Flow, Frame, Motion, Rect, Sender, Sent};
 use mac_sys::capture::{Area, Captured};
-use proto::{Size, Update};
+use proto::{FromAgent, Size, Update, Video};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, enabled, info, warn};
 
-use crate::report::Report;
+use crate::{
+    film::{self, Film, Now},
+    report::Report,
+};
 
 /// How often to log a fingerprint of the picture, which the viewer logs too.
 pub const FINGERPRINT_EVERY: u64 = 100;
@@ -84,6 +87,14 @@ struct State<P> {
     /// The last picture, if only parts of it were compared.
     unchecked: Option<P>,
     flow: Flow,
+    /// Where the screen keeps changing.
+    motion: Motion,
+    /// Bytes per second that reach the viewer, or 0 if that is not known. Only viewers that know video say it.
+    speed: u64,
+    /// The viewer cannot show video.
+    no_video: bool,
+    /// The area that is a video at the moment.
+    film: Option<Rect>,
     report: Report,
     end: Option<Result<()>>,
 }
@@ -143,11 +154,12 @@ struct Work<P> {
     dirty: Dirty,
     /// Compare all of it, although `dirty` says where to look.
     check: bool,
+    now: Now,
 }
 
 impl<P: Picture> Pipeline<P> {
     /// Without a picture.
-    pub fn new(report: Report) -> Self {
+    pub fn new(size: Size, report: Report) -> Self {
         Self {
             state: Mutex::new(State {
                 newest: None,
@@ -158,6 +170,10 @@ impl<P: Picture> Pipeline<P> {
                 checked: 0.0,
                 unchecked: None,
                 flow: Flow::default(),
+                motion: Motion::new(size),
+                speed: 0,
+                no_video: false,
+                film: None,
                 report,
                 end: None,
             }),
@@ -176,6 +192,7 @@ impl<P: Picture> Pipeline<P> {
         state.report.captured();
         let (dirty, now) = (picture.dirty(), mac_sys::now());
         state.hears(&dirty, now);
+        state.motion.changed(&dirty, now);
         state.dirty.add(dirty);
         state.newest = Some((picture, now));
         // Give it back to macOS.
@@ -186,9 +203,17 @@ impl<P: Picture> Pipeline<P> {
     /// The viewer shows this update. Pictures reach it with `speed` bytes per second, or 0 if that is not known.
     pub fn shown(&self, sequence: u64, speed: u64) {
         let mut state = self.lock();
-        state.flow.shown(sequence, mac_sys::now());
+        state.flow.shown(sequence, speed, mac_sys::now());
         let window = state.flow.window();
         state.report.shown(sequence, window, speed);
+        state.speed = speed;
+        self.changed.notify_one();
+    }
+
+    /// The viewer cannot show video, so everything is sent exactly from now on.
+    pub fn no_video(&self) {
+        warn!("the viewer cannot show video");
+        self.lock().no_video = true;
         self.changed.notify_one();
     }
 
@@ -207,16 +232,27 @@ impl<P: Picture> Pipeline<P> {
             }
             let now = mac_sys::now();
             let due = state.checked + CHECK_EVERY - now;
-            if state.flow.has_room(now) {
+            // Then it has to become exact.
+            let film_ends = state
+                .film
+                .is_some_and(|area| state.no_video || state.motion.rests(&area, film::REST, now));
+            // In how many seconds there is room.
+            let room = match state.film {
+                Some(_) => state.flow.next_picture(state.speed, now),
+                None => state.flow.has_room(now).then_some(0.0),
+            };
+            if room.is_some_and(|wait| wait <= 0.0) {
                 let newest = state.newest.take();
-                let last = || Some((state.unchecked.take_if(|_| due <= 0.0)?, now));
+                let last = || Some((state.unchecked.take_if(|_| due <= 0.0 || film_ends)?, now));
                 if let Some((picture, arrived)) = newest.or_else(last) {
                     let dirty = mem::replace(&mut state.dirty, Dirty::In(Vec::new()));
                     let check = due <= 0.0 || now < state.doubt;
                     if check || dirty == Dirty::Anywhere {
                         state.checked = now;
                     }
+                    let speed = if state.no_video { 0 } else { state.speed };
                     return Ok(Some(Work {
+                        now: Now { time: now, speed },
                         picture,
                         arrived,
                         piece: state.flow.piece(),
@@ -225,7 +261,13 @@ impl<P: Picture> Pipeline<P> {
                     }));
                 }
             }
-            state = if state.unchecked.is_some() && due > 0.0 {
+            let room = room.filter(|wait| *wait > 0.0 && state.newest.is_some());
+            let check = (state.unchecked.is_some() && due > 0.0).then(|| match state.film {
+                // A little more, so that it is over by then.
+                Some(_) => due.min(film::REST + 0.01),
+                None => due,
+            });
+            state = if let Some(due) = room.into_iter().chain(check).reduce(f64::min) {
                 let due = Duration::from_secs_f64(due);
                 let woken = self.changed.wait_timeout(state, due);
                 woken.unwrap_or_else(PoisonError::into_inner).0
@@ -236,9 +278,10 @@ impl<P: Picture> Pipeline<P> {
         }
     }
 
-    /// Sends updates until [`Pipeline::end`].
-    pub fn run(&self, size: Size, updates: &UnboundedSender<Update>) -> Result<()> {
+    /// Sends pictures until [`Pipeline::end`].
+    pub fn run(&self, size: Size, to_viewer: &UnboundedSender<FromAgent>) -> Result<()> {
         let mut sender = Sender::new(size)?;
+        let mut film = Film::default();
         while let Some(work) = self.next()? {
             let Work {
                 picture,
@@ -246,57 +289,114 @@ impl<P: Picture> Pipeline<P> {
                 piece,
                 dirty,
                 check,
+                now,
             } = work;
             let started = mac_sys::now();
             let known = dirty != Dirty::Anywhere;
             let look = if check { &Dirty::Anywhere } else { &dirty };
+            {
+                let mut state = self.lock();
+                film.direct(&now, &state.motion, |area| sender.exactly(area))?;
+                if film.area() != state.film {
+                    state.film = film.area();
+                    sender.cover(state.film.as_ref());
+                }
+            }
+            // Keys wait for whoever holds the state.
+            film.follow(&now);
+            let displayed = picture.displayed();
             // What is dirty counts for the check too.
             let sent = picture.read(|frame| {
                 sender.suspect(&dirty);
                 sender.update_in(frame, piece, look)
             })??;
-            let displayed = picture.displayed();
-            let mut state = self.lock();
-            if check || !known {
-                let missed = sent.as_ref().map_or(&[][..], |sent| &sent.missed);
-                state.compared(if known { missed } else { &[] }, started);
+            let left = sent.as_ref().is_some_and(|sent| sent.left > 0);
+            let times = [displayed, arrived, started];
+            {
+                let mut state = self.lock();
+                if check || !known {
+                    let missed = sent.as_ref().map_or(&[][..], |sent| &sent.missed);
+                    state.compared(if known { missed } else { &[] }, started);
+                }
+                state.motion.sent(left, started);
             }
+            // What is small goes first.
+            if let Some(Sent { body, .. }) = sent {
+                let sequence = self.count(body.len(), times);
+                let body = body.into();
+                let update = FromAgent::Update(Update { sequence, body });
+                if to_viewer.send(update).is_err() {
+                    // The session is over.
+                    return Ok(());
+                }
+                if sequence.is_multiple_of(FINGERPRINT_EVERY) && enabled!(tracing::Level::DEBUG) {
+                    debug!(sequence, fingerprint = sender.fingerprint());
+                }
+            }
+            let changed = |area: &Rect| match &dirty {
+                Dirty::Anywhere => true,
+                Dirty::In(areas) => areas.iter().any(|it| it.is_near(area, 0)),
+            };
+            let next = picture.read(|frame| film.picture(frame, displayed, changed))??;
+            if let Some((area, body)) = next {
+                let sequence = self.count(body.len(), times);
+                let edges = [area.x, area.y, area.width, area.height];
+                let video = FromAgent::Video(Video {
+                    sequence,
+                    // A screen has at most 5120 pixels in each direction.
+                    area: edges.map(|edge| edge as u16),
+                    body: body.into(),
+                });
+                if to_viewer.send(video).is_err() {
+                    return Ok(());
+                }
+            }
+            let mut state = self.lock();
             if state.newest.is_some() {
                 // Give it back to macOS.
                 drop(picture);
-            } else if sent.as_ref().is_some_and(|sent| sent.left > 0) {
+            } else if left {
                 // The rest comes from this one, unless there is a newer one by then.
                 state.newest = Some((picture, arrived));
-            } else if known && !check {
+            } else if (known && !check) || state.film.is_some() {
                 state.unchecked = Some(picture);
-            }
-            let Some(sent) = sent else { continue };
-            let sequence = state.flow.send(sent.body.len(), mac_sys::now());
-            state
-                .report
-                .sent(sequence, sent.body.len(), [displayed, arrived, started]);
-            drop(state);
-            let body = sent.body.into();
-            if updates.send(Update { sequence, body }).is_err() {
-                // The session is over.
-                return Ok(());
-            }
-            if sequence.is_multiple_of(FINGERPRINT_EVERY) && enabled!(tracing::Level::DEBUG) {
-                debug!(sequence, fingerprint = sender.fingerprint());
             }
         }
         Ok(())
+    }
+
+    /// Counts something of so many `bytes` that is about to be sent, and returns its number.
+    fn count(&self, bytes: usize, times: [f64; 3]) -> u64 {
+        let mut state = self.lock();
+        let sequence = state.flow.send(bytes, mac_sys::now());
+        state.report.sent(sequence, bytes, times);
+        sequence
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, thread};
+    use std::{
+        mem,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
 
     use engine::Receiver;
-    use tokio::sync::mpsc::unbounded_channel;
+    use mac_sys::video::{Decoder, Encoder};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     use super::*;
+
+    fn update(from: &mut UnboundedReceiver<FromAgent>) -> Update {
+        match from.blocking_recv().unwrap() {
+            FromAgent::Update(update) => update,
+            other => panic!("{other:?}"),
+        }
+    }
 
     struct Plain {
         bytes: Vec<u8>,
@@ -336,7 +436,7 @@ mod tests {
     #[test]
     fn skips_pictures_while_the_viewer_is_behind_and_then_shows_the_newest() {
         let size = Size::new(640, 400).unwrap();
-        let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+        let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
         let (send, mut updates) = unbounded_channel();
         let worker = thread::spawn({
             let pipeline = pipeline.clone();
@@ -351,7 +451,7 @@ mod tests {
         }
         assert!(updates.try_recv().is_err());
         pipeline.shown(0, 0);
-        let update = updates.blocking_recv().unwrap();
+        let update = update(&mut updates);
         assert_eq!(update.sequence, 1);
         viewer.apply(&update.body).unwrap();
         let expected = Plain::new(9);
@@ -372,7 +472,7 @@ mod tests {
     #[test]
     fn a_change_that_was_not_announced_is_found() {
         let size = Size::new(640, 400).unwrap();
-        let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+        let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
         let (send, mut updates) = unbounded_channel();
         let worker = thread::spawn({
             let pipeline = pipeline.clone();
@@ -391,7 +491,7 @@ mod tests {
             let started = mac_sys::now();
             pipeline.show(picture);
             while viewer.picture().from(&all) != expected {
-                let update = updates.blocking_recv().unwrap();
+                let update = update(&mut updates);
                 viewer.apply(&update.body).unwrap();
                 pipeline.shown(update.sequence, 0);
             }
@@ -443,7 +543,7 @@ mod tests {
             dirty: Dirty::Anywhere,
         };
         let expected = picture.bytes.clone();
-        let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+        let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
         let (send, mut updates) = unbounded_channel();
         let worker = thread::spawn({
             let pipeline = pipeline.clone();
@@ -459,12 +559,139 @@ mod tests {
         };
         let mut pieces = 0;
         while viewer.picture().from(&all) != expected {
-            let update = updates.blocking_recv().unwrap();
+            let update = update(&mut updates);
             viewer.apply(&update.body).unwrap();
             pipeline.shown(update.sequence, 0);
             pieces += 1;
         }
         assert!(pieces > 2, "{pieces}");
+        pipeline.end(Ok(()));
+        worker.join().unwrap().unwrap();
+    }
+
+    /// What keeps changing too fast becomes a video, and is exact again once it stands still.
+    #[test]
+    fn a_video_begins_and_ends_exactly() {
+        video(false);
+    }
+
+    /// Also if it cannot go on, while the picture keeps changing.
+    #[test]
+    fn a_video_that_fails_becomes_exact() {
+        video(true);
+    }
+
+    fn video(fails: bool) {
+        const VIDEO: Rect = Rect {
+            x: 128,
+            y: 64,
+            width: 512,
+            height: 512,
+        };
+        /// In bytes per second.
+        const SPEED: u64 = 2_000_000;
+        // Not every Mac that tests has the hardware.
+        if let Err(e) = Encoder::new(VIDEO.width, VIDEO.height, 8_000_000) {
+            eprintln!("skipped: {e:#}");
+            return;
+        }
+        let (width, height) = (1280, 800);
+        let size = Size::new(width as u16, height as u16).unwrap();
+        let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
+        let (send, mut updates) = unbounded_channel();
+        let worker = thread::spawn({
+            let pipeline = pipeline.clone();
+            move || pipeline.run(size, &send)
+        });
+        let picture = |number: usize| {
+            let mut bytes = vec![40; width * height * 4];
+            for y in VIDEO.y..VIDEO.y + VIDEO.height {
+                for x in VIDEO.x..VIDEO.x + VIDEO.width {
+                    let mixed = (number * 7919 + y * width + x).wrapping_mul(0x9e37_79b9) >> 16;
+                    let color = (x + y + number * 4) / 3 + mixed % 32;
+                    bytes[(y * width + x) * 4..][..4].fill(color as u8);
+                }
+            }
+            bytes
+        };
+        let mut viewer = Receiver::new(size).unwrap();
+        let mut decoder = Decoder::default();
+        // Which tiles show a video, as nothing has painted over them since.
+        let mut painted = vec![false; width * height];
+        let mut videos = 0;
+        let mut take = |message, painted: &mut Vec<bool>| {
+            let (bytes, areas, video, sequence) = match message {
+                FromAgent::Update(update) => {
+                    let areas = viewer.apply(&update.body).unwrap();
+                    (update.body.len(), areas, false, update.sequence)
+                }
+                FromAgent::Video(video) => {
+                    assert_eq!(video.area.map(usize::from), [128, 64, 512, 512]);
+                    decoder.decode(&video.body, (512, 512)).unwrap();
+                    videos += 1;
+                    (video.body.len(), vec![VIDEO], true, video.sequence)
+                }
+                other => panic!("{other:?}"),
+            };
+            // The connection needs that long.
+            thread::sleep(Duration::from_secs_f64(bytes as f64 / SPEED as f64));
+            for area in areas {
+                for y in area.y..area.y + area.height {
+                    painted[y * width + area.x..][..area.width].fill(video);
+                }
+            }
+            pipeline.shown(sequence, SPEED);
+            let all = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            (viewer.picture().from(&all).to_vec(), videos)
+        };
+        // Drawn before, since that takes long in a test.
+        let pictures: Vec<Vec<u8>> = (0..8).map(picture).collect();
+        let last = pictures[7].clone();
+        let enough = Arc::new(AtomicBool::new(false));
+        let screen = thread::spawn({
+            let (pipeline, enough) = (pipeline.clone(), enough.clone());
+            move || {
+                let next = pictures.iter().enumerate().cycle();
+                let mut dirty = Dirty::Anywhere;
+                for (number, bytes) in next {
+                    pipeline.show(Plain {
+                        bytes: bytes.clone(),
+                        width,
+                        height,
+                        dirty: mem::replace(&mut dirty, Dirty::In(vec![VIDEO])),
+                    });
+                    if number == 7 && enough.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(33));
+                }
+            }
+        });
+        let started = mac_sys::now();
+        loop {
+            let Some(message) = updates.blocking_recv() else {
+                panic!("it ended: {:?}", worker.join().unwrap());
+            };
+            let (shown, videos) = take(message, &mut painted);
+            if fails && videos == 6 {
+                pipeline.no_video();
+            }
+            enough.store(videos > 5, Ordering::Relaxed);
+            if videos > 5 && shown == last && !painted.contains(&true) {
+                break;
+            }
+            assert!(
+                mac_sys::now() - started < 30.0,
+                "{videos} videos, not exact"
+            );
+        }
+        screen.join().unwrap();
+        assert!(pipeline.lock().film.is_none());
         pipeline.end(Ok(()));
         worker.join().unwrap().unwrap();
     }

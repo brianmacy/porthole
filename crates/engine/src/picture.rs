@@ -8,7 +8,7 @@ use std::{
 };
 
 /// Changes are found and sent in squares of this many pixels.
-const TILE: usize = 32;
+pub(crate) const TILE: usize = 32;
 const PIXEL: usize = 4;
 /// Enough columns of tiles to recognize scrolling, even if some show something else.
 const SCROLL_COLUMNS: usize = 8;
@@ -37,6 +37,19 @@ impl Rect {
         };
         near(self.x, self.width, other.x, other.width)
             && near(self.y, self.height, other.y, other.height)
+    }
+
+    /// The smallest area with both in it.
+    fn around(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
     }
 }
 
@@ -85,6 +98,17 @@ impl<'a> Frame<'a> {
             stride,
             width,
             height,
+        })
+    }
+
+    /// The pixels from the top left corner of `area` on, and how many bytes lie from one row to the next. `None` if it is outside.
+    pub fn part(&self, area: &Rect) -> Option<(&'a [u8], usize)> {
+        let inside = area.x + area.width <= self.width && area.y + area.height <= self.height;
+        inside.then(|| {
+            (
+                &self.bytes[area.y * self.stride + area.x * PIXEL..],
+                self.stride,
+            )
         })
     }
 
@@ -226,6 +250,39 @@ impl Grid {
             let first = row * self.columns;
             tiles[first + area.x / TILE..first + right.div_ceil(TILE)].fill(true);
         }
+    }
+
+    /// The largest group of neighbors among the `wanted` tiles: how many they are, and the area around them.
+    pub fn largest(&self, mut wanted: Vec<bool>) -> Option<(usize, Rect)> {
+        let mut largest = None;
+        let mut waiting = Vec::new();
+        for start in 0..wanted.len() {
+            if !mem::take(&mut wanted[start]) {
+                continue;
+            }
+            waiting.push(start);
+            let (mut count, mut area) = (0, self.area(start));
+            while let Some(tile) = waiting.pop() {
+                count += 1;
+                area = area.around(&self.area(tile));
+                let column = tile % self.columns;
+                let neighbors = [
+                    (column > 0).then(|| tile - 1),
+                    (column + 1 < self.columns).then_some(tile + 1),
+                    tile.checked_sub(self.columns),
+                    Some(tile + self.columns),
+                ];
+                for tile in neighbors.into_iter().flatten() {
+                    if wanted.get_mut(tile).is_some_and(mem::take) {
+                        waiting.push(tile);
+                    }
+                }
+            }
+            if largest.is_none_or(|(most, _)| count > most) {
+                largest = Some((count, area));
+            }
+        }
+        largest
     }
 
     /// The tiles in which `now` differs from `before`, in order. In each row it only looks from the first suspect to the last.

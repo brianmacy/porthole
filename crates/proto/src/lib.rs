@@ -19,8 +19,9 @@ pub const WITH_FILES: u16 = 5;
 pub const WITH_DRAGS: u16 = 6;
 /// The first version in which every [`Lane`] has a stream of its own.
 pub const WITH_LANES: u16 = 7;
-/// The first version whose viewer says in [`FromViewer::Shown`] how fast pictures arrive.
-pub const WITH_SPEED: u16 = 8;
+/// The first version whose viewer knows [`Video`] and says in [`FromViewer::Shown`] how fast pictures arrive. An agent sends no video
+/// before it has heard that.
+pub const WITH_VIDEO: u16 = 8;
 
 /// What a host of this `version` announces to its whole tailnet, so that viewers find it and its `port` without any setup.
 pub fn announcement(version: &str, port: u16) -> String {
@@ -121,6 +122,17 @@ pub struct Update {
     /// Counts up from 0 within a session.
     pub sequence: u64,
     /// Compressed change.
+    pub body: Bytes,
+}
+
+/// An area of the picture as the next picture of a video, painted over what the updates say. It ends when an update has the same area.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Video {
+    /// Counts together with [`Update::sequence`].
+    pub sequence: u64,
+    /// Left and top edge, width and height, in pixels. They may be outside the picture.
+    pub area: [u16; 4],
+    /// HEVC, which only the viewer's decoder can check.
     pub body: Bytes,
 }
 
@@ -467,9 +479,11 @@ pub enum FromViewer {
     Shown {
         /// From [`Update`].
         sequence: u64,
-        /// How many bytes per second arrive, or 0 if that is not known. Hosts before [`WITH_SPEED`] only understand 0.
+        /// How many bytes per second arrive, or 0 if that is not known. Hosts before [`WITH_VIDEO`] only understand 0.
         speed: u64,
     },
+    /// The viewer cannot show a [`Video`], so there should be none in this session. For the agent.
+    NoVideo,
     /// For the agent.
     Input(Input),
     /// For the agent.
@@ -486,6 +500,8 @@ pub enum ToViewer {
     },
     /// The picture changed.
     Update(Update),
+    /// The next picture of a video.
+    Video(Video),
     /// The mouse pointer looks like this from now on.
     Cursor(Cursor),
     /// The user has logged in, so the host's clipboard can be used from now on.
@@ -523,6 +539,8 @@ pub enum ToAgent {
         speed: u64,
     },
     /// From the viewer.
+    NoVideo,
+    /// From the viewer.
     Input(Input),
     /// From the viewer.
     Clipboard(Clipboard),
@@ -542,6 +560,8 @@ pub enum FromAgent {
     Open,
     /// The picture changed.
     Update(Update),
+    /// The next picture of a video, only for a viewer that knows it.
+    Video(Video),
     /// The mouse pointer looks like this from now on.
     Cursor(Cursor),
     /// For the viewer.
@@ -644,7 +664,7 @@ impl Lane {
     /// Where messages of this kind belong.
     pub fn of(kind: u8) -> Self {
         match kind {
-            UPDATE | SHOWN => Self::Pictures,
+            UPDATE | SHOWN | VIDEO | NO_VIDEO => Self::Pictures,
             CLIPBOARD_TEXT => Self::Text,
             BULK_PIECE | BULK_DONE => Self::Bulk,
             _ => Self::Main,
@@ -730,6 +750,8 @@ const DRAG: u8 = 25;
 const DRAG_END: u8 = 26;
 const CODE: u8 = 27;
 const TYPED: u8 = 28;
+const VIDEO: u8 = 29;
+const NO_VIDEO: u8 = 30;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -809,11 +831,16 @@ impl Reader<'_> {
         Size::new(self.u16()?, self.u16()?)
     }
 
-    /// Without a speed as before [`WITH_SPEED`].
+    /// Without a speed as before [`WITH_VIDEO`].
     fn shown(&mut self) -> Result<(u64, u64), Error> {
         let sequence = self.u64()?;
-        let speed = if self.0.is_empty() { 0 } else { self.u64()? };
-        Ok((sequence, speed))
+        if self.0.is_empty() {
+            return Ok((sequence, 0));
+        }
+        match self.u64()? {
+            0 => Err(Error::Malformed),
+            speed => Ok((sequence, speed)),
+        }
     }
 
     /// Nothing may be left over.
@@ -856,6 +883,28 @@ impl Update {
     fn decode(contents: Vec<u8>) -> Result<Self, Error> {
         let (sequence, body) = numbered(contents)?;
         Ok(Self { sequence, body })
+    }
+}
+
+impl Video {
+    fn parts(&self) -> (Vec<u8>, Bytes) {
+        let mut writer = Writer::new(VIDEO).put(&self.sequence.to_le_bytes());
+        for number in self.area {
+            writer = writer.put(&number.to_le_bytes());
+        }
+        writer.finish_with(&self.body)
+    }
+
+    fn decode(contents: Vec<u8>) -> Result<Self, Error> {
+        let (sequence, mut body) = numbered(contents)?;
+        let mut reader = Reader(&body);
+        let area = [reader.u16()?, reader.u16()?, reader.u16()?, reader.u16()?];
+        body.advance(size_of_val(&area));
+        Ok(Self {
+            sequence,
+            area,
+            body,
+        })
     }
 }
 
@@ -1152,6 +1201,7 @@ impl Message for FromViewer {
             CODE => Some(32),
             HELLO => Some(6),
             SHOWN => Some(16),
+            NO_VIDEO => Some(0),
             _ => Input::limit(kind).or_else(|| Clipboard::limit(kind)),
         }
     }
@@ -1170,6 +1220,7 @@ impl Message for FromViewer {
                 let (sequence, speed) = reader.shown()?;
                 Self::Shown { sequence, speed }
             }
+            NO_VIDEO => Self::NoVideo,
             _ if Clipboard::limit(kind).is_some() => {
                 return Clipboard::decode(kind, contents).map(Self::Clipboard);
             }
@@ -1185,6 +1236,7 @@ impl Message for FromViewer {
                 Writer::new(HELLO).put(&version.to_le_bytes()).size(*size)
             }
             Self::Shown { sequence, speed } => shown(*sequence, *speed),
+            Self::NoVideo => Writer::new(NO_VIDEO),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
         }
@@ -1220,7 +1272,7 @@ impl Message for ToViewer {
     fn limit(kind: u8) -> Option<usize> {
         match kind {
             WELCOME => Some(4),
-            UPDATE => Some(MAX_UPDATE),
+            UPDATE | VIDEO => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
             CURSOR => Some(8 + Cursor::MAX_BODY),
@@ -1236,6 +1288,7 @@ impl Message for ToViewer {
                 reader.finish(Self::Welcome { size })
             }
             UPDATE => Update::decode(contents).map(Self::Update),
+            VIDEO => Video::decode(contents).map(Self::Video),
             CURSOR => Cursor::decode(contents).map(Self::Cursor),
             GOODBYE => Ok(Self::Goodbye {
                 reason: text(contents)?,
@@ -1249,6 +1302,7 @@ impl Message for ToViewer {
         match self {
             Self::Welcome { size } => Writer::new(WELCOME).size(*size).finish(),
             Self::Update(update) => update.parts(),
+            Self::Video(video) => video.parts(),
             Self::Cursor(cursor) => cursor.parts(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
@@ -1263,6 +1317,7 @@ impl Message for ToAgent {
             START => Some(7 + MAX_TEXT),
             LOCK => Some(0),
             SHOWN => Some(16),
+            NO_VIDEO => Some(0),
             _ => Input::limit(kind)
                 .or_else(|| Clipboard::limit(kind))
                 .or_else(|| Bulk::limit(kind)),
@@ -1289,6 +1344,7 @@ impl Message for ToAgent {
                 let (sequence, speed) = reader.shown()?;
                 Self::Shown { sequence, speed }
             }
+            NO_VIDEO => Self::NoVideo,
             _ if Clipboard::limit(kind).is_some() => {
                 return Clipboard::decode(kind, contents).map(Self::Clipboard);
             }
@@ -1314,6 +1370,7 @@ impl Message for ToAgent {
                 .text(visitor),
             Self::Lock => Writer::new(LOCK),
             Self::Shown { sequence, speed } => shown(*sequence, *speed),
+            Self::NoVideo => Writer::new(NO_VIDEO),
             Self::Input(input) => input.write(),
             Self::Clipboard(clipboard) => clipboard.write(),
             Self::Bulk(bulk) => return bulk.parts(),
@@ -1327,7 +1384,7 @@ impl Message for FromAgent {
         match kind {
             STARTED => Some(4),
             OPEN => Some(0),
-            UPDATE => Some(MAX_UPDATE),
+            UPDATE | VIDEO => Some(MAX_UPDATE),
             GOODBYE => Some(MAX_TEXT),
             CLIPBOARD_READY => Some(0),
             CURSOR => Some(8 + Cursor::MAX_BODY),
@@ -1348,6 +1405,7 @@ impl Message for FromAgent {
             }
             OPEN => Reader(&contents).finish(Self::Open),
             UPDATE => Update::decode(contents).map(Self::Update),
+            VIDEO => Video::decode(contents).map(Self::Video),
             CURSOR => Cursor::decode(contents).map(Self::Cursor),
             GOODBYE => Ok(Self::Failed {
                 reason: text(contents)?,
@@ -1363,6 +1421,7 @@ impl Message for FromAgent {
             Self::Started { size } => Writer::new(STARTED).size(*size).finish(),
             Self::Open => Writer::new(OPEN).finish(),
             Self::Update(update) => update.parts(),
+            Self::Video(video) => video.parts(),
             Self::Cursor(cursor) => cursor.parts(),
             Self::ClipboardReady => Writer::new(CLIPBOARD_READY).finish(),
             Self::Clipboard(clipboard) => clipboard.write().finish(),
@@ -1430,6 +1489,14 @@ mod tests {
         Size::new(2560, 1440).unwrap()
     }
 
+    fn video() -> Video {
+        Video {
+            sequence: 8,
+            area: [32, 64, 1280, 720],
+            body: vec![1, 2, 3].into(),
+        }
+    }
+
     fn update() -> Update {
         Update {
             sequence: 7,
@@ -1494,6 +1561,8 @@ mod tests {
         for speed in [0, 6_000_000] {
             survives(FromViewer::Shown { sequence: 9, speed });
         }
+        survives(FromViewer::NoVideo);
+        survives(ToAgent::NoVideo);
         // As hosts before that know it.
         let known = FromViewer::Shown {
             sequence: 9,
@@ -1599,6 +1668,7 @@ mod tests {
         survives(ToViewer::ClipboardReady);
         survives(ToViewer::Welcome { size: size() });
         survives(ToViewer::Update(update()));
+        survives(ToViewer::Video(video()));
         survives(ToViewer::Goodbye {
             reason: "busy".into(),
         });
@@ -1617,6 +1687,7 @@ mod tests {
         survives(FromAgent::Started { size: size() });
         survives(FromAgent::Open);
         survives(FromAgent::Update(update()));
+        survives(FromAgent::Video(video()));
         survives(FromAgent::Failed {
             reason: "no permission".into(),
         });

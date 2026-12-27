@@ -217,14 +217,16 @@ fn from_away() -> Result<()> {
     })?;
     let mut delays = Vec::new();
     thread::scope(|scope| {
-        let video = scope.spawn(|| session.changes(Change::Video, 90, 30.0));
-        thread::sleep(Duration::from_millis(500));
-        for _ in 0..20 {
+        let video = scope.spawn(|| session.changes(Change::Video, 120, 30.0));
+        thread::sleep(Duration::from_millis(1000));
+        for _ in 0..25 {
             delays.push(session.pointer()?);
             thread::sleep(Duration::from_millis(100));
         }
         let shown = video.join().expect("the video thread")?;
-        delay("video from away, to its display", shown);
+        let (first, later) = shown.split_at(30);
+        delay("video from away, its first second", first.to_vec());
+        delay("video from away, later", later.to_vec());
         anyhow::Ok(())
     })?;
     delay("a new mouse pointer during a video", delays);
@@ -320,8 +322,21 @@ fn losses() -> Result<()> {
             session.changes(Change::Scroll, 120, 60.0)?;
             let scrolled = session.changes(Change::Scroll, 600, 60.0)?;
             println!("{:46} {} ms", format!("scrolling, {what}"), tail(scrolled));
-            let switched: Result<_> = (0..40).map(|_| session.change(Change::Switch)).collect();
+            // Faster than anybody can, it would become a video.
+            let switch = |_| {
+                thread::sleep(Duration::from_millis(350));
+                session.change(Change::Switch)
+            };
+            let switched: Result<_> = (0..20).map(switch).collect();
             println!("{:46} {} ms", "  switching windows", tail(switched?));
+            // It takes a moment to begin.
+            session.changes(Change::Video, 30, 30.0)?;
+            let video = session.changes(Change::Video, 150, 30.0)?;
+            println!(
+                "{:46} {} ms",
+                "  a video, after its first second",
+                tail(video)
+            );
         }
     }
     Ok(())
@@ -357,7 +372,6 @@ fn slower() -> Result<()> {
 
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
-/// `cargo bench -p bench -- busy` measures only that part.
 /// What the host learns from the viewer, for the bit rate of video.
 fn speed() -> Result<()> {
     let session = Session::start(Setup {
@@ -367,17 +381,19 @@ fn speed() -> Result<()> {
     for speed in [AWAY.speed, SLOW.speed, AWAY.speed] {
         session.set_speed(speed)?;
         for seconds in [1, 2] {
-            session.changes(Change::Video, 30, 30.0)?;
+            let shown = session.changes(Change::Video, 30, 30.0)?;
             println!(
                 "{:3.0} Mbit/s, after {seconds} s: {:5.1} Mbit/s",
                 speed * 8e-6,
                 session.speed() as f64 * 8e-6
             );
+            delay("  video, to its display", shown);
         }
     }
     Ok(())
 }
 
+/// `cargo bench -p bench -- busy` measures only that part.
 const PARTS: [Part; 9] = [
     ("here", "On this Mac", at_full_speed),
     (

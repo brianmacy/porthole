@@ -263,7 +263,9 @@ impl ToHost {
                 Arrived::Message(FromViewer::Hello { .. } | FromViewer::Code { .. }) => {
                     bail!("the viewer said hello twice")
                 }
-                Arrived::Message(FromViewer::Shown { .. }) => bail!("it is never opened"),
+                Arrived::Message(FromViewer::Shown { .. } | FromViewer::NoVideo) => {
+                    bail!("it is never opened")
+                }
             }
         }
     }
@@ -394,7 +396,9 @@ async fn pictures(
                 FromAgent::Typed(_) => {}
                 FromAgent::Failed { reason } => bail!(reason),
                 FromAgent::Started { .. } => bail!("the agent started twice"),
-                FromAgent::Update(_) | FromAgent::Bulk(_) => bail!("it is never opened"),
+                FromAgent::Update(_) | FromAgent::Video(_) | FromAgent::Bulk(_) => {
+                    bail!("it is never opened")
+                }
             }
         }
     };

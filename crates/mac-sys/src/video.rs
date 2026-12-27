@@ -24,7 +24,7 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ExpectedFrameRate,
     kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-    kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
@@ -67,12 +67,23 @@ fn yes() -> &'static CFBoolean {
     unsafe { kCFBooleanTrue }.expect("macOS has it")
 }
 
+/// The steps between two pictures that the encoder hears of, in seconds. It pads the time between them to keep its speed, so that a
+/// long pause would become a huge picture, or never end. After a picture that had to be left out, the next one gets hardly more
+/// room, or it would take so long that another one is left out.
+const STEPS: (f64, f64) = (1.0 / 120.0, 1.0 / 24.0);
+/// The kind of unit that is only there to keep the speed, "filler data" in HEVC.
+const PADDING: u8 = 38;
+
 /// Compresses an area of the screen, one picture after the other.
 pub struct Encoder {
     session: CFRetained<VTCompressionSession>,
     pool: CFRetained<cv::CVPixelBufferPool>,
     width: usize,
     height: usize,
+    /// The next picture has to stand alone.
+    first: bool,
+    /// When the last picture was on the screen, and when it was for the encoder, in seconds.
+    times: Option<(f64, f64)>,
 }
 
 // SAFETY: VideoToolbox accepts calls from any thread, and `&mut self` allows only one at a time.
@@ -146,8 +157,20 @@ impl Encoder {
             pool,
             width,
             height,
+            first: true,
+            times: None,
         };
         encoder.set_speed(bits_per_second)?;
+        // The first picture takes much longer than any other.
+        let black = vec![0; width * height * 4];
+        let black = Pixels {
+            bytes: &black,
+            stride: width * 4,
+            width,
+            height,
+        };
+        encoder.encode(black, 0.0)?;
+        encoder.first = true;
         Ok(encoder)
     }
 
@@ -179,27 +202,36 @@ impl Encoder {
                 let _ = send.send(result);
             },
         );
+        let clock = self.times.map_or(0.0, |(last, clock)| {
+            clock + (time - last).clamp(STEPS.0, STEPS.1)
+        });
+        self.times = Some((time, clock));
         let time = CMTime {
-            value: (time * f64::from(TIMESCALE)) as i64,
+            value: (clock * f64::from(TIMESCALE)) as i64,
             timescale: TIMESCALE,
             // SAFETY: an immutable constant.
             ..unsafe { objc2_core_media::kCMTimeZero }
         };
+        // SAFETY: an immutable constant.
+        let alone = unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame };
+        let alone = self.first.then(|| dictionary(&[(alone, yes())]));
         // SAFETY: live objects. VideoToolbox copies the block and retains the buffer, which nobody writes to again.
         let status = unsafe {
             self.session.encode_frame_with_output_handler(
                 &buffer,
                 time,
                 kCMTimeInvalid,
-                None,
+                alone.as_deref(),
                 ptr::null_mut(),
                 RcBlock::as_ptr(&done),
             )
         };
         check(status, "begin to compress a picture")?;
-        reply
+        let packed = reply
             .recv_timeout(PATIENCE)
-            .context("the video encoder does not answer")?
+            .context("the video encoder does not answer")??;
+        self.first &= packed.is_none();
+        Ok(packed)
     }
 
     /// Copies the pixels to where the hardware can read them. Otherwise VideoToolbox does that, and takes twice as long.
@@ -278,7 +310,28 @@ fn packed(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
     // SAFETY: `to` has room for `length` bytes.
     let status = unsafe { data.copy_data_bytes(0, length, to) };
     check(status, "read a compressed picture")?;
+    leave_out_padding(&mut packed, start)?;
     Ok(packed)
+}
+
+/// Removes the padding from the units that begin at `start`. Each begins with its length.
+fn leave_out_padding(packed: &mut Vec<u8>, start: usize) -> Result<()> {
+    let (mut from, mut to) = (start, start);
+    while from < packed.len() {
+        let rest = &packed[from..];
+        let (length, rest) = rest.split_first_chunk().context("a cut picture")?;
+        let length = usize::try_from(u32::from_be_bytes(*length))?;
+        ensure!((1..=rest.len()).contains(&length), "a cut picture");
+        let padding = rest[0] >> 1 & 63 == PADDING;
+        let end = from + size_of::<u32>() + length;
+        if !padding {
+            packed.copy_within(from..end, to);
+            to += end - from;
+        }
+        from = end;
+    }
+    packed.truncate(to);
+    Ok(())
 }
 
 /// Whether it needs no picture before it.
@@ -641,5 +694,45 @@ mod tests {
             let _ = decoder.decode(&changed, SIZE);
             let _ = decoder.decode(&packed[..at], SIZE);
         }
+    }
+
+    /// The encoder pads what it sends so that the speed stays the same, and after a pause that is a lot.
+    #[test]
+    fn a_pause_costs_nothing() {
+        let Some(mut encoder) = encoder(8_000_000) else {
+            return;
+        };
+        let mut decoder = Decoder::default();
+        let sent = film(0);
+        for time in [5.0, 5.03, 5.03, 9.0, 500_000.0, 500_000.03] {
+            let packed = encoder.encode(pixels(&sent), time).unwrap().unwrap();
+            // As much as in a tenth of a second.
+            assert!(packed.len() < 100_000, "{} bytes at {time}", packed.len());
+            let shown = decoder.decode(&packed, SIZE).unwrap();
+            assert!(difference(&sent, &shown) < 3.0);
+        }
+    }
+
+    #[test]
+    fn padding_is_left_out() {
+        let unit = |kind: u8, length: u8| {
+            let mut unit = vec![0, 0, 0, length, kind << 1];
+            unit.resize(4 + usize::from(length), 9);
+            unit
+        };
+        let picture = [unit(1, 7), unit(1, 3)].concat();
+        let mut packed = [
+            vec![0],
+            unit(1, 7),
+            unit(PADDING, 50),
+            unit(1, 3),
+            unit(PADDING, 2),
+        ]
+        .concat();
+        leave_out_padding(&mut packed, 1).unwrap();
+        assert_eq!(packed[1..], picture);
+        // It claims more than there is.
+        let mut packed = vec![0, 0, 0, 0, 9, 1];
+        assert!(leave_out_padding(&mut packed, 1).is_err());
     }
 }

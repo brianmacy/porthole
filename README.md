@@ -125,8 +125,8 @@ by themselves, and turn the checks off. The [user guide](docs/user-guide.md#upda
 
 ## What it cannot do yet
 
-There is no sound, and only one screen. Videos stutter. Only one person can see a Mac at a time. Windows on the other Mac open without
-animations, but the Dock still shows its own when you minimize one.
+There is no sound, and only one screen. Videos run a little behind and are slightly blurred. Only one person can see
+a Mac at a time. Windows on the other Mac open without animations, but the Dock still shows its own when you minimize one.
 
 ## Security
 

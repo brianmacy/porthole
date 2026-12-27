@@ -46,8 +46,8 @@ pub const NEEDS_CODE: u8 = 4;
 /// The version of the messages with which each name of TLS began, and the newest version that a viewer may say with it. Both sides
 /// use the first name that both know, so that each can be updated first.
 pub const PROTOCOLS: [(u16, u16, &[u8]); 3] = [
-    (proto::WITH_SPEED, proto::VERSION, b"rdd/3"),
-    (proto::WITH_LANES, proto::WITH_SPEED - 1, b"rdd/2"),
+    (proto::WITH_VIDEO, proto::VERSION, b"rdd/3"),
+    (proto::WITH_LANES, proto::WITH_VIDEO - 1, b"rdd/2"),
     (0, proto::WITH_LANES - 1, b"rdd/1"),
 ];
 

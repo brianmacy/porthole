@@ -70,6 +70,8 @@ struct Events {
     keys: Vec<(f64, u32)>,
     /// When the viewer showed which picture.
     shown: Vec<(f64, u32)>,
+    /// When the viewer showed which picture of a video.
+    videos: Vec<(f64, u32)>,
     /// When the viewer got a new mouse pointer.
     pointers: Vec<f64>,
     /// When text arrived at the host.
@@ -113,8 +115,12 @@ impl Log {
 
 /// When a picture was shown that is at least as new as `number`.
 fn shown(events: &Events, number: u32) -> Option<f64> {
-    let found = events.shown.partition_point(|(_, shown)| *shown < number);
-    events.shown.get(found).map(|(at, _)| *at)
+    first(&events.shown, number)
+}
+
+fn first(shown: &[(f64, u32)], number: u32) -> Option<f64> {
+    let found = shown.partition_point(|(_, shown)| *shown < number);
+    shown.get(found).map(|(at, _)| *at)
 }
 
 /// The viewer's painter, or none, and what it shows.
@@ -155,7 +161,11 @@ impl Canvas for Watching {
     fn present(&mut self) -> Result<bool> {
         let presented = self.painter.as_mut().map_or(Ok(true), Painter::present)?;
         let shown = (mac_sys::now(), self.seen.number());
-        self.log.add(|events| events.shown.push(shown));
+        let video = (shown.0, self.seen.video());
+        self.log.add(|events| {
+            events.shown.push(shown);
+            events.videos.push(video);
+        });
         Ok(presented)
     }
 }
@@ -277,7 +287,7 @@ async fn host(
     socket: PathBuf,
     log: Arc<Log>,
     (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
-    outgoing: impl FnOnce(mpsc::UnboundedReceiver<proto::Update>) -> Outgoing,
+    outgoing: impl FnOnce(mpsc::UnboundedReceiver<FromAgent>) -> Outgoing,
     clipboard: Arc<Connection>,
 ) -> Result<()> {
     let socket = UnixStream::connect(socket).await?;
@@ -288,7 +298,7 @@ async fn host(
         bail!("no start");
     };
     to_daemon.write(&FromAgent::Started { size }).await?;
-    let pipeline = Arc::new(Pipeline::new(Report::new(0)));
+    let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
     let (send, updates) = mpsc::unbounded_channel();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
@@ -309,6 +319,7 @@ async fn host(
                     log.add(|events| events.speed = speed);
                     pipeline.shown(sequence, speed);
                 }
+                ToAgent::NoVideo => pipeline.no_video(),
                 ToAgent::Input(Input::Key { down: true, .. }) => acts.send(Act::Key)?,
                 ToAgent::Input(Input::Pointer { .. }) => log.add(|events| events.moves += 1),
                 ToAgent::Clipboard(Message::Text { .. }) => {
@@ -557,6 +568,10 @@ impl Session {
             let next = started + Duration::from_secs_f64((step + 1) as f64 / hertz);
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
+        let shown = |events: &Events, number| match change {
+            Change::Video => self::first(&events.videos, number),
+            _ => shown(events, number),
+        };
         self.wait("the last picture", |events| {
             shown(events, (first + count) as u32)
         })?;

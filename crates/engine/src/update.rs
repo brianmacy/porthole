@@ -8,12 +8,12 @@
 //!
 //! The viewer moves first, then replaces.
 
-use std::{fmt, io};
+use std::{fmt, io, mem};
 
 use proto::Size;
 use zstd::bulk::{Compressor, Decompressor};
 
-use crate::picture::{Dirty, Frame, Grid, Picture, Rect};
+use crate::picture::{Dirty, Frame, Grid, Picture, Rect, TILE};
 
 /// The fastest of zstd's normal levels.
 pub(crate) const LEVEL: i32 = 1;
@@ -79,6 +79,10 @@ pub struct Sender {
     next: usize,
     /// The tiles that may be different at the viewer.
     suspects: Vec<bool>,
+    /// The tiles that the viewer shows as a video at the moment. They are not in any change.
+    covered: Vec<bool>,
+    /// The tiles that were a video, so the viewer has to paint them again, even if nothing in them has changed.
+    stale: Vec<bool>,
     /// A change before and after compression. Kept, because macOS takes longer to hand out so much memory than we need to fill it.
     plain: Vec<u8>,
     packed: Vec<u8>,
@@ -95,6 +99,8 @@ impl Sender {
             tile_bytes: TILE_BYTES,
             next: 0,
             suspects: vec![true; grid.tiles()],
+            covered: vec![false; grid.tiles()],
+            stale: vec![false; grid.tiles()],
             plain: Vec::new(),
             packed: Vec::new(),
         })
@@ -120,6 +126,21 @@ impl Sender {
         }
     }
 
+    /// From now on the viewer shows this area as a video, or nothing. What was one before is in the next changes, exactly.
+    pub fn cover(&mut self, area: Option<&Rect>) {
+        for (stale, covered) in self.stale.iter_mut().zip(&mut self.covered) {
+            *stale |= mem::take(covered);
+        }
+        if let Some(area) = area {
+            self.grid.mark(area, &mut self.covered);
+        }
+    }
+
+    /// About how many bytes `area` takes when all of it has changed.
+    pub fn exactly(&self, area: &Rect) -> usize {
+        area.width * area.height / (TILE * TILE) * self.tile_bytes
+    }
+
     /// The same, but looks only where `now` is `dirty`: where it may differ from the frame of the last call.
     pub fn update_in(
         &mut self,
@@ -138,12 +159,23 @@ impl Sender {
             Dirty::Anywhere => {
                 let everywhere = vec![true; self.grid.tiles()];
                 let changed = self.grid.changed(now, &before, &everywhere);
-                let missed = changed.iter().filter(|tile| !self.suspects[**tile]);
+                let told = |tile: usize| self.suspects[tile] || self.covered[tile];
+                let missed = changed.iter().filter(|tile| !told(**tile));
                 let missed = self.grid.join(missed.copied());
                 (changed, missed)
             }
         };
         self.suspects.fill(false);
+        let mut wanted = vec![false; self.grid.tiles()];
+        for tile in changed {
+            wanted[tile] = true;
+        }
+        let shown = self.stale.iter().zip(&self.covered);
+        for (wanted, (stale, covered)) in wanted.iter_mut().zip(shown) {
+            *wanted = (*wanted || *stale) && !covered;
+        }
+        let wanted = wanted.iter().enumerate().filter(|(_, wanted)| **wanted);
+        let changed: Vec<usize> = wanted.map(|(tile, _)| tile).collect();
         if changed.is_empty() {
             return Ok(None);
         }
@@ -187,6 +219,7 @@ impl Sender {
         let left = waiting.len() - replaced.len();
         for tile in moved.iter().chain(&replaced) {
             self.viewer.take_tile(now, &self.grid.area(*tile));
+            self.stale[*tile] = false;
         }
         Ok(Some(Sent {
             body,
@@ -259,7 +292,7 @@ impl Receiver {
         let bits = self.grid.tiles().div_ceil(8);
         let all_pixels = self.picture.frame().size();
         let longest = DISTANCE + 2 * bits + all_pixels.0 * all_pixels.1 * 4;
-        let mut plain = std::mem::take(&mut self.plain);
+        let mut plain = mem::take(&mut self.plain);
         plain.clear();
         plain.reserve_exact(longest);
         let result = self
@@ -560,6 +593,33 @@ mod tests {
             let (sent, _) = pair.show(&doubled(scrolled)).unwrap();
             assert!(sent.moved > sent.replaced, "{scrolled}: {sent:?}");
         }
+    }
+
+    /// The viewer paints a video over its picture, which stays as it was.
+    #[test]
+    fn what_was_a_video_is_sent_again_exactly() {
+        let mut pair = Pair::new();
+        let mut now = text(0);
+        pair.show(&now);
+        let video = Rect {
+            x: 64,
+            y: 64,
+            width: 256,
+            height: 256,
+        };
+        pair.sender.cover(Some(&video));
+        fill(&mut now, video, 7);
+        let frame = Frame::new(&now, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+        assert!(pair.sender.update(&frame, usize::MAX).unwrap().is_none());
+        // It ends with the same pixels as at its beginning in all but one tile.
+        let mut now = text(0);
+        fill(&mut now, Rect { width: 32, ..video }, 9);
+        pair.sender.cover(None);
+        let (sent, areas) = pair.show(&now).unwrap();
+        assert_eq!(sent.replaced + sent.moved, 64);
+        let painted: usize = areas.iter().map(|area| area.width * area.height).sum();
+        assert_eq!(painted, 256 * 256);
+        assert!(pair.show(&now).is_none());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use mac_sys::{
     session::{self, State},
 };
 use mux::{Buffered, Socket};
-use proto::{Bulk, Cursor, FromAgent, Secret, Size, ToAgent, Update};
+use proto::{Bulk, Cursor, FromAgent, Secret, Size, ToAgent};
 
 use crate::menu::Presence;
 use serde::Deserialize;
@@ -35,7 +35,7 @@ use tokio::{
         oneshot, watch,
     },
     task::spawn_blocking,
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tracing::{debug, info, warn};
 
@@ -51,6 +51,8 @@ use crate::{
 
 /// How soon to try again after a problem, or while the daemon does not run.
 const RETRY: Duration = Duration::from_secs(1);
+/// How long the last picture of a session may take. Usually a few milliseconds.
+const WORKER_ENDS: Duration = Duration::from_millis(200);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
 /// What the user does while the hands are busy with a drag. If there is more, it waits in the daemon.
@@ -165,7 +167,7 @@ async fn session(
         size,
         guarded,
         (screen, seat, desk),
-        Pipeline::new(Report::new(report_seconds)),
+        Pipeline::new(size, Report::new(report_seconds)),
         (&mut from_daemon, &mut to_daemon),
     )
     .await;
@@ -337,7 +339,7 @@ async fn pictures(
     to_daemon: &mut Socket<OwnedWriteHalf>,
 ) -> Result<End> {
     to_daemon.write(&FromAgent::Started { size }).await?;
-    let (send, updates) = unbounded_channel::<Update>();
+    let (send, updates) = unbounded_channel::<FromAgent>();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
@@ -364,6 +366,7 @@ async fn pictures(
         loop {
             match mux::read(from_daemon).await? {
                 ToAgent::Shown { sequence, speed } => pipeline.shown(sequence, speed),
+                ToAgent::NoVideo => pipeline.no_video(),
                 ToAgent::Input(input) => {
                     // Not what the user types on their desktop.
                     if at_login_page || !visible.get() {
@@ -402,13 +405,20 @@ async fn pictures(
         result = follow(&visible, &pointer) => result,
     };
     pipeline.end(Ok(()));
-    worker.await?.and(result)
+    // An encoder that hangs must not hold up the lock. The worker ends by itself after that.
+    match timeout(WORKER_ENDS, worker).await {
+        Ok(ended) => ended?.and(result),
+        Err(_) => {
+            warn!("the last picture takes long");
+            result
+        }
+    }
 }
 
 /// What the daemon hears from here during a session.
 pub struct Outgoing {
     /// The session ends when there will be no more.
-    pub updates: UnboundedReceiver<Update>,
+    pub updates: UnboundedReceiver<FromAgent>,
     /// Once the viewer's user may see everything.
     pub open: oneshot::Receiver<()>,
     /// What the mouse pointer looks like. Only the newest one counts.
@@ -464,7 +474,7 @@ impl Outgoing {
                 Some(line) = lines.recv() => FromAgent::Typed(line),
                 Some(message) = copied.recv() => FromAgent::Clipboard(message),
                 update = updates.recv() => match update {
-                    Some(update) => FromAgent::Update(update),
+                    Some(update) => update,
                     // The worker has stopped and says why.
                     None => return Ok(End::Stopped),
                 },

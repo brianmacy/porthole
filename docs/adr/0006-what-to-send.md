@@ -83,10 +83,11 @@ when asked. After a loss without one, the HEVC decoder refuses the next frame, s
 
 Letting macOS deliver video-format frames instead of BGRA would save about 0.6 ms at 1440p. Comparing needs BGRA.
 
-## Video: the design (2026-12-26, being built)
+## Video: the design (2026-12-26, built)
 
-**Today,** a video of 1280x720 at 30 Hz over 50 Mbit/s, 20 ms there and back and 0.2% loss, reaches its display after 205 ms (p50) and
-368 ms (p95), exact and in pieces. **Goal:** under 80 and 150 ms, and keys no slower than today.
+**Before,** a video of 1280x720 at 30 Hz over 50 Mbit/s, 20 ms there and back and 0.2% loss, reached its display after 205 ms (p50) and
+368 ms (p95), exact and in pieces. **Goal:** under 80 and 150 ms, and keys no slower than before. What came of it is
+[below](#what-came-of-it).
 
 **Measured** on an M1 Max with drawn pictures like film, one run each, at 40 Mbit/s unless named. The median, and in brackets p95:
 
@@ -112,10 +113,11 @@ Whether the size of the pictures follows the connection decides more than the ti
 
 So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
 
-1. **When.** Exact pixels stay the rule, and on a fast network video never starts. If changes were left over for 200 ms, and tiles that
-   changed in most pictures of the last 300 ms cause most of them, the rectangle around those becomes the video: one at a time, at least
-   256x256, even coordinates. It ends when exact pixels would fit again, or when nothing in it has changed for 250 ms.
-   The encoder is made on another thread, and exact pieces go on until its first picture is there.
+1. **When.** Exact pixels stay the rule. The rectangle around the largest group of tiles that changed at least 5 times in the last 300 ms
+   becomes a video if changes have been left over for 200 ms, and if it would take more than the whole connection exactly. So on a fast
+   network video never starts. One at a time, at least 256x256. It ends when exact pixels would take less than half of the connection, or
+   when nothing in it has changed for 250 ms. The encoder is made on another thread as soon as an area qualifies, before the 200 ms are
+   over, and exact pieces go on until it is there.
 2. **Bit rate:** 80% of the connection's speed, which **the viewer measures and says with each confirmation** (built, version 8 of the
    messages): the size of a picture by the time from its first byte to its last, the middle one of the last five. The speed that `Flow`
    measures won't do. It counts the way there and back as time to send, so 30 small pictures a second would get 20% of the connection at a
@@ -124,17 +126,25 @@ So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
    because QUIC itself speeds up that slowly.
    The area is copied once, into a buffer of the encoder. VideoToolbox would copy it anyway, for twice the processor time, and might
    read the captured picture after macOS has it back.
-3. **Only the newest picture waits,** and it is encoded only while `Flow` has room, as today. So nothing queues up.
-4. **On the way:** a new message with sequence number, area, whether it is a complete picture, and the HEVC data. Same lane and numbers as
-   updates, so order, confirmation and `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. The
-   daemon tells the agent whether the viewer knows video; with a peer that speaks 7, everything stays exact.
-5. **No stream for each picture yet.** Leaving out a late one breaks all that follow until the next complete picture, which is as big as an
-   ordinary one or bigger and has to be asked for first. Waiting for a lost packet takes about one trip there and back. Measured with 1% loss
-   and 100 ms before we decide otherwise.
-6. **Viewer:** every picture is decoded, and drawn from the decoder's surface without a copy. If decoding fails, the viewer says so, and the
-   host stays with exact pixels for the rest of the session. Sizes are checked before decoding, and the message is fuzzed.
-7. **Exact again.** The host marks the area's tiles as unknown at the viewer. An unknown tile never counts as equal and is never the source of
-   a scroll. When the video ends, they go out exact, in the usual pieces, and the fingerprints have to match.
+3. **Only the newest picture waits,** and it is encoded only when it may go. One picture is often larger than `Flow`'s window, and waiting
+   for its confirmation left out every second one. That window also remembers for 10 s what the connection could do before, so after a
+   change from 50 to 10 Mbit/s the video was over a second late. So a video has a limit of its own: the host reckons from the speed that
+   the viewer says when each picture has left, and sends the next one right after. Each confirmation corrects that. If one is over 50 ms
+   late, the host waits for it.
+   The encoder pads its output to keep its speed. After a pause of 59 s that was a picture of 59 MB, and after longer ones it did not
+   answer. So it is told of steps of 1/120 to 1/24 s only, and the padding ("filler data", units of kind 38) is not sent.
+4. **On the way:** a new message with sequence number, area and the HEVC data. Same lane and numbers as updates, so order, confirmation and
+   `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. Only a viewer that knows video says how
+   fast pictures arrive, and without that the agent sends none, so with a peer that speaks 7 everything stays exact.
+5. **No stream for each picture.** Leaving out a late one breaks all that follow until the next complete picture, which is as big as an
+   ordinary one or bigger and has to be asked for first. Waiting for a lost packet takes about one trip there and back. With loss, video
+   in one stream still has a better median than exact pixels, see the table below, so it isn't worth it now.
+6. **Viewer:** every picture is decoded, and copied once from the decoder's surface into the window's texture. If decoding fails, the viewer
+   says so, and the host stays with exact pixels for the rest of the session, as it does if encoding fails. The area is checked before
+   decoding, and the message is fuzzed.
+7. **Exact again.** Video never touches the exact picture that both sides keep, so it can go on serving as the source of a scroll. The host
+   leaves the area's tiles out of its updates, and when the video ends it sends all of them exactly, in the usual pieces, whether they have
+   changed or not.
 8. **No hardware encoder,** as in some virtual machines: exact pixels, as today. There is no H.264.
 
 **Expected** at 50 Mbit/s and 20 ms: compare 1, encode 5, send 167 KB 27, way 10, decode 3, between the processes 1, together **about 47 ms**,
@@ -142,8 +152,39 @@ before the display's turn. Sending is the largest part, and a lower rate shorten
 
 **The price:** colored text inside a video area is blurred until it stands still, since HEVC as we use it halves the resolution of color.
 
-**Steps,** each with its tests: the connection's speed (built); encoder and decoder in `mac-sys` (built); choosing the area and unknown tiles; message, version 8 and
-viewer; the benchmark before and after, and limits in CI for copies, memory and calls.
+An encoder that hangs should hold up neither keys nor the pointer, and the lock at the end of a session by 0.2 s at most. That follows from
+the code; no test makes a real encoder hang.
+
+### What came of it
+
+The benchmark on an M1 Max, 50 Mbit/s, 20 ms there and back, 0.2% loss, p50 / p95. "Exact" is the same program with video turned off, one
+run. Video is the range of four runs:
+
+| | Exact | Video |
+|---|---|---|
+| Video, its first second | 278 / 510 ms | 97 to 110 / 350 to 468 ms |
+| **Video, later** | **250 / 393 ms** | **80 to 84 / 116 to 132 ms** |
+| A new mouse pointer during a video | 20 / 37 ms | 24 to 27 / 37 to 39 ms |
+| A key, nothing else | 13.2 / 15.0 ms | 13.2 to 13.4 / about 15 ms |
+
+So p95 meets the goal and the median just misses it. The first second is slow, since it starts with exact pieces until the video is there.
+
+A video after its first second, by loss and by the time there and back, one run each, p50 / p99:
+
+| Loss | Time | Exact | Video |
+|---|---|---|---|
+| 0% | 20 ms | 213 / 414 ms | 73 / 102 ms |
+| 0% | 50 ms | 210 / 373 ms | 88 / 114 ms |
+| 0% | 100 ms | 258 / 447 ms | 109 / 130 ms |
+| 0.1% | 20 ms | 223 / 402 ms | 75 / 130 ms |
+| 0.1% | 50 ms | 245 / 481 ms | 96 / 166 ms |
+| 0.1% | 100 ms | 310 / 555 ms | 234 / **644** ms |
+| 1% | 20 ms | 284 / 555 ms | 84 / 155 ms |
+| 1% | 50 ms | 310 / 578 ms | 181 / 533 ms |
+| 1% | 100 ms | 600 / 1130 ms | 403 / 989 ms |
+
+The median is better everywhere, so the host has no rule that turns video off when packets are lost. Far away and with loss, a video
+still stalls for up to a second, as exact pixels do.
 
 ## Not tested
 
