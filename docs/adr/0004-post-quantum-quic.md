@@ -39,7 +39,15 @@
    and 2% loss, a key behind 4 MB of text took 34 ms (median) without it, and 13 ms with it, as on an idle connection. Keeping one
    datagram of the window free instead made keys as fast, but text took 7% longer.
 
-   Both sides agree on this with the protocol name of TLS: `rdd/2`, or `rdd/1` with an app from before, which gets everything but
+   Cubic, quinn's way to find the speed of a connection, takes every loss for a full one and slows down, but wireless networks lose
+   a few datagrams anyway. So it doesn't hear of a loss (added 2026-12-26) while answers take at most 40 ms longer than the quickest
+   one and at most about 3% is lost. At 50 Mbit/s, 50 ms there and back and 0.1% loss, scrolled text took 115 ms (median) instead of
+   458, and at 100 ms and 1% loss 277 ms instead of 1568. Without losses nothing changes. quinn's BBR is as fast there, but its
+   estimate of the speed never falls: after a change from 50 to 10 Mbit/s, scrolled text took 391 ms with it, and 261 with this.
+   These steps sent the whole text again, because the benchmark did not yet recognize its scrolling (ADR 0006).
+   The price: when a file and pictures fill a connection, pictures come a little later, 118 ms instead of 104.
+
+   Both sides agree on this with the protocol name of TLS: `rdd/2` and later, or `rdd/1` with an app from before, which gets everything but
    Bulk on one stream, as it always did. So either Mac can be updated first.
 
 ## Results

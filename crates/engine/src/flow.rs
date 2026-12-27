@@ -11,6 +11,8 @@ const FILL: f64 = 1.25;
 /// Big changes are sent in pieces that take the connection about this long.
 const PIECE: f64 = 0.05;
 const MAX_PIECE: usize = 1024 * 1024;
+/// An answer that is so many seconds late means that the connection has got slower. A lost datagram costs less on most connections.
+const LATE: f64 = 0.05;
 
 /// Counts what is on the way to the viewer, and measures how much fits without waiting in a queue: the highest speed
 /// times the shortest delay. The network's own limit is no help, because it grows until something gets lost.
@@ -29,6 +31,10 @@ pub struct Flow {
     delays: VecDeque<Measured>,
     /// In bytes per second.
     speeds: VecDeque<Measured>,
+    /// How long the way there and back takes besides the bytes, in seconds. Only if the viewer says its speed.
+    ways: VecDeque<Measured>,
+    /// When the last answer came.
+    answered: f64,
 }
 
 #[derive(Debug)]
@@ -74,6 +80,36 @@ impl Flow {
         now - self.alone < MEMORY && bytes < self.window()
     }
 
+    /// In how many seconds the next picture of a video may go, or `None` if the viewer has to answer first. `speed` is what the viewer
+    /// measures now, in bytes per second.
+    ///
+    /// Not [`Flow::window`]: it remembers for long what the connection could do before, and during a video nothing small shows the real
+    /// delay. One picture is also often larger than what fits on the way, and its answer only comes after all of it. By then the next one
+    /// is late. So this reckons when each has left, and the next one goes right after the last, unless an answer is late.
+    pub fn next_picture(&self, speed: u64, now: f64) -> Option<f64> {
+        let Some(oldest) = self.on_the_way.front() else {
+            return Some(0.0);
+        };
+        if speed == 0 {
+            return None;
+        }
+        let way = self.way();
+        let left =
+            |before: f64, sent: &Sent| before.max(sent.at) + sent.bytes as f64 / speed as f64;
+        let before = self.answered - way;
+        if now > left(before, oldest) + way + LATE {
+            return None;
+        }
+        let last = self.on_the_way.iter().fold(before, left);
+        Some((last - now).max(0.0))
+    }
+
+    /// Too short rather than too long, or a queue would count as a longer way.
+    fn way(&self) -> f64 {
+        let ways = self.ways.iter().map(|m| m.value);
+        ways.reduce(f64::min).unwrap_or(0.0)
+    }
+
     /// Counts an update and returns its sequence number.
     pub fn send(&mut self, bytes: usize, now: f64) -> u64 {
         let sequence = self.next;
@@ -92,8 +128,8 @@ impl Flow {
         sequence
     }
 
-    /// The viewer shows everything up to `sequence`.
-    pub fn shown(&mut self, sequence: u64, now: f64) {
+    /// The viewer shows everything up to `sequence`, and measures this `speed` in bytes per second, or 0 if it does not say.
+    pub fn shown(&mut self, sequence: u64, speed: u64, now: f64) {
         while let Some(sent) = self.on_the_way.pop_front_if(|s| s.sequence <= sequence) {
             self.arrived += sent.bytes;
             let delay = now - sent.at;
@@ -103,6 +139,12 @@ impl Flow {
             if sent.alone {
                 remember(&mut self.delays, now, delay);
             }
+            // If it had to wait for the one before, it says nothing new.
+            if speed > 0 && sent.at >= self.answered - self.way() {
+                let way = (delay - sent.bytes as f64 / speed as f64).max(0.0);
+                remember(&mut self.ways, now, way);
+            }
+            self.answered = now;
             let speed = (self.arrived - sent.arrived) as f64 / delay;
             remember(&mut self.speeds, now, speed);
         }
@@ -113,6 +155,40 @@ impl Flow {
 fn remember(values: &mut VecDeque<Measured>, at: f64, value: f64) {
     while values.pop_front_if(|m| at - m.at > MEMORY).is_some() {}
     values.push_back(Measured { at, value });
+}
+
+/// Measures at the viewer how fast pictures arrive: from the first byte of each to its last, so the way there does not count.
+#[derive(Debug, Default)]
+pub struct Arrivals {
+    /// In bytes per second.
+    speeds: VecDeque<f64>,
+}
+
+impl Arrivals {
+    /// Smaller ones arrive in too few datagrams to say anything.
+    const SMALLEST: usize = 16 * 1024;
+    /// The middle one of so many counts. A picture that waited behind a lost datagram seems far too slow or too fast.
+    const LAST: usize = 5;
+
+    /// A picture of so many `bytes` `took` so many seconds.
+    pub fn add(&mut self, bytes: usize, took: f64) {
+        if bytes < Self::SMALLEST {
+            return;
+        }
+        if self.speeds.len() == Self::LAST {
+            self.speeds.pop_front();
+        }
+        self.speeds.push_back(bytes as f64 / took);
+    }
+
+    /// In bytes per second, or 0 as long as it is not known.
+    pub fn speed(&self) -> u64 {
+        let mut speeds: Vec<_> = self.speeds.iter().copied().collect();
+        speeds.sort_unstable_by(f64::total_cmp);
+        speeds
+            .get(speeds.len() / 2)
+            .map_or(0, |speed| *speed as u64)
+    }
 }
 
 #[cfg(test)]
@@ -126,11 +202,94 @@ mod tests {
         assert!(flow.has_room(0.0));
         assert_eq!(flow.send(1, 0.0), 1);
         assert!(!flow.has_room(0.0));
-        flow.shown(1, 1.0);
+        flow.shown(1, 0, 1.0);
         assert!(flow.has_room(1.0));
         // Alone, whatever its size.
         flow.send(100 * MIN_WINDOW, 1.0);
         assert!(!flow.has_room(1.0));
+    }
+
+    #[test]
+    fn a_video_does_not_wait_for_each_answer() {
+        let mut flow = Flow::default();
+        // A picture takes a second, and the way half of one.
+        let (picture, speed) = (1000, 1000);
+        flow.send(picture, 0.0);
+        flow.shown(0, speed, 1.5);
+        assert_eq!(flow.next_picture(speed, 2.0), Some(0.0));
+        flow.send(picture, 2.0);
+        let wait = flow.next_picture(speed, 2.1).unwrap();
+        assert!((wait - 0.9).abs() < 0.001, "{wait}");
+        assert_eq!(flow.next_picture(speed, 3.0), Some(0.0));
+        flow.send(picture, 3.0);
+        // If the answer is late, the connection is slower than that.
+        assert_eq!(flow.next_picture(speed, 3.6), None);
+        flow.shown(1, speed, 3.7);
+        assert!(flow.next_picture(speed, 3.7).is_some());
+    }
+
+    /// A video at 30 Hz over a connection that changes, whose first byte and answer together take `delay`. Returns the worst delay in
+    /// the last of three seconds at each speed, and which share of the pictures went then.
+    fn video(speeds: &[f64], delay: f64) -> Vec<(f64, f64)> {
+        let mut flow = Flow::default();
+        // When the viewer shows each picture, and how fast it came.
+        let mut arrivals: VecDeque<(u64, f64, f64, f64)> = VecDeque::new();
+        let (mut free_at, mut waiting, mut known) = (0.0_f64, None, speeds[0] as u64);
+        let mut seen = vec![(0.0_f64, 0.0); speeds.len()];
+        for step in 0..speeds.len() * 3000 {
+            let now = step as f64 / 1000.0;
+            let speed = speeds[step / 3000];
+            while let Some((sequence, drawn, at, came)) = arrivals.pop_front_if(|it| it.2 <= now) {
+                known = came as u64;
+                flow.shown(sequence, known, now);
+                let (worst, share) = &mut seen[step / 3000];
+                if step % 3000 >= 2000 {
+                    *worst = worst.max(at - drawn);
+                    *share += 1.0 / 30.0;
+                }
+            }
+            if step % 33 == 0 {
+                waiting = Some(now);
+            }
+            if flow
+                .next_picture(known, now)
+                .is_some_and(|wait| wait <= 0.0)
+                && let Some(drawn) = waiting.take()
+            {
+                let bytes = (known as f64 * 0.8 / 30.0) as usize;
+                free_at = free_at.max(now) + bytes as f64 / speed;
+                arrivals.push_back((flow.send(bytes, now), drawn, free_at + delay, speed));
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_video_stays_quick_on_a_connection_that_changes() {
+        for delay in [0.02, 0.1] {
+            for (worst, share) in video(&[6e6, 1.25e6, 6e6], delay) {
+                assert!(worst < delay + 0.08, "{worst:.3} s at {delay}");
+                assert!(share > 0.9, "only {share:.2} of the pictures at {delay}");
+            }
+        }
+    }
+
+    #[test]
+    fn lost_datagrams_do_not_change_the_speed_of_arrivals() {
+        let mut arrivals = Arrivals::default();
+        assert_eq!(arrivals.speed(), 0);
+        arrivals.add(100, 1.0);
+        assert_eq!(arrivals.speed(), 0);
+        // Two in five had to wait, one for a datagram of its own and one for an earlier picture's.
+        for took in [0.025, 0.2, 0.025, 0.000_01, 0.025] {
+            arrivals.add(150_000, took);
+            assert_eq!(arrivals.speed(), 6_000_000);
+        }
+        // The connection has got slower.
+        for _ in 0..3 {
+            arrivals.add(150_000, 0.1);
+        }
+        assert_eq!(arrivals.speed(), 1_500_000);
     }
 
     /// Scrolls for `seconds` through a connection that does `speed` bytes per second and takes `delay` seconds for
@@ -143,7 +302,7 @@ mod tests {
         for step in 0..(seconds * 10_000.0) as u32 {
             let now = f64::from(step) / 10_000.0;
             while let Some((sequence, sent, _)) = arrivals.pop_front_if(|(_, _, at)| *at <= now) {
-                flow.shown(sequence, now);
+                flow.shown(sequence, 0, now);
                 total += update;
                 if now > 1.0 {
                     worst = worst.max(now - sent);
@@ -182,7 +341,7 @@ mod tests {
         for step in 0.. {
             let now = f64::from(step) / 10_000.0;
             while let Some((sequence, _)) = arrivals.pop_front_if(|(_, at)| *at <= now) {
-                flow.shown(sequence, now);
+                flow.shown(sequence, 0, now);
                 longest = longest.max(now - last);
                 last = now;
             }

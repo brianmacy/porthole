@@ -60,8 +60,9 @@ impl Report {
         self.on_the_way.push_back((sequence, displayed));
     }
 
-    /// The viewer has confirmed this one. `window` is how much may be on the way.
-    pub fn shown(&mut self, sequence: u64, window: usize) {
+    /// The viewer has confirmed this one. `window` is how much may be on the way, and `speed` how many bytes
+    /// per second arrive.
+    pub fn shown(&mut self, sequence: u64, window: usize, speed: u64) {
         while let Some((_, displayed)) = self.on_the_way.pop_front_if(|(s, _)| *s <= sequence) {
             self.total.push((mac_sys::now() - displayed) * 1000.0);
         }
@@ -74,6 +75,7 @@ impl Report {
             captured = self.captured,
             sent,
             window_kb = window / 1000,
+            speed_kb = speed / 1000,
             "p50/p95/worst: {} KB, capture {} ms, waiting {} ms, compare {} ms, until confirmed {} ms",
             summary(&mut self.bytes),
             summary(&mut self.capture),

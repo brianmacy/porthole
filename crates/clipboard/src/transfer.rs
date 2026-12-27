@@ -1,16 +1,140 @@
 //! Something large on its way between the clipboards, piece by piece, and only as fast as the receiving side uses it.
 
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc as blocking},
+    time::Instant,
 };
 
 use bytes::Bytes;
 use proto::Bulk;
 use tokio::sync::mpsc::Sender;
 
-/// Most bytes on their way. Enough for 20 MB/s over a connection that answers after 50 ms.
-pub const WINDOW: u64 = 1 << 20;
+/// Bytes that may be on their way before the connection's speed is known. 10 Mbit/s need 50 ms for them.
+pub const FIRST: u64 = 64 << 10;
+/// Always allowed.
+const LEAST: f64 = (16 << 10) as f64;
+/// Most bytes on their way, about as many as QUIC lets through on one stream. Enough for 13 MB/s over a connection that answers
+/// after 100 ms.
+const MOST: f64 = (5 << 18) as f64;
+/// Seconds of data that may wait in the network, in front of the next key press.
+const QUEUE: f64 = 0.03;
+/// How much more than exactly fills the connection may be on its way, besides [`QUEUE`].
+const FILL: f64 = 1.25;
+/// The same at first, until the connection is full: until so many speeds in a row were not much higher than the ones before.
+const SEARCH: f64 = 3.0;
+const FASTER: f64 = 1.25;
+const TRIES: u32 = 3;
+/// Forget after this many seconds how fast the connection can answer.
+const MEMORY: f64 = 10.0;
+/// So many of the last speeds count, because one alone may be too low.
+const SPEEDS: usize = 5;
+/// Seconds over which a speed is measured, or longer if the connection takes longer to answer.
+const ROUND: f64 = 0.05;
+
+/// Decides how much the other side may send: as much as the connection needs to stay busy, and little that waits in it, because no
+/// priority can overtake that. It measures how long it takes until something comes that was only allowed by an answer, and how
+/// much comes in such a time.
+///
+/// All times are in seconds on the same clock.
+pub struct Pace {
+    /// The total that the other side was last told.
+    credit: u64,
+    /// When it was told that, and the total before it, until something comes that is beyond that.
+    asked: VecDeque<(f64, u64)>,
+    /// When nothing was on its way. Only then does an answer show the real delay.
+    alone: f64,
+    /// With their times.
+    delays: VecDeque<(f64, f64)>,
+    /// In bytes per second.
+    speeds: VecDeque<f64>,
+    /// When the speed was last measured, and what had arrived until then. Begins when the first of it is here.
+    round: Option<(f64, u64)>,
+    /// How many more speeds that are not higher it takes until the connection counts as full.
+    tries: u32,
+}
+
+impl Pace {
+    /// The other side has been asked for [`FIRST`] bytes.
+    pub fn new(now: f64) -> Self {
+        Self {
+            credit: FIRST,
+            asked: [(now, 0)].into(),
+            alone: now,
+            delays: VecDeque::new(),
+            speeds: VecDeque::new(),
+            round: None,
+            tries: TRIES,
+        }
+    }
+
+    /// The shortest one lately, or 0 if it is not known.
+    fn delay(&self) -> f64 {
+        let delays = self.delays.iter().map(|(_, delay)| *delay);
+        delays.reduce(f64::min).unwrap_or(0.0)
+    }
+
+    /// So many bytes have arrived in all.
+    pub fn arrived(&mut self, all: u64, now: f64) {
+        let is_old = |(at, _): &mut (f64, f64)| now - *at > MEMORY;
+        while let Some((at, _)) = self.asked.pop_front_if(|(_, before)| *before < all) {
+            while self.delays.pop_front_if(is_old).is_some() {}
+            self.delays.push_back((now, now - at));
+        }
+        let (since, before) = *self.round.get_or_insert((now, all));
+        let passed = now - since;
+        if passed >= self.delay().max(ROUND) {
+            let speed = (all - before) as f64 / passed;
+            if self.tries > 0 {
+                let grows = speed > self.speed() * FASTER;
+                self.tries = if grows { TRIES } else { self.tries - 1 };
+            }
+            if self.speeds.len() == SPEEDS {
+                self.speeds.pop_front();
+            }
+            self.speeds.push_back(speed);
+            self.round = Some((now, all));
+        }
+    }
+
+    /// The highest one lately, or 0 if it is not known.
+    fn speed(&self) -> f64 {
+        self.speeds.iter().copied().fold(0.0, f64::max)
+    }
+
+    fn window(&self) -> u64 {
+        if self.speeds.is_empty() {
+            return FIRST;
+        }
+        let fill = if self.tries > 0 { SEARCH } else { FILL };
+        (self.speed() * (self.delay() * fill + QUEUE)).clamp(LEAST, MOST) as u64
+    }
+
+    /// `used` bytes have been used in all. Returns the new total to tell the other side, if it is time for that.
+    pub fn ask(&mut self, used: u64, now: f64) -> Option<u64> {
+        let mut window = self.window();
+        let is_time = now - self.alone > MEMORY;
+        if used == self.credit {
+            self.alone = now;
+            if is_time {
+                // All of it at once would wait in the network. The rest follows when the first of it is here.
+                window = window.div_ceil(2);
+            }
+        } else if is_time {
+            // Once in a while everything has to arrive first.
+            return None;
+        }
+        let wanted = used + window;
+        // Not for every piece.
+        if wanted < self.credit + window / 4 {
+            return None;
+        }
+        self.asked.push_back((now, self.credit));
+        self.credit = wanted;
+        Some(wanted)
+    }
+}
 
 /// How much the other side wants, for the thread that sends.
 #[derive(Default)]
@@ -120,17 +244,37 @@ impl Pieces {
 
 /// Reads what arrives.
 pub struct Incoming<M> {
-    pub pieces: blocking::Receiver<Bulk>,
-    pub piece: Bytes,
+    pieces: blocking::Receiver<Bulk>,
+    piece: Bytes,
     /// How much of the piece was read.
-    pub read: usize,
+    read: usize,
     /// How much was read before the piece.
-    pub before: u64,
-    /// The total that the other side was last told.
-    pub credit: u64,
-    pub ended: bool,
+    before: u64,
+    started: Instant,
+    pace: Pace,
+    ended: bool,
     /// Learns how many bytes were read, and asks for more if it gets a new total.
-    pub more: M,
+    more: M,
+}
+
+impl<M: FnMut(u64, Option<u64>)> Incoming<M> {
+    /// The other side has just been asked for [`FIRST`] bytes.
+    pub fn new(pieces: blocking::Receiver<Bulk>, more: M) -> Self {
+        Self {
+            pieces,
+            piece: Bytes::new(),
+            read: 0,
+            before: 0,
+            started: Instant::now(),
+            pace: Pace::new(0.0),
+            ended: false,
+            more,
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
 }
 
 impl<M: FnMut(u64, Option<u64>)> Read for Incoming<M> {
@@ -139,18 +283,18 @@ impl<M: FnMut(u64, Option<u64>)> Read for Incoming<M> {
             if self.ended {
                 return Ok(0);
             }
+            if self.read > 0 {
+                // Before waiting for the next piece, which may only come because of this.
+                self.before += self.read as u64;
+                (self.piece, self.read) = (Bytes::new(), 0);
+                let credit = self.pace.ask(self.before, self.now());
+                (self.more)(self.before, credit);
+            }
             match self.pieces.recv().map_err(|_| stopped())? {
                 Bulk::Piece { bytes, .. } => {
-                    self.before += self.piece.len() as u64;
                     self.piece = bytes;
-                    self.read = 0;
-                    let wanted = self.before + WINDOW;
-                    // Not for every piece.
-                    let ask = wanted - self.credit >= WINDOW / 4;
-                    if ask {
-                        self.credit = wanted;
-                    }
-                    (self.more)(self.before, ask.then_some(wanted));
+                    let all = self.before + self.piece.len() as u64;
+                    self.pace.arrived(all, self.now());
                 }
                 Bulk::Done { whole: true, .. } => self.ended = true,
                 Bulk::Done { whole: false, .. } => {
@@ -196,5 +340,120 @@ mod tests {
         credit.stop();
         credit.raise(30);
         assert!(credit.wait(10).is_err());
+    }
+
+    /// A simulated connection, where a [`Pace`] decides how much is on its way.
+    struct Link {
+        pace: Pace,
+        now: f64,
+        /// When everything has left that was sent.
+        free: f64,
+        sent: u64,
+        allowed: u64,
+        used: u64,
+        /// Answers and pieces, with the times when they arrive.
+        answers: VecDeque<(f64, u64)>,
+        pieces: VecDeque<(f64, u64)>,
+    }
+
+    impl Link {
+        fn new(delay: f64) -> Self {
+            Self {
+                pace: Pace::new(0.0),
+                now: 0.0,
+                free: 0.0,
+                sent: 0,
+                allowed: 0,
+                used: 0,
+                answers: [(delay / 2.0, FIRST)].into(),
+                pieces: VecDeque::new(),
+            }
+        }
+
+        /// Goes on until `until` with so many bytes per second and an answer after `delay`. Returns the share of the speed that was
+        /// used, and the longest that something waited in the network.
+        fn run(&mut self, speed: f64, delay: f64, until: f64) -> (f64, f64) {
+            let (started, before, mut longest) = (self.now, self.used, 0.0_f64);
+            while self.now < until {
+                let now = self.now;
+                while let Some((_, credit)) = self.answers.pop_front_if(|(at, _)| *at <= now) {
+                    self.allowed = credit;
+                }
+                while self.sent < self.allowed {
+                    let piece = (8 << 10).min(self.allowed - self.sent);
+                    self.sent += piece;
+                    longest = longest.max(self.free - now);
+                    self.free = now.max(self.free) + piece as f64 / speed;
+                    self.pieces.push_back((self.free + delay / 2.0, piece));
+                }
+                while let Some((_, piece)) = self.pieces.pop_front_if(|(at, _)| *at <= now) {
+                    self.used += piece;
+                    self.pace.arrived(self.used, now);
+                    if let Some(credit) = self.pace.ask(self.used, now) {
+                        self.answers.push_back((now + delay / 2.0, credit));
+                    }
+                }
+                self.now += 0.0005;
+            }
+            let used = (self.used - before) as f64 / (until - started) / speed;
+            println!("{speed} bytes/s, {delay} s: {used:.3} used, {longest:.3} s waited");
+            (used, longest)
+        }
+    }
+
+    #[test]
+    fn it_fills_every_connection_but_nothing_waits_long() {
+        for (megabits, delay) in [
+            (4.0, 0.02),
+            (10.0, 0.02),
+            (50.0, 0.02),
+            (80.0, 0.1),
+            (900.0, 0.003),
+        ] {
+            let mut link = Link::new(delay);
+            let speed = megabits * 1e6 / 8.0;
+            let (used, _) = link.run(speed, delay, 2.0);
+            assert!(used > 0.5, "{megabits} Mbit/s, {delay} s, at first");
+            let (used, longest) = link.run(speed, delay, 40.0);
+            assert!(used > 0.9, "{megabits} Mbit/s, {delay} s");
+            assert!(longest < 0.1, "{megabits} Mbit/s, {delay} s");
+        }
+    }
+
+    #[test]
+    fn it_follows_a_connection_that_changes() {
+        let mut link = Link::new(0.01);
+        let (fast, slow) = (100e6 / 8.0, 10e6 / 8.0);
+        link.run(fast, 0.01, 5.0);
+        // Slower, and it answers later. It needs a while to be sure of that.
+        link.run(slow, 0.08, 20.0);
+        let (used, longest) = link.run(slow, 0.08, 40.0);
+        assert!(used > 0.9 && longest < 0.1);
+        link.run(fast, 0.01, 42.0);
+        let (used, longest) = link.run(fast, 0.01, 60.0);
+        assert!(used > 0.9 && longest < 0.1);
+    }
+
+    #[test]
+    fn it_asks_for_more_before_it_waits_for_it() {
+        let (send, pieces) = blocking::channel();
+        let (ask, asked) = blocking::channel();
+        let mut from = Incoming::new(pieces, move |_, credit| {
+            if let Some(credit) = credit {
+                ask.send(credit).unwrap();
+            }
+        });
+        let other = std::thread::spawn(move || {
+            send.send(piece(FIRST as usize)).unwrap();
+            // Whoever sends has used up what was allowed.
+            let more = asked.recv_timeout(std::time::Duration::from_secs(5));
+            assert!(more.unwrap() > FIRST);
+            let (transfer, whole) = (1, true);
+            send.send(Bulk::Done { transfer, whole }).unwrap();
+        });
+        let mut all = Vec::new();
+        from.read_to_end(&mut all).unwrap();
+        assert_eq!(all.len() as u64, FIRST);
+        other.join().unwrap();
     }
 }

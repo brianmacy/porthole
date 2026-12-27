@@ -20,7 +20,12 @@ fn main() -> Result<()> {
     thread::spawn(|| {
         let result = tokio::runtime::Runtime::new()
             .map_err(Into::into)
-            .and_then(|runtime| runtime.block_on(test()));
+            .and_then(|runtime| {
+                runtime.block_on(async {
+                    test(|it| it).await.context("on this macOS")?;
+                    test(Board::that_cannot_tell).await.context("on macOS 26")
+                })
+            });
         if let Err(e) = &result {
             eprintln!("FAILED: {e:#}");
         }
@@ -41,10 +46,11 @@ fn hold_up(time: Duration) {
     begun.recv().unwrap();
 }
 
-async fn test() -> Result<()> {
+/// `on` makes a clipboard behave as on some macOS.
+async fn test(on: fn(Board) -> Board) -> Result<()> {
     let name = format!("porthole-test-{}-slow", process::id());
-    let board = Board::named(&name);
-    let clipboard = Clipboard::new(Board::named(&name), false);
+    let board = on(Board::named(&name));
+    let clipboard = Clipboard::new(on(Board::named(&name)), false);
     let (connection, mut messages, _bulk) = clipboard.connect();
     connection.open(false);
     connection.settled().await;

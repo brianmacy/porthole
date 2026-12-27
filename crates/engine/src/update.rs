@@ -8,12 +8,12 @@
 //!
 //! The viewer moves first, then replaces.
 
-use std::{fmt, io};
+use std::{fmt, io, mem};
 
 use proto::Size;
 use zstd::bulk::{Compressor, Decompressor};
 
-use crate::picture::{Dirty, Frame, Grid, Picture, Rect};
+use crate::picture::{Dirty, Frame, Grid, Picture, Rect, TILE};
 
 /// The fastest of zstd's normal levels.
 pub(crate) const LEVEL: i32 = 1;
@@ -63,8 +63,8 @@ pub struct Sent {
     pub replaced: usize,
     /// Tiles that are still different at the viewer, because the change was too big for one piece.
     pub left: usize,
-    /// Tiles that have changed where they should not have, found while looking [`Dirty::Anywhere`].
-    pub missed: usize,
+    /// Where it has changed although it should not have, found while looking [`Dirty::Anywhere`].
+    pub missed: Vec<Rect>,
 }
 
 /// The host's side.
@@ -79,6 +79,10 @@ pub struct Sender {
     next: usize,
     /// The tiles that may be different at the viewer.
     suspects: Vec<bool>,
+    /// The tiles that the viewer shows as a video at the moment. They are not in any change.
+    covered: Vec<bool>,
+    /// The tiles that were a video, so the viewer has to paint them again, even if nothing in them has changed.
+    stale: Vec<bool>,
     /// A change before and after compression. Kept, because macOS takes longer to hand out so much memory than we need to fill it.
     plain: Vec<u8>,
     packed: Vec<u8>,
@@ -95,6 +99,8 @@ impl Sender {
             tile_bytes: TILE_BYTES,
             next: 0,
             suspects: vec![true; grid.tiles()],
+            covered: vec![false; grid.tiles()],
+            stale: vec![false; grid.tiles()],
             plain: Vec::new(),
             packed: Vec::new(),
         })
@@ -120,6 +126,21 @@ impl Sender {
         }
     }
 
+    /// From now on the viewer shows this area as a video, or nothing. What was one before is in the next changes, exactly.
+    pub fn cover(&mut self, area: Option<&Rect>) {
+        for (stale, covered) in self.stale.iter_mut().zip(&mut self.covered) {
+            *stale |= mem::take(covered);
+        }
+        if let Some(area) = area {
+            self.grid.mark(area, &mut self.covered);
+        }
+    }
+
+    /// About how many bytes `area` takes when all of it has changed.
+    pub fn exactly(&self, area: &Rect) -> usize {
+        area.width * area.height / (TILE * TILE) * self.tile_bytes
+    }
+
     /// The same, but looks only where `now` is `dirty`: where it may differ from the frame of the last call.
     pub fn update_in(
         &mut self,
@@ -134,49 +155,100 @@ impl Sender {
         self.suspect(dirty);
         let before = self.viewer.frame();
         let (changed, missed) = match dirty {
-            Dirty::In(_) => (self.grid.changed(now, &before, &self.suspects), 0),
+            Dirty::In(_) => (self.grid.changed(now, &before, &self.suspects), Vec::new()),
             Dirty::Anywhere => {
                 let everywhere = vec![true; self.grid.tiles()];
                 let changed = self.grid.changed(now, &before, &everywhere);
-                let missed = changed.iter().filter(|tile| !self.suspects[**tile]);
-                let missed = missed.count();
+                let told = |tile: usize| self.suspects[tile] || self.covered[tile];
+                let missed = changed.iter().filter(|tile| !told(**tile));
+                let missed = self.grid.join(missed.copied());
                 (changed, missed)
             }
         };
         self.suspects.fill(false);
+        let mut wanted = vec![false; self.grid.tiles()];
+        for tile in changed {
+            wanted[tile] = true;
+        }
+        let shown = self.stale.iter().zip(&self.covered);
+        for (wanted, (stale, covered)) in wanted.iter_mut().zip(shown) {
+            *wanted = (*wanted || *stale) && !covered;
+        }
+        let wanted = wanted.iter().enumerate().filter(|(_, wanted)| **wanted);
+        let changed: Vec<usize> = wanted.map(|(tile, _)| tile).collect();
         if changed.is_empty() {
             return Ok(None);
         }
-        let distance = self.grid.scrolled(now, &before, &changed).unwrap_or(0);
-        let (moved, mut replaced): (Vec<usize>, Vec<usize>) = changed
+        // The rest of a picture has not scrolled again.
+        let is_rest = matches!(dirty, Dirty::In(areas) if areas.is_empty());
+        let distance = (!is_rest).then(|| self.grid.scrolled(now, &before, &changed));
+        let distance = distance.flatten().unwrap_or(0);
+        let (moved, waiting): (Vec<usize>, Vec<usize>) = changed
             .iter()
             .partition(|tile| distance != 0 && self.grid.moved(now, &before, **tile, distance));
 
-        let most = (piece / self.tile_bytes.max(1)).max(FEW);
-        let left = replaced.len().saturating_sub(most);
-        if left > 0 {
-            let first = replaced.partition_point(|tile| *tile < self.next);
-            replaced.rotate_left(first);
-            for tile in replaced.drain(most..) {
-                self.suspects[tile] = true;
-            }
-            self.next = replaced.last().map_or(0, |tile| tile + 1);
+        // Every part of the screen gets its turn.
+        let first = waiting.partition_point(|tile| *tile < self.next);
+        let mut most = (piece / self.tile_bytes.max(1)).max(FEW);
+        let (body, replaced) = loop {
+            let turn = waiting[first..].iter().chain(&waiting[..first]);
+            let mut replaced: Vec<usize> = turn.take(most).copied().collect();
+            let last = replaced.last().copied();
             // The viewer reads them in this order.
             replaced.sort_unstable();
+            let body = self.pack(now, distance, [&moved, &replaced])?;
+            if replaced.len() >= FEW {
+                self.tile_bytes = body.len() / replaced.len();
+            }
+            // These tiles are much harder to compress than the last ones. So few that it fits are less than half as many.
+            if replaced.len() > FEW && body.len() / 2 > piece {
+                most = (piece / self.tile_bytes.max(1)).max(FEW);
+                continue;
+            }
+            if replaced.len() < waiting.len() {
+                self.next = last.map_or(0, |tile| tile + 1);
+            }
+            break (body, replaced);
+        };
+        for tile in &waiting {
+            self.suspects[*tile] = true;
         }
+        for tile in &replaced {
+            self.suspects[*tile] = false;
+        }
+        let left = waiting.len() - replaced.len();
+        for tile in moved.iter().chain(&replaced) {
+            self.viewer.take_tile(now, &self.grid.area(*tile));
+            self.stale[*tile] = false;
+        }
+        Ok(Some(Sent {
+            body,
+            moved: moved.len(),
+            replaced: replaced.len(),
+            left,
+            missed,
+        }))
+    }
 
+    /// The compressed form of a change, with the tiles that moved and those with new pixels.
+    fn pack(
+        &mut self,
+        now: &Frame<'_>,
+        distance: isize,
+        [moved, replaced]: [&[usize]; 2],
+    ) -> Result<Vec<u8>, Error> {
         // Tiles are 32x32, so even 5K pictures are far below the limits of these numbers.
         let body = &mut self.plain;
         body.clear();
         body.extend((distance as i32).to_le_bytes());
-        for tiles in [&moved, &replaced] {
+        for tiles in [moved, replaced] {
             let mut bits = vec![0_u8; self.grid.tiles().div_ceil(8)];
             for tile in tiles {
                 bits[tile / 8] |= 1 << (tile % 8);
             }
             body.extend(bits);
         }
-        for tile in &replaced {
+        for tile in replaced {
             let area = self.grid.area(*tile);
             for y in area.y..area.y + area.height {
                 body.extend_from_slice(now.row(area.x, y, area.width));
@@ -186,20 +258,7 @@ impl Sender {
         self.packed.clear();
         self.packed.reserve(longest);
         self.compressor.compress_to_buffer(body, &mut self.packed)?;
-        let body = self.packed.clone();
-        if replaced.len() >= FEW {
-            self.tile_bytes = body.len() / replaced.len();
-        }
-        for tile in moved.iter().chain(&replaced) {
-            self.viewer.take_tile(now, &self.grid.area(*tile));
-        }
-        Ok(Some(Sent {
-            body,
-            moved: moved.len(),
-            replaced: replaced.len(),
-            left,
-            missed,
-        }))
+        Ok(self.packed.clone())
     }
 }
 
@@ -233,7 +292,7 @@ impl Receiver {
         let bits = self.grid.tiles().div_ceil(8);
         let all_pixels = self.picture.frame().size();
         let longest = DISTANCE + 2 * bits + all_pixels.0 * all_pixels.1 * 4;
-        let mut plain = std::mem::take(&mut self.plain);
+        let mut plain = mem::take(&mut self.plain);
         plain.clear();
         plain.reserve_exact(longest);
         let result = self
@@ -325,7 +384,7 @@ mod tests {
             let same = receiver.picture().frame().row(0, 0, WIDTH) == &pixels[..WIDTH * 4]
                 && receiver.picture().fingerprint() == sender.fingerprint();
             (
-                sent.map(|sent| (sent.replaced, sent.left, sent.missed)),
+                sent.map(|sent| (sent.replaced, sent.left, sent.missed.len())),
                 same,
             )
         };
@@ -519,6 +578,50 @@ mod tests {
         }
     }
 
+    /// As apps without support for HiDPI look on such a display: every row is there twice.
+    #[test]
+    fn scrolling_is_found_when_every_row_is_there_twice() {
+        let doubled = |scrolled: usize| {
+            let rows = text(scrolled);
+            let rows = rows.chunks(WIDTH * 4);
+            let twice = rows.flat_map(|row| [row, row]).take(HEIGHT);
+            twice.collect::<Vec<_>>().concat()
+        };
+        let mut pair = Pair::new();
+        pair.show(&doubled(100));
+        for scrolled in [112, 101, 90] {
+            let (sent, _) = pair.show(&doubled(scrolled)).unwrap();
+            assert!(sent.moved > sent.replaced, "{scrolled}: {sent:?}");
+        }
+    }
+
+    /// The viewer paints a video over its picture, which stays as it was.
+    #[test]
+    fn what_was_a_video_is_sent_again_exactly() {
+        let mut pair = Pair::new();
+        let mut now = text(0);
+        pair.show(&now);
+        let video = Rect {
+            x: 64,
+            y: 64,
+            width: 256,
+            height: 256,
+        };
+        pair.sender.cover(Some(&video));
+        fill(&mut now, video, 7);
+        let frame = Frame::new(&now, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+        assert!(pair.sender.update(&frame, usize::MAX).unwrap().is_none());
+        // It ends with the same pixels as at its beginning in all but one tile.
+        let mut now = text(0);
+        fill(&mut now, Rect { width: 32, ..video }, 9);
+        pair.sender.cover(None);
+        let (sent, areas) = pair.show(&now).unwrap();
+        assert_eq!(sent.replaced + sent.moved, 64);
+        let painted: usize = areas.iter().map(|area| area.width * area.height).sum();
+        assert_eq!(painted, 256 * 256);
+        assert!(pair.show(&now).is_none());
+    }
+
     #[test]
     fn damaged_changes_do_not_touch_the_picture() {
         let mut pair = Pair::new();
@@ -551,6 +654,44 @@ mod tests {
             assert_eq!(*pair.receiver.picture(), before);
         }
         assert!(pair.receiver.apply(&change(1, 1, 0, 0)).is_ok());
+    }
+
+    /// Text needs few bytes, and what replaces it may need a hundred times as many.
+    #[test]
+    fn a_piece_is_not_much_too_large_after_an_easy_picture() {
+        let piece = 200_000;
+        let mut pair = Pair::new();
+        // Some gray lines.
+        let easy = |shade: u8| {
+            let rows = (0..HEIGHT).map(|y| vec![shade + (y % 3) as u8; WIDTH * 4]);
+            rows.collect::<Vec<_>>().concat()
+        };
+        pair.show(&easy(10));
+        pair.show(&easy(20));
+        let mut state = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        });
+        let noise: Vec<u8> = noise.take(WIDTH * HEIGHT * 4).collect();
+        let frame = Frame::new(&noise, WIDTH * 4, WIDTH, HEIGHT).unwrap();
+        let mut pieces = 0;
+        while let Some(sent) = pair.sender.update(&frame, piece).unwrap() {
+            // Not less than 64 tiles.
+            let most = 2 * piece.max(FEW * 4096);
+            assert!(sent.body.len() < most, "{} bytes", sent.body.len());
+            pair.receiver.apply(&sent.body).unwrap();
+            pieces += 1;
+        }
+        assert!((4..12).contains(&pieces), "{pieces} pieces");
+        assert!(
+            pair.receiver.picture().from(&Rect {
+                x: 0,
+                y: 0,
+                width: WIDTH,
+                height: HEIGHT
+            }) == noise
+        );
     }
 
     #[test]

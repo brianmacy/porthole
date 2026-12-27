@@ -12,18 +12,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clipboard::{Clipboard, Progress, Shortcuts};
-use engine::Receiver;
+use engine::{Arrivals, Receiver};
 use mac_sys::{
     app,
     clipboard::Clipboard as Board,
     cursor::Image,
     drag::{self, Offer},
+    video::Decoder,
     window::{Answers, Event, Message, Painter, Question, Window},
 };
 use mux::{Code, HOST_NAME, Identity, Keys, Lanes, Packed, Transport};
-use proto::{FromViewer, Input, Lane, Size, ToViewer, Update};
+use proto::{FromViewer, Input, Lane, Size, ToViewer, Update, Video, WITH_VIDEO};
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
@@ -858,19 +859,23 @@ impl Streams<'_> {
             let painter = painter.clone();
             move || paint(size, &mut *painter.blocking_lock(), updates, &shown)
         });
+        let arrivals = Mutex::default();
         let incoming = Incoming {
             to_painter,
+            arrivals: &arrivals,
             listener,
             clipboard,
         };
         let (lanes, [mut main, mut others @ ..]) = Lanes::on(connection);
+        // An older host would not understand it.
+        let arrivals = (mux::version(connection) >= WITH_VIDEO).then_some(&arrivals);
         let result: Result<()> = tokio::select! {
             result = incoming.take_all(&mut from_host) => result,
             // One for each lane.
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
-            result = report(&lanes, confirmations, input, (clipboard, copied), (size, listener)) => result,
+            result = report(&lanes, (confirmations, arrivals), input, (clipboard, copied), (size, listener)) => result,
             result = main.send(&mut to_host) => result,
             result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
             result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
@@ -883,7 +888,8 @@ impl Streams<'_> {
 
 /// Takes what the host sends, from several streams at once.
 struct Incoming<'a, L> {
-    to_painter: mpsc::Sender<Update>,
+    to_painter: mpsc::Sender<Step>,
+    arrivals: &'a Mutex<Arrivals>,
     listener: &'a L,
     clipboard: &'a clipboard::Connection,
 }
@@ -891,10 +897,18 @@ struct Incoming<'a, L> {
 impl<L: Listener + Sync> Incoming<'_, L> {
     async fn take_all(&self, from: &mut RecvStream) -> Result<()> {
         loop {
-            match mux::read(from).await? {
+            let (message, bytes, took) = mux::read_timed(from).await?;
+            match message {
                 ToViewer::Update(update) => {
-                    if self.to_painter.send(update).await.is_err() {
+                    self.arrivals.lock().await.add(bytes, took.as_secs_f64());
+                    if self.to_painter.send(Step::Update(update)).await.is_err() {
                         // The painter says why.
+                        return Ok(());
+                    }
+                }
+                ToViewer::Video(video) => {
+                    self.arrivals.lock().await.add(bytes, took.as_secs_f64());
+                    if self.to_painter.send(Step::Video(video)).await.is_err() {
                         return Ok(());
                     }
                 }
@@ -1122,7 +1136,7 @@ impl Held<'_> {
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
     to_host: &Lanes,
-    mut shown: mpsc::UnboundedReceiver<u64>,
+    (mut shown, arrivals): (mpsc::UnboundedReceiver<Painted>, Option<&Mutex<Arrivals>>),
     input: &mut mpsc::UnboundedReceiver<Event>,
     (clipboard, mut copied): (
         &clipboard::Connection,
@@ -1205,7 +1219,14 @@ async fn report(
                 }
             }
             sequence = shown.recv() => match sequence {
-                Some(sequence) => send(FromViewer::Shown { sequence })?,
+                Some(Painted::NoVideo) => send(FromViewer::NoVideo)?,
+                Some(Painted::Shown(sequence)) => {
+                    let speed = match arrivals {
+                        Some(arrivals) => arrivals.lock().await.speed(),
+                        None => 0,
+                    };
+                    send(FromViewer::Shown { sequence, speed })?;
+                }
                 // The painter has stopped and says why.
                 None => return Ok(()),
             },
@@ -1315,39 +1336,86 @@ fn translate(event: Event, size: Size, scrolled: &mut Scrolled) -> Option<Input>
     })
 }
 
+/// The next change of the picture.
+enum Step {
+    Update(Update),
+    Video(Video),
+}
+
+/// What the host should know about the picture.
+enum Painted {
+    /// Everything up to this number is visible.
+    Shown(u64),
+    /// This Mac could not decode one.
+    NoVideo,
+}
+
 /// Applies updates until there are no more. Skips ahead when several are waiting.
 fn paint(
     size: Size,
     painter: &mut impl Canvas,
-    mut updates: mpsc::Receiver<Update>,
-    shown: &mpsc::UnboundedSender<u64>,
+    mut changes: mpsc::Receiver<Step>,
+    painted: &mpsc::UnboundedSender<Painted>,
 ) -> Result<()> {
     let mut receiver = Receiver::new(size)?;
+    // None once it has failed, or everything would wait for each picture that is still on its way.
+    let mut decoder = Some(Decoder::default());
     painter.start(size.width(), size.height())?;
-    while let Some(first) = updates.blocking_recv() {
+    while let Some(first) = changes.blocking_recv() {
         let mut next = Some(first);
         let mut last = 0;
-        while let Some(update) = next {
-            let areas = receiver.apply(&update.body)?;
-            let picture = receiver.picture();
-            for area in &areas {
-                painter.upload(
-                    (area.x, area.y),
-                    (area.width, area.height),
-                    picture.from(area),
-                    picture.stride(),
-                )?;
-            }
-            last = update.sequence;
-            if last.is_multiple_of(FINGERPRINT_EVERY) && enabled!(tracing::Level::DEBUG) {
-                debug!(sequence = last, fingerprint = picture.fingerprint());
-            }
-            next = updates.try_recv().ok();
+        while let Some(change) = next {
+            last = match change {
+                Step::Update(update) => {
+                    let areas = receiver.apply(&update.body)?;
+                    let picture = receiver.picture();
+                    for area in &areas {
+                        painter.upload(
+                            (area.x, area.y),
+                            (area.width, area.height),
+                            picture.from(area),
+                            picture.stride(),
+                        )?;
+                    }
+                    let sequence = update.sequence;
+                    if sequence.is_multiple_of(FINGERPRINT_EVERY) && enabled!(tracing::Level::DEBUG)
+                    {
+                        debug!(sequence, fingerprint = picture.fingerprint());
+                    }
+                    sequence
+                }
+                Step::Video(video) => {
+                    let [x, y, width, height] = video.area.map(usize::from);
+                    ensure!(
+                        x + width <= size.width() && y + height <= size.height(),
+                        "the host sent a video outside its screen"
+                    );
+                    // The receiver's picture stays as it was, since the host sends all of this area once the video is over.
+                    let decoded = decoder
+                        .as_mut()
+                        .map(|it| it.decode(&video.body, (width, height)));
+                    match decoded {
+                        None => {}
+                        Some(Ok(decoded)) => decoded.read(|pixels| {
+                            painter.upload((x, y), (width, height), pixels.bytes, pixels.stride)
+                        })??,
+                        Some(Err(e)) => {
+                            warn!("cannot show a video: {e:#}");
+                            decoder = None;
+                            if painted.send(Painted::NoVideo).is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    video.sequence
+                }
+            };
+            next = changes.try_recv().ok();
         }
         if !painter.present()? {
             debug!("the window is not visible");
         }
-        if shown.send(last).is_err() {
+        if painted.send(Painted::Shown(last)).is_err() {
             return Ok(());
         }
     }

@@ -53,6 +53,7 @@ objc2-quartz-core = "0.3.2"
 objc2-screen-capture-kit = "0.3.2"
 objc2-security = "0.3.2"
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTCompressionProperties", "VTCompressionSession", "VTDecompressionProperties", "VTDecompressionSession", "VTErrors", "VTSession", "block2", "objc2", "objc2-core-media", "objc2-core-video"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 # quinn does not pass on a type that its congestion controllers need.
 quinn-proto = { version = "0.11.19", default-features = false }

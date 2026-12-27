@@ -3,11 +3,12 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    mem,
     ops::Range,
 };
 
 /// Changes are found and sent in squares of this many pixels.
-const TILE: usize = 32;
+pub(crate) const TILE: usize = 32;
 const PIXEL: usize = 4;
 /// Enough columns of tiles to recognize scrolling, even if some show something else.
 const SCROLL_COLUMNS: usize = 8;
@@ -25,6 +26,31 @@ pub struct Rect {
     pub width: usize,
     /// Rows.
     pub height: usize,
+}
+
+impl Rect {
+    /// Whether they overlap, or fewer than `margin` pixels lie between them in each direction.
+    pub fn is_near(&self, other: &Self, margin: usize) -> bool {
+        let near = |a: usize, a_length: usize, b: usize, b_length: usize| {
+            a < b.saturating_add(b_length).saturating_add(margin)
+                && b < a.saturating_add(a_length).saturating_add(margin)
+        };
+        near(self.x, self.width, other.x, other.width)
+            && near(self.y, self.height, other.y, other.height)
+    }
+
+    /// The smallest area with both in it.
+    fn around(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    }
 }
 
 /// Where a frame may differ from the one before it.
@@ -72,6 +98,17 @@ impl<'a> Frame<'a> {
             stride,
             width,
             height,
+        })
+    }
+
+    /// The pixels from the top left corner of `area` on, and how many bytes lie from one row to the next. `None` if it is outside.
+    pub fn part(&self, area: &Rect) -> Option<(&'a [u8], usize)> {
+        let inside = area.x + area.width <= self.width && area.y + area.height <= self.height;
+        inside.then(|| {
+            (
+                &self.bytes[area.y * self.stride + area.x * PIXEL..],
+                self.stride,
+            )
         })
     }
 
@@ -215,6 +252,39 @@ impl Grid {
         }
     }
 
+    /// The largest group of neighbors among the `wanted` tiles: how many they are, and the area around them.
+    pub fn largest(&self, mut wanted: Vec<bool>) -> Option<(usize, Rect)> {
+        let mut largest = None;
+        let mut waiting = Vec::new();
+        for start in 0..wanted.len() {
+            if !mem::take(&mut wanted[start]) {
+                continue;
+            }
+            waiting.push(start);
+            let (mut count, mut area) = (0, self.area(start));
+            while let Some(tile) = waiting.pop() {
+                count += 1;
+                area = area.around(&self.area(tile));
+                let column = tile % self.columns;
+                let neighbors = [
+                    (column > 0).then(|| tile - 1),
+                    (column + 1 < self.columns).then_some(tile + 1),
+                    tile.checked_sub(self.columns),
+                    Some(tile + self.columns),
+                ];
+                for tile in neighbors.into_iter().flatten() {
+                    if wanted.get_mut(tile).is_some_and(mem::take) {
+                        waiting.push(tile);
+                    }
+                }
+            }
+            if largest.is_none_or(|(most, _)| count > most) {
+                largest = Some((count, area));
+            }
+        }
+        largest
+    }
+
     /// The tiles in which `now` differs from `before`, in order. In each row it only looks from the first suspect to the last.
     pub fn changed(&self, now: &Frame<'_>, before: &Frame<'_>, suspects: &[bool]) -> Vec<usize> {
         let mut tiles = Vec::new();
@@ -247,6 +317,18 @@ impl Grid {
         tiles
     }
 
+    /// A number for each row of a column of tiles together with the one above, unless both have a single color. Together, because an
+    /// app without support for HiDPI shows every row twice.
+    fn pairs<'a>(&self, frame: &'a Frame<'_>, x: usize) -> impl Iterator<Item = (usize, u64)> + 'a {
+        let mut above = None;
+        (0..self.height).filter_map(move |y| {
+            let this = row_hash(frame.row(x, y, TILE));
+            let pair = (mem::replace(&mut above, this), this);
+            let number = |hash: Option<u64>| hash.unwrap_or(0);
+            (pair != (None, None)).then(|| (y, number(pair.0).rotate_left(1) ^ number(pair.1)))
+        })
+    }
+
     /// How many rows further down `before` had what `now` shows in `tiles`. `None` if nothing scrolled.
     pub fn scrolled(&self, now: &Frame<'_>, before: &Frame<'_>, tiles: &[usize]) -> Option<isize> {
         let mut columns: HashMap<usize, usize> = HashMap::new();
@@ -259,19 +341,17 @@ impl Grid {
         let mut columns: Vec<_> = columns.into_iter().map(|(x, count)| (count, x)).collect();
         columns.sort_unstable_by(|a, b| b.cmp(a));
         let mut votes: HashMap<isize, usize> = HashMap::new();
+        let mut rows: HashMap<u64, Option<usize>> = HashMap::with_capacity(self.height);
         for (_, x) in columns.into_iter().take(SCROLL_COLUMNS) {
-            let mut rows: HashMap<u64, Option<usize>> = HashMap::new();
-            for y in 0..self.height {
-                if let Some(hash) = row_hash(before.row(x, y, TILE)) {
-                    // A row that occurs twice does not say where it went.
-                    rows.entry(hash)
-                        .and_modify(|y| *y = None)
-                        .or_insert(Some(y));
-                }
+            rows.clear();
+            for (y, hash) in self.pairs(before, x) {
+                // Rows that occur twice do not say where they went.
+                rows.entry(hash)
+                    .and_modify(|y| *y = None)
+                    .or_insert(Some(y));
             }
-            for y in 0..self.height {
-                let from = row_hash(now.row(x, y, TILE)).and_then(|hash| *rows.get(&hash)?);
-                if let Some(from) = from {
+            for (y, hash) in self.pairs(now, x) {
+                if let Some(from) = rows.get(&hash).copied().flatten() {
                     *votes.entry(from as isize - y as isize).or_default() += 1;
                 }
             }

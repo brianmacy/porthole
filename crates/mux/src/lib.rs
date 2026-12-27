@@ -13,6 +13,7 @@ use std::{
     mem,
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -26,7 +27,7 @@ use proto::{HEADER, Message, header};
 pub use refusals::Refusals;
 use serde::{Serialize, de::DeserializeOwned};
 pub use session::{
-    HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, before_lanes, host_config,
+    HOST_NAME, LEFT, LOGGED_IN, NEEDS_CODE, REPLACED, Transport, host_config, older_viewer_config,
     viewer_config,
 };
 use tokio::{
@@ -40,10 +41,19 @@ use zeroize::Zeroizing;
 /// Reads one message. Must not be cancelled halfway, or the next call starts in the middle of a message; what was read is wiped
 /// then.
 pub async fn read<M: Message>(from: &mut (impl AsyncRead + Unpin)) -> Result<M> {
+    read_timed(from).await.map(|(message, ..)| message)
+}
+
+/// Also returns how many bytes the message has, and how long they took to arrive once it had begun.
+pub async fn read_timed<M: Message>(
+    from: &mut (impl AsyncRead + Unpin),
+) -> Result<(M, usize, Duration)> {
     let mut start = [0; HEADER];
     from.read_exact(&mut start).await?;
+    let began = Instant::now();
     let (kind, length) = header::<M>(start)?;
-    contents(from, kind, length).await
+    let message = contents(from, kind, length).await?;
+    Ok((message, length, began.elapsed()))
 }
 
 async fn contents<M: Message>(

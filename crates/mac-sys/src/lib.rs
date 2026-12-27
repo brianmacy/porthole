@@ -24,6 +24,7 @@ pub mod signature;
 pub mod status_item;
 pub mod threads;
 pub mod usage;
+pub mod video;
 pub mod window;
 
 use std::{sync::mpsc, time::Duration};

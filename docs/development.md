@@ -119,8 +119,8 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 ### Measuring
 
 ```bash
-cargo bench -p bench                  # about 2 minutes, best with nothing else running
-cargo bench -p bench -- busy lossy    # only some parts: here, busy, away, lossy, texts
+cargo bench -p bench                  # about 8 minutes, best with nothing else running
+cargo bench -p bench -- busy lossy    # only some parts: here, busy, away, lossy, texts, files, losses, slower
 cargo test -p bench --test limits     # what a session may cost, also in CI
 ```
 
@@ -128,10 +128,11 @@ Both run the agent's pipeline, the daemon, QUIC over this Mac's own network, and
 product. A screen that draws itself takes the place of macOS's capture, and no window opens. The benchmark prints the time from a key
 press to the changed pixel and from a changed screen to its display, processor time, kernel calls and memory for each, and the same
 through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500 datagrams lost, and keys also with one of 50 lost.
-`texts` measures how long 4 MB of text take through that network. `busy` measures while two other programs for each core take all the processor time they get.
+`texts` measures how long 4 MB of text take through that network, `files` keys while a file is on its way, and how fast files are,
+`losses` pictures with different losses and delays, and `slower` a connection whose speed changes. `busy` measures while two other programs for each core take all the processor time they get.
 
 Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
-memory a key, a scroll step and a switched window take. Its limits of memory are so close that one more copy of each
+memory a key, a scroll step, a switched window and a file take. Its limits of memory are so close that one more copy of each
 update fails it. Raise a limit only on purpose.
 
 The daemon serves the benchmark without a tailnet, and lets its viewer in by itself. That code is behind the feature `serve-here`, which

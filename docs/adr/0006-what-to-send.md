@@ -9,14 +9,17 @@
 
 1. **The normal path sends exactly what changed, without loss.** The host compares frames in 32x32 tiles, compresses the
    changed ones with zstd level 1, and sends them. This covers typing, the text cursor, menus and switching windows.
-2. **Scrolling is sent as "this area moved" plus the new strip.** The host finds the distance by itself.
+2. **Scrolling is sent as "this area moved" plus the new strip.** The host finds the distance by itself, from
+   pairs of rows, since every single row is there twice where an app does not support HiDPI (added 2026-12-26).
 3. **Video (HEVC) is only for changes that are too big for the connection,** such as playing a video, dragging a large
    window, or switching windows on a slow WAN. The exact pixels follow once the picture settles.
 4. **When we use video, we use normal rate control tuned for speed, not Apple's low-latency mode,** which is slower.
+   Since 2026-12-26 that means a constant bit rate, see the design below.
 5. **The exact path moves from M2 to M1 and comes before video.** It is both faster and simpler.
 6. **A big change travels in pieces** (added 2026-12-14). Each takes the connection about 50 ms, and the viewer shows it as
    soon as it arrives. In the first real sessions 4.1 MB went out as one change, and the window stood still for 5.8 s.
-   The price is that a big change appears from top to bottom instead of all at once.
+   The price is that a big change appears from top to bottom instead of all at once. How many tiles fit is estimated from the last
+   piece. If a piece still becomes more than twice too large, as when a photo replaces text, it is made again with fewer tiles.
 7. **The mouse pointer is not part of the picture** (added 2026-12-14). The viewer draws it, so it follows the hand at once. The
    host sends its shape whenever that changes, such as at the edge of a window, but not before the user has logged in. Asking
    macOS whether it has changed takes 1 µs, so the host does that every 20 ms. Reading the shape (about 1 ms) uses
@@ -24,7 +27,9 @@
 8. **macOS says where to look** (added 2026-12-23). ScreenCaptureKit names the areas that have changed in each picture, so only their
    tiles are compared. The areas of skipped pictures and the tiles still to be sent are added up. What macOS leaves out would stay
    wrong at the viewer, so once a second, and once more after the last change, the whole picture is compared as before. If that
-   finds a change that macOS did not name, the agent logs it and compares whole pictures for the rest of the session.
+   finds a change that macOS did not name, the agent logs where, and what macOS had named near it, and compares whole
+   pictures until 5 s after the last such time. The log also says whether macOS named the place later. Until 0.1.10 it compared whole
+   pictures for the rest of the session, which a real headless host reached within a minute.
 
 ## Results
 
@@ -77,6 +82,112 @@ Normal mode needs `RealTime` off. With it on, single changes took 16 ms instead 
 when asked. After a loss without one, the HEVC decoder refuses the next frame, so the viewer notices.
 
 Letting macOS deliver video-format frames instead of BGRA would save about 0.6 ms at 1440p. Comparing needs BGRA.
+
+## Video: the design (2026-12-26, built)
+
+**Before,** a video of 1280x720 at 30 Hz over 50 Mbit/s, 20 ms there and back and 0.2% loss, reached its display after 205 ms (p50) and
+368 ms (p95), exact and in pieces. **Goal:** under 80 and 150 ms, and keys no slower than before. What came of it is
+[below](#what-came-of-it).
+
+**Measured** on an M1 Max with drawn pictures like film, one run each, at 40 Mbit/s unless named. The median, and in brackets p95:
+
+| | |
+|---|---|
+| Encode 1280x720, `ConstantBitRate` | 5.3 ms (5.8) |
+| Decode 1280x720 | 3.1 ms (3.9) |
+| Processor time to encode one | 0.7 to 1.7 ms; the exact way costs the host and the viewer 33 ms together |
+| Part of the captured picture, without a copy of ours | encoded 0.8 ms sooner than with one, for 0.8 ms more processor time: VideoToolbox copies it itself |
+| First encoder of a process, and its first picture | about 100 ms, then 45 ms |
+
+Whether the size of the pictures follows the connection decides more than the time to encode them. From 40 to 8 Mbit/s and back:
+
+| Control | Encode | What it did |
+|---|---|---|
+| `AverageBitRate` | 3.8 ms | **stayed at 40** for all 60 pictures; every second one was over twice as big as the next |
+| the same with `DataRateLimits` | 4.1 ms | followed after 6 pictures, then sent next to nothing for several; used only 70% of the rate |
+| the same with `RealTime` | 13.5 ms | followed after 2 |
+| **`ConstantBitRate`** | **5.3 ms** | **followed after 2; even sizes; for 10 pictures up to 40% over a rate that rose** |
+| a new encoder at each change | 3.8 ms | followed at once, for 40 ms and a complete picture each time |
+| our own QP for each picture | 4.0 ms | not supported; it was ignored |
+| low-latency mode | 11.1 ms | never used more than 13 Mbit/s |
+
+So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
+
+The video has to say which YCbCr matrix it uses (`YCbCrMatrix`, BT.709). Without it the encoder takes BT.709 and the decoder
+BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). With it, colors come back within 1.
+
+1. **When.** Exact pixels stay the rule. The rectangle around the largest group of tiles that changed at least 5 times in the last 300 ms
+   becomes a video if changes have been left over for 200 ms, and if it would take more than the whole connection exactly. So on a fast
+   network video never starts. One at a time, at least 256x256. It ends when exact pixels would take less than half of the connection, or
+   when nothing in it has changed for 250 ms. The encoder is made on another thread as soon as an area qualifies, before the 200 ms are
+   over, and exact pieces go on until it is there.
+2. **Bit rate:** 80% of the connection's speed, which **the viewer measures and says with each confirmation** (built, version 8 of the
+   messages): the size of a picture by the time from its first byte to its last, the middle one of the last five. The speed that `Flow`
+   measures won't do. It counts the way there and back as time to send, so 30 small pictures a second would get 20% of the connection at a
+   delay of 20 ms, and nothing at 27 (calculated). Measured in the benchmark with 20 ms, 0.2% loss and pictures of about 240 KB: 48 to
+   50 Mbit/s where the link has 50, and 9.8 where it has 10, within a second of the change. Back at 50 it says 30 after 1 s and 37 after 2,
+   because QUIC itself speeds up that slowly.
+   The area is copied once, into a buffer of the encoder. VideoToolbox would copy it anyway, for twice the processor time, and might
+   read the captured picture after macOS has it back.
+3. **Only the newest picture waits,** and it is encoded only when it may go. One picture is often larger than `Flow`'s window, and waiting
+   for its confirmation left out every second one. That window also remembers for 10 s what the connection could do before, so after a
+   change from 50 to 10 Mbit/s the video was over a second late. So a video has a limit of its own: the host reckons from the speed that
+   the viewer says when each picture has left, and sends the next one right after. Each confirmation corrects that. If one is over 50 ms
+   late, the host waits for it.
+   The encoder pads its output to keep its speed. After a pause of 59 s that was a picture of 59 MB, and after longer ones it did not
+   answer. So it is told of steps of 1/120 to 1/24 s only, and the padding ("filler data", units of kind 38) is not sent.
+4. **On the way:** a new message with sequence number, area and the HEVC data. Same lane and numbers as updates, so order, confirmation and
+   `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. Only a viewer that knows video says how
+   fast pictures arrive, and without that the agent sends none, so with a peer that speaks 7 everything stays exact.
+5. **No stream for each picture.** Leaving out a late one breaks all that follow until the next complete picture, which is as big as an
+   ordinary one or bigger and has to be asked for first. Waiting for a lost packet takes about one trip there and back. With loss, video
+   in one stream still has a better median than exact pixels, see the table below, so it isn't worth it now.
+6. **Viewer:** every picture is decoded, and copied once from the decoder's surface into the window's texture. If decoding fails, the viewer
+   says so, and the host stays with exact pixels for the rest of the session, as it does if encoding fails. The area is checked before
+   decoding, and the message is fuzzed.
+7. **Exact again.** Video never touches the exact picture that both sides keep, so it can go on serving as the source of a scroll. The host
+   leaves the area's tiles out of its updates, and when the video ends it sends all of them exactly, in the usual pieces, whether they have
+   changed or not.
+8. **No hardware encoder,** as in some virtual machines: exact pixels, as today. There is no H.264.
+
+**Expected** at 50 Mbit/s and 20 ms: compare 1, encode 5, send 167 KB 27, way 10, decode 3, between the processes 1, together **about 47 ms**,
+before the display's turn. Sending is the largest part, and a lower rate shortens it.
+
+**The price:** colored text inside a video area is blurred until it stands still, since HEVC as we use it halves the resolution of color.
+
+An encoder that hangs should hold up neither keys nor the pointer, and the lock at the end of a session by 0.2 s at most. That follows from
+the code; no test makes a real encoder hang.
+
+### What came of it
+
+The benchmark on an M1 Max, 50 Mbit/s, 20 ms there and back, 0.2% loss, p50 / p95. "Exact" is the same program with video turned off, one
+run. Video is the range of four runs:
+
+| | Exact | Video |
+|---|---|---|
+| Video, its first second | 278 / 510 ms | 97 to 110 / 350 to 468 ms |
+| **Video, later** | **250 / 393 ms** | **80 to 84 / 116 to 132 ms** |
+| A new mouse pointer during a video | 20 / 37 ms | 24 to 27 / 37 to 39 ms |
+| A key, nothing else | 13.2 / 15.0 ms | 13.2 to 13.4 / about 15 ms |
+
+So p95 meets the goal and the median just misses it. The first second is slow, since it starts with exact pieces until the video is there.
+
+A video after its first second, by loss and by the time there and back, one run each, p50 / p99:
+
+| Loss | Time | Exact | Video |
+|---|---|---|---|
+| 0% | 20 ms | 213 / 414 ms | 73 / 102 ms |
+| 0% | 50 ms | 210 / 373 ms | 88 / 114 ms |
+| 0% | 100 ms | 258 / 447 ms | 109 / 130 ms |
+| 0.1% | 20 ms | 223 / 402 ms | 75 / 130 ms |
+| 0.1% | 50 ms | 245 / 481 ms | 96 / 166 ms |
+| 0.1% | 100 ms | 310 / 555 ms | 234 / **644** ms |
+| 1% | 20 ms | 284 / 555 ms | 84 / 155 ms |
+| 1% | 50 ms | 310 / 578 ms | 181 / 533 ms |
+| 1% | 100 ms | 600 / 1130 ms | 403 / 989 ms |
+
+The median is better everywhere, so the host has no rule that turns video off when packets are lost. Far away and with loss, a video
+still stalls for up to a second, as exact pixels do.
 
 ## Not tested
 

@@ -19,6 +19,14 @@ const STEP: usize = 24;
 const VIDEO: (usize, usize) = (1280, 720);
 /// The rows at the top and at the bottom that never scroll. Each begins or ends with the number of the picture.
 const EDGE: usize = 32;
+/// The number of a video's picture is drawn as so many squares in each direction, each of so many pixels: one tile together, so that
+/// all of it always arrives at once.
+const MARKS: usize = 4;
+const MARK: usize = 8;
+const TILE: usize = MARKS * MARK;
+/// The colors of the squares. Everything else is no mark.
+const ONE: [u8; PIXEL] = [0, 255, 0, 255];
+const ZERO: [u8; PIXEL] = [255, 0, 255, 255];
 
 /// What happens on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +205,21 @@ impl Screen {
                         self.pixels[at..at + PIXEL].copy_from_slice(&color);
                     }
                 }
+                // Its own number, since it does not come together with the rest of the picture.
+                for (left, top) in Self::marks((wide, high)) {
+                    for y in 0..MARK * MARKS {
+                        for x in 0..MARK * MARKS {
+                            let bit = y / MARK * MARKS + x / MARK;
+                            let color = if (self.number + 1) >> bit & 1 == 1 {
+                                ONE
+                            } else {
+                                ZERO
+                            };
+                            let at = self.at(left + x, top + y);
+                            self.pixels[at..at + PIXEL].copy_from_slice(&color);
+                        }
+                    }
+                }
                 area(0, EDGE, wide, high)
             }
         };
@@ -208,6 +231,12 @@ impl Screen {
         let last = self.pixels.len() - PIXEL;
         self.pixels[last..].copy_from_slice(&number);
         self.number
+    }
+
+    /// Where a video of this size shows its number: in its first tile and its last whole one.
+    fn marks((wide, high): (usize, usize)) -> [(usize, usize); 2] {
+        let last = |length: usize| (length / TILE - 1) * TILE;
+        [(0, EDGE), (last(wide), EDGE + last(high))]
     }
 
     /// The screen as it is now.
@@ -232,6 +261,8 @@ impl Screen {
 pub struct Seen {
     first: u32,
     last: u32,
+    /// The same for a video.
+    marks: [u32; 2],
 }
 
 impl Seen {
@@ -250,6 +281,35 @@ impl Seen {
         {
             self.last = number;
         }
+        let video = (VIDEO.0.min(size.0), VIDEO.1.min(size.1 - 2 * EDGE));
+        for (mark, (x, y)) in self.marks.iter_mut().zip(Screen::marks(video)) {
+            let inside = area.x <= x
+                && area.y <= y
+                && x + TILE <= area.x + area.width
+                && y + TILE <= area.y + area.height;
+            if !inside {
+                continue;
+            }
+            let start = (y - area.y) * stride + (x - area.x) * PIXEL;
+            let bits = (0..MARKS * MARKS).map(|bit| {
+                // In the middle of the square, where HEVC has not mixed it with its neighbors.
+                let (x, y) = (bit % MARKS * MARK, bit / MARKS * MARK);
+                let at = start + (y + MARK / 2) * stride + (x + MARK / 2) * PIXEL;
+                match [bytes[at], bytes[at + 1], bytes[at + 2]].map(|it| it > 127) {
+                    [false, true, false] => Some(1 << bit),
+                    [true, false, true] => Some(0),
+                    _ => None,
+                }
+            });
+            if let Some(number) = bits.sum() {
+                *mark = number;
+            }
+        }
+    }
+
+    /// The newest picture of a video that is there from top to bottom.
+    pub fn video(&self) -> u32 {
+        self.marks[0].min(self.marks[1])
     }
 
     /// The newest picture that is there from top to bottom.

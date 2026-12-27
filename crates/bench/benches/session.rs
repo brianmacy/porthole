@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::Result;
-use bench::{Change, Cost, Road, Session, Setup};
+use bench::{Change, Cost, Road, Session, Setup, Way};
 
 /// What a window on a 27-inch display has.
 const SIZE: (u16, u16) = (2560, 1440);
@@ -30,14 +30,38 @@ const LOSSY: Road = Road {
     ..AWAY
 };
 
+/// A slow uplink: 10 Mbit/s, 20 ms there and back.
+const SLOW: Road = Road {
+    speed: 10e6 / 8.0,
+    delay: Duration::from_millis(10),
+    loses_every: 0,
+};
+/// Fast, but far away: 200 Mbit/s, 100 ms there and back.
+const FAR: Road = Road {
+    speed: 200e6 / 8.0,
+    delay: Duration::from_millis(50),
+    loses_every: 0,
+};
+/// More than arrives during a measurement.
+const ENDLESS: u64 = 4 << 30;
+
 /// Median, 95th percentile and maximum, in milliseconds.
-fn summary(mut seconds: Vec<f64>) -> String {
+fn summary(seconds: Vec<f64>) -> String {
+    with_percentile(95, seconds)
+}
+
+/// The same with the 99th percentile.
+fn tail(seconds: Vec<f64>) -> String {
+    with_percentile(99, seconds)
+}
+
+fn with_percentile(high: usize, mut seconds: Vec<f64>) -> String {
     seconds.sort_unstable_by(f64::total_cmp);
     let at = |percent: usize| {
         let index = (seconds.len() * percent / 100).min(seconds.len() - 1);
         seconds[index] * 1000.0
     };
-    format!("{:7.2} {:7.2} {:7.2}", at(50), at(95), at(100))
+    format!("{:7.2} {:7.2} {:7.2}", at(50), at(high), at(100))
 }
 
 fn delay(what: &str, seconds: Vec<f64>) {
@@ -89,6 +113,17 @@ fn at_full_speed() -> Result<()> {
     let (delays, used) = session.cost::<Vec<f64>>(switch)?;
     delay("switching windows, to its display", delays);
     cost("  a switch", used, 30);
+    for (count, way) in [Way::ToHost, Way::ToViewer].into_iter().enumerate() {
+        const MEGABYTES: usize = 1000;
+        let started = Instant::now();
+        let ((), used) = session.cost(|session| {
+            session.send_file(way, MEGABYTES as u64 * 1_000_000)?;
+            session.files(count + 1)
+        })?;
+        let speed = MEGABYTES as f64 / started.elapsed().as_secs_f64();
+        println!("a file, {way:?}: {speed:.0} MB/s");
+        cost("  a megabyte", used, MEGABYTES);
+    }
     Ok(())
 }
 
@@ -173,36 +208,193 @@ fn texts(road: Road, what: &str) -> Result<()> {
 
 fn from_away() -> Result<()> {
     text_before(AWAY)?;
-    let mut copying = None;
-    away(AWAY, "copying files to the host", |session| {
-        copying = Some(session.copy_files());
-        Ok(())
+    away(AWAY, "copying a file to the host", |session| {
+        session.send_file(Way::ToHost, ENDLESS)
     })?;
-    drop(copying);
     let session = Session::start(Setup {
         road: Some(AWAY),
         ..HERE
     })?;
     let mut delays = Vec::new();
     thread::scope(|scope| {
-        let video = scope.spawn(|| session.changes(Change::Video, 90, 30.0));
-        thread::sleep(Duration::from_millis(500));
-        for _ in 0..20 {
+        let video = scope.spawn(|| session.changes(Change::Video, 120, 30.0));
+        thread::sleep(Duration::from_millis(1000));
+        for _ in 0..25 {
             delays.push(session.pointer()?);
             thread::sleep(Duration::from_millis(100));
         }
         let shown = video.join().expect("the video thread")?;
-        delay("video from away, to its display", shown);
+        let (first, later) = shown.split_at(30);
+        delay("video from away, its first second", first.to_vec());
+        delay("video from away, later", later.to_vec());
         anyhow::Ok(())
     })?;
     delay("a new mouse pointer during a video", delays);
     Ok(())
 }
 
+/// Keys while a file is on its way, and how fast files are.
+fn files() -> Result<()> {
+    let start = |road| {
+        let road = Some(road);
+        Session::start(Setup { road, ..HERE })
+    };
+    println!("  10 Mbit/s, 20 ms there and back");
+    for (what, way) in [
+        ("nothing else", None),
+        ("a file to the host", Some(Way::ToHost)),
+        ("a file from the host", Some(Way::ToViewer)),
+    ] {
+        let session = start(SLOW)?;
+        if let Some(way) = way {
+            session.send_file(way, ENDLESS)?;
+            // It has found its speed by then.
+            thread::sleep(Duration::from_secs(3));
+        }
+        let files = || way.map_or(0, |way| session.arrived(way));
+        let before = files();
+        let started = Instant::now();
+        let (mut arrived, mut shown) = (Vec::new(), Vec::new());
+        for _ in 0..200 {
+            let (there, back) = session.key()?;
+            arrived.push(there);
+            shown.push(back);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let speed = (files() - before) as f64 / started.elapsed().as_secs_f64();
+        delay(&format!("key press to the app, {what}"), arrived);
+        delay("  to the changed pixel", shown);
+        println!("  meanwhile {:.2} MB/s of files", speed / 1e6);
+    }
+    for (what, road, bytes) in [
+        ("10 Mbit/s, 20 ms", SLOW, 5_000_000),
+        ("200 Mbit/s, 100 ms", FAR, 100_000_000),
+    ] {
+        for way in [Way::ToHost, Way::ToViewer] {
+            let session = start(road)?;
+            let started = Instant::now();
+            session.send_file(way, bytes)?;
+            session.files(1)?;
+            let speed = bytes as f64 / started.elapsed().as_secs_f64() / 1e6;
+            println!("a file, {what}, {way:?}: {speed:.2} MB/s");
+        }
+    }
+    println!("  50 Mbit/s, 20 ms there and back, a video of 1280x720 at 30 Hz");
+    for (what, way) in [
+        ("nothing else", None),
+        ("a file from the host", Some(Way::ToViewer)),
+    ] {
+        let session = start(Road {
+            loses_every: 0,
+            ..AWAY
+        })?;
+        if let Some(way) = way {
+            session.send_file(way, ENDLESS)?;
+            thread::sleep(Duration::from_secs(1));
+        }
+        let files = || way.map_or(0, |way| session.arrived(way));
+        let before = files();
+        let started = Instant::now();
+        let shown = session.changes(Change::Video, 150, 30.0)?;
+        let speed = (files() - before) as f64 / started.elapsed().as_secs_f64();
+        delay(&format!("video, to its display, {what}"), shown);
+        println!("  meanwhile {:.2} MB/s of files", speed / 1e6);
+    }
+    Ok(())
+}
+
+/// Pictures from away, with and without losses.
+fn losses() -> Result<()> {
+    println!("{:46} {:>7} {:>7} {:>7}", "", "p50", "p99", "worst");
+    for loses_every in [0, 1000, 100] {
+        for delay in [20, 50, 100] {
+            let session = Session::start(Setup {
+                road: Some(Road {
+                    speed: AWAY.speed,
+                    delay: Duration::from_millis(delay / 2),
+                    loses_every,
+                }),
+                ..HERE
+            })?;
+            let share = 100.0 / loses_every.max(1) as f64 * f64::from(loses_every > 0);
+            let what = format!("{share}% loss, {delay} ms");
+            // It has found its speed by then.
+            session.changes(Change::Scroll, 120, 60.0)?;
+            let scrolled = session.changes(Change::Scroll, 600, 60.0)?;
+            println!("{:46} {} ms", format!("scrolling, {what}"), tail(scrolled));
+            // Faster than anybody can, it would become a video.
+            let switch = |_| {
+                thread::sleep(Duration::from_millis(350));
+                session.change(Change::Switch)
+            };
+            let switched: Result<_> = (0..20).map(switch).collect();
+            println!("{:46} {} ms", "  switching windows", tail(switched?));
+            // It takes a moment to begin.
+            session.changes(Change::Video, 30, 30.0)?;
+            let video = session.changes(Change::Video, 150, 30.0)?;
+            println!(
+                "{:46} {} ms",
+                "  a video, after its first second",
+                tail(video)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A connection that gets slower while it is used, as when a Mac leaves its network for a phone's.
+fn slower() -> Result<()> {
+    let session = Session::start(Setup {
+        road: Some(Road {
+            loses_every: 0,
+            ..AWAY
+        }),
+        ..HERE
+    })?;
+    let scroll = |what: &str, count| {
+        let shown = session.changes(Change::Scroll, count, 60.0)?;
+        delay(&format!("scrolling, {what}"), shown);
+        anyhow::Ok(())
+    };
+    scroll("50 Mbit/s", 300)?;
+    session.set_speed(SLOW.speed)?;
+    scroll("just after a change to 10 Mbit/s", 120)?;
+    scroll("later", 300)?;
+    session.send_file(Way::ToViewer, ENDLESS)?;
+    thread::sleep(Duration::from_secs(3));
+    let (arrived, shown) = keys(&session, 200)?;
+    delay("key press to the app, a file from the host", arrived);
+    delay("  to the changed pixel", shown);
+    session.set_speed(AWAY.speed)?;
+    scroll("with the file, just after a change to 50 Mbit/s", 120)?;
+    scroll("later", 300)
+}
+
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
+/// What the host learns from the viewer, for the bit rate of video.
+fn speed() -> Result<()> {
+    let session = Session::start(Setup {
+        road: Some(AWAY),
+        ..HERE
+    })?;
+    for speed in [AWAY.speed, SLOW.speed, AWAY.speed] {
+        session.set_speed(speed)?;
+        for seconds in [1, 2] {
+            let shown = session.changes(Change::Video, 30, 30.0)?;
+            println!(
+                "{:3.0} Mbit/s, after {seconds} s: {:5.1} Mbit/s",
+                speed * 8e-6,
+                session.speed() as f64 * 8e-6
+            );
+            delay("  video, to its display", shown);
+        }
+    }
+    Ok(())
+}
+
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 5] = [
+const PARTS: [Part; 9] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -219,6 +411,14 @@ const PARTS: [Part; 5] = [
         texts(AWAY, "0.2% loss")?;
         texts(LOSSY, "2% loss")
     }),
+    ("files", "Files between the Macs", files),
+    ("losses", "Pictures from away: 50 Mbit/s", losses),
+    ("speed", "The speed that the host hears of", speed),
+    (
+        "slower",
+        "A connection that changes: 20 ms there and back",
+        slower,
+    ),
 ];
 
 fn main() -> Result<()> {
