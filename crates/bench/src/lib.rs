@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clipboard::{Clipboard, Connection, Progress};
 use engine::Rect;
 use mac_sys::{
-    clipboard::Clipboard as Board,
+    clipboard::{Clipboard as Board, wait},
     cursor::Image,
     heap::Counted,
     usage::{self, Usage},
@@ -533,6 +533,8 @@ impl Session {
             runtimes,
             folder,
         };
+        // Before macOS 27 the clipboards need the main thread to open, which whoever measures holds from now on.
+        wait(|| session.clipboards.iter().all(|it| it.is_settled()))?;
         session.change(Change::Switch)?;
         Ok(session)
     }
