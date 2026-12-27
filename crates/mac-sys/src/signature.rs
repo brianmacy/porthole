@@ -21,21 +21,16 @@ unsafe impl Send for Requirement {}
 unsafe impl Sync for Requirement {}
 
 impl Requirement {
-    /// The program `identifier`, signed by the same developer as this one. `None` if this program has no developer's signature,
-    /// as when somebody builds it without a certificate.
-    pub fn same_developer(identifier: &str) -> Result<Option<Self>> {
+    /// The program `identifier` from version `oldest` on, signed by the same developer as this one. `None` if this program has no
+    /// developer's signature, as when somebody builds it without a certificate.
+    pub fn same_developer(identifier: &str, oldest: &str) -> Result<Option<Self>> {
         let Some(team) = own_team()? else {
             return Ok(None);
         };
-        // Both become part of the rule.
-        let plain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
-        ensure!(team.chars().all(plain), "a strange developer: {team}");
-        ensure!(
-            identifier.chars().all(plain),
-            "a strange name: {identifier}"
-        );
+        ensure!(is_plain(&team), "a strange developer: {team}");
+        let program = program(identifier, oldest)?;
         Self::new(&format!(
-            "identifier \"{identifier}\" and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
+            "{program} and anchor apple generic and certificate leaf[subject.OU] = \"{team}\""
         ))
         .map(Some)
     }
@@ -85,6 +80,26 @@ impl Requirement {
         );
         Ok(())
     }
+}
+
+/// Whether something can be part of a rule.
+fn is_plain(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+}
+
+/// The part of a rule for the program `identifier` from version `oldest` on. macOS compares versions number by number, so 0.1.9 is
+/// older than 0.1.10. A program that doesn't say its version is refused.
+fn program(identifier: &str, oldest: &str) -> Result<String> {
+    ensure!(is_plain(identifier), "a strange name: {identifier}");
+    let mut numbers = oldest.split('.');
+    ensure!(
+        numbers.all(|number| number.parse::<u32>().is_ok()),
+        "a strange version: {oldest}"
+    );
+    Ok(format!(
+        "identifier \"{identifier}\" and info[CFBundleVersion] >= \"{oldest}\""
+    ))
 }
 
 /// The developer who signed this program.
@@ -153,8 +168,11 @@ fn audit_token(socket: &impl AsRawFd) -> Result<AuditToken> {
 #[cfg(test)]
 mod tests {
     use std::{
-        os::unix::net::UnixListener,
-        process::{Command, Stdio},
+        env, fs,
+        io::Read,
+        os::unix::net::{UnixListener, UnixStream},
+        path::Path,
+        process::{Command, Stdio, id},
     };
 
     use super::*;
@@ -180,6 +198,78 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         apple.unwrap();
         assert!(other.is_err());
+    }
+
+    const NAME: &str = "com.example.versions";
+    const SOCKET: &str = "PORTHOLE_TEST_SOCKET";
+
+    /// Run by the test below, as the program at the other end.
+    #[test]
+    fn connects_if_asked_to() {
+        if let Some(path) = env::var_os(SOCKET) {
+            let mut stream = UnixStream::connect(path).unwrap();
+            // Until the other end has seen enough.
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        }
+    }
+
+    /// Runs this program as an app with a `version`, and tells whether it is allowed with 0.1.10 as the oldest.
+    fn is_allowed(folder: &Path, version: Option<&str>) -> bool {
+        let app = folder.join("Test.app");
+        let program = app.join("Contents/MacOS/test");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(env::current_exe().unwrap(), &program).unwrap();
+        let version = version.map_or_else(String::new, |version| {
+            format!("<key>CFBundleVersion</key><string>{version}</string>")
+        });
+        let info = format!(
+            "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>test</string>\
+             <key>CFBundleIdentifier</key><string>{NAME}</string>{version}</dict></plist>"
+        );
+        fs::write(app.join("Contents/Info.plist"), info).unwrap();
+        let mut codesign = Command::new("/usr/bin/codesign");
+        let signed = codesign.args(["--sign", "-"]).arg(&app).output().unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+        let socket = folder.join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut other = Command::new(&program)
+            .args(["--exact", "signature::tests::connects_if_asked_to"])
+            .env(SOCKET, &socket)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let requirement = Requirement::new(&super::program(NAME, "0.1.10").unwrap()).unwrap();
+        let allowed = requirement.check(&stream).is_ok();
+        // Otherwise it may have been refused because it was gone.
+        let known = Requirement::new(&format!("identifier \"{NAME}\"")).unwrap();
+        known.check(&stream).unwrap();
+        drop(stream);
+        assert!(other.wait().unwrap().success());
+        allowed
+    }
+
+    #[test]
+    fn older_programs_are_refused() {
+        let versions = [
+            (Some("0.1.9"), false),
+            (Some("0.1.9.999"), false),
+            (Some("0.1.10"), true),
+            // As test builds have it.
+            (Some("0.1.10.900"), true),
+            (Some("0.1.11"), true),
+            (Some("1.0.0"), true),
+            (None, false),
+        ];
+        for (number, (version, allowed)) in versions.into_iter().enumerate() {
+            let folder = env::temp_dir().join(format!("mac-sys-{}-{number}", id()));
+            fs::create_dir_all(&folder).unwrap();
+            assert_eq!(is_allowed(&folder, version), allowed, "{version:?}");
+            fs::remove_dir_all(&folder).unwrap();
+        }
+        for strange in ["", "0.1.", "0.1.x", "1\" or \"a"] {
+            assert!(super::program(NAME, strange).is_err(), "{strange}");
+        }
     }
 
     #[test]

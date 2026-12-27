@@ -246,6 +246,13 @@ mod tests {
         let config: Config = mux::load(&folder.join("daemon.yaml")).unwrap();
         Choices::load(&folder.join(config.choices)).unwrap();
 
+        // Or it would refuse its own agent.
+        let numbers = |version: &str| -> Vec<u32> {
+            let numbers = version.split('.').map(str::parse);
+            numbers.collect::<Result<_, _>>().unwrap()
+        };
+        assert!(numbers(&config.agent.oldest) <= numbers(env!("CARGO_PKG_VERSION")));
+
         // An idle client is heard only when it answers sshd, and a lost question is asked again.
         let plist = std::fs::read_to_string(folder.join("../package/ssh.plist")).unwrap();
         let (_, asks) = plist.split_once("ClientAliveInterval=").unwrap();

@@ -9,9 +9,14 @@ use mac_sys::{
     drag::Carrier,
     session::{self, State},
 };
+use mux::Refusals;
 use proto::{Input, Item};
 use tokio::{
-    sync::{mpsc::Receiver, watch},
+    sync::{
+        OwnedSemaphorePermit, Semaphore,
+        mpsc::{Receiver, Sender, channel},
+        watch,
+    },
     task::spawn_blocking,
     time::{Instant, sleep, timeout},
 };
@@ -32,6 +37,11 @@ const STEP: Duration = Duration::from_millis(5);
 const SETTLE: Duration = Duration::from_millis(100);
 /// Folders open when something hovers over them for longer, and then it would be dropped somewhere else.
 const HOVER: Duration = Duration::from_millis(300);
+
+/// What the user does while the hands are busy with a drag.
+const ACTS: usize = 4096;
+/// Drags that may wait among that. The names of the files take up to 257 KB each.
+const DRAGS: usize = 4;
 
 /// Whether what the viewer's user does may reach this Mac. Nothing does once the screen has gone to another user, such as
 /// somebody who logs in at the Mac itself while the viewer's user is at the login page. While the desktop is hidden, only the
@@ -102,9 +112,42 @@ pub enum Act {
     Drag {
         number: u64,
         items: Vec<Item>,
+        #[expect(dead_code, reason = "makes room for another when it is dropped")]
+        room: OwnedSemaphorePermit,
     },
     /// What they drag has left this Mac.
     DragEnd,
+}
+
+/// Where what the user does waits for the hands. If there is more, it waits in the daemon.
+pub struct Acts {
+    send: Sender<Act>,
+    drags: Arc<Semaphore>,
+}
+
+impl Acts {
+    /// Also for the hands.
+    pub fn new() -> (Self, Receiver<Act>) {
+        let (send, acts) = channel(ACTS);
+        let drags = Arc::new(Semaphore::new(DRAGS));
+        (Self { send, drags }, acts)
+    }
+
+    pub async fn add(&self, act: Act) {
+        // Nobody listens only when the session has just ended.
+        let _ = self.send.send(act).await;
+    }
+
+    pub async fn drag(&self, number: u64, items: Vec<Item>) -> Result<()> {
+        let room = self.drags.clone().acquire_owned().await?;
+        self.add(Act::Drag {
+            number,
+            items,
+            room,
+        })
+        .await;
+        Ok(())
+    }
 }
 
 /// The next thing to do. Of several moves of the mouse in a row only the last one counts. `ahead` keeps what came after them.
@@ -144,6 +187,8 @@ pub struct Hands {
     /// Whether the user holds the left button themself.
     pressed: watch::Sender<bool>,
     shortcuts: Shortcuts,
+    /// Drags that came to nothing.
+    refusals: Refusals,
 }
 
 impl Hands {
@@ -154,6 +199,7 @@ impl Hands {
             carried: None,
             pressed: watch::Sender::new(false),
             shortcuts: Shortcuts::default(),
+            refusals: Refusals::default(),
         }
     }
 
@@ -194,7 +240,7 @@ impl Hands {
                 continue;
             }
             match act {
-                Act::Drag { number, items } => self.take(clipboard, number, &items).await?,
+                Act::Drag { number, items, .. } => self.take(clipboard, number, &items).await?,
                 Act::DragEnd if self.player.holds(LEFT) => self.leave().await?,
                 Act::DragEnd => {}
                 Act::Input(input) => match input {
@@ -246,7 +292,9 @@ impl Hands {
         let dragged = match clipboard.receive_drag(number, items) {
             Ok(dragged) => Arc::new(dragged),
             Err(e) => {
-                warn!("no files can be dropped: {e:#}");
+                if let Some(times) = self.refusals.count() {
+                    warn!(times, "no files can be dropped: {e:#}");
+                }
                 return Ok(());
             }
         };
@@ -374,7 +422,11 @@ impl Hands {
                     Input::Button { down: false, .. } | Input::Release => {}
                     Input::Button { .. } | Input::Scroll { .. } => refused += 1,
                 },
-                Some(Act::Drag { .. }) => warn!("files are still being dropped"),
+                Some(Act::Drag { .. }) => {
+                    if let Some(times) = self.refusals.count() {
+                        warn!(times, "files are still being dropped");
+                    }
+                }
                 Some(Act::DragEnd) | None => {}
             }
         };
@@ -608,6 +660,30 @@ mod tests {
         }
         // A click stays where the mouse was.
         assert_eq!(done, [to(2), click(true), to(4), click(false)]);
+    }
+
+    #[tokio::test]
+    async fn only_a_few_drags_wait() {
+        let (acts, mut waiting) = Acts::new();
+        let soon = Duration::from_millis(50);
+        for number in 0..DRAGS as u64 {
+            timeout(soon, acts.drag(number, Vec::new()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(timeout(soon, acts.drag(9, Vec::new())).await.is_err());
+        // Everything else still has room.
+        timeout(soon, acts.add(Act::DragEnd)).await.unwrap();
+        // The hands have taken one.
+        assert!(matches!(
+            waiting.recv().await,
+            Some(Act::Drag { number: 0, .. })
+        ));
+        timeout(soon, acts.drag(9, Vec::new()))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     const COMMAND: u16 = 55;

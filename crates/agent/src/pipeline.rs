@@ -212,8 +212,10 @@ impl<P: Picture> Pipeline<P> {
 
     /// The viewer cannot show video, so everything is sent exactly from now on.
     pub fn no_video(&self) {
-        warn!("the viewer cannot show video");
-        self.lock().no_video = true;
+        // It may say so again and again.
+        if !mem::replace(&mut self.lock().no_video, true) {
+            warn!("the viewer cannot show video");
+        }
         self.changed.notify_one();
     }
 

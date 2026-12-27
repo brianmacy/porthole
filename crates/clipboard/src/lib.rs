@@ -6,13 +6,14 @@ mod files;
 mod transfer;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs,
     io::{BufWriter, Read, Write},
+    mem,
     path::{Path, PathBuf},
     process,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -153,8 +154,14 @@ struct State {
     sending: Option<(u64, Arc<Credit>)>,
     /// The transfer of files that the user has dropped on the other side, while it goes on.
     dropping: Option<u64>,
-    /// What the other side may not have, while a thread waits to tell it so.
-    declined: Option<Declined>,
+    /// The text that the other side asks for.
+    asked: Newest<(u64, UnboundedSender<Message>)>,
+    /// The picture or files that it asks for.
+    wanted: Newest<Give>,
+    /// What it may not have, if there was no room to tell it so.
+    declined: Newest<Declined>,
+    /// A thread keeps what was promised, see [`Clipboard::keep`].
+    keeping: bool,
     /// How often it was told so, for each reason.
     refusals: HashMap<&'static str, Refusals>,
     /// What arrives or has arrived last.
@@ -194,24 +201,64 @@ struct Peer {
     bulk: Sender<Bulk>,
 }
 
+/// What the other side asks for. One thread at most does this, and only the newest waits for it, however often the other side asks:
+/// it only waits for what it has asked for last.
+struct Newest<T> {
+    waits: Option<T>,
+    /// There is a thread.
+    busy: bool,
+}
+
+impl<T> Default for Newest<T> {
+    fn default() -> Self {
+        Self {
+            waits: None,
+            busy: false,
+        }
+    }
+}
+
+impl<T> Newest<T> {
+    /// Returns whether it now needs a thread, see [`Clipboard::work_off`].
+    fn add(&mut self, it: T) -> bool {
+        self.waits = Some(it);
+        !mem::replace(&mut self.busy, true)
+    }
+
+    /// The next one for the thread, which ends if there is none.
+    fn next(&mut self) -> Option<T> {
+        let next = self.waits.take();
+        self.busy = next.is_some();
+        next
+    }
+}
+
 /// The answer to a [`Message::Get`] that gets nothing.
-#[derive(Clone)]
 struct Declined {
     transfer: u64,
     to: Sender<Bulk>,
 }
 
 impl Declined {
-    fn is(&self, other: &Self) -> bool {
-        self.transfer == other.transfer && self.to.same_channel(&other.to)
-    }
-
     fn answer(&self) -> Bulk {
         Bulk::Done {
             transfer: self.transfer,
             whole: false,
         }
     }
+}
+
+/// The answer to a [`Message::Get`] that may get something.
+struct Give {
+    transfer: u64,
+    number: u64,
+    what: Large,
+    credit: Arc<Credit>,
+    /// The files, if they are [`Large::Dragged`].
+    dragged: Option<Vec<PathBuf>>,
+    /// Whether it may be something that a password manager marks as private.
+    private: bool,
+    to: Sender<Bulk>,
 }
 
 /// A picture or files that an app has asked for.
@@ -566,30 +613,34 @@ impl Clipboard {
             };
             self.fulfil(promised, None)?;
         }
-        let clipboard = self.clone();
-        thread::spawn(move || {
-            if let Err(e) = clipboard.keep(promise) {
-                warn!("the clipboard failed: {e:#}");
-            }
-        });
+        // One thread at a time, or many offers in a row would each have one.
+        if !mem::replace(&mut self.state().keeping, true) {
+            let clipboard = self.clone();
+            thread::spawn(move || clipboard.keep());
+        }
         Ok(())
     }
 
-    /// Keeps a promise from being replaced by the same from Universal Clipboard, until that cannot come any more.
-    fn keep(self: &Arc<Self>, promise: u64) -> Result<()> {
+    /// Keeps the newest promise from being replaced by the same from Universal Clipboard, until that cannot come any more.
+    fn keep(self: &Arc<Self>) {
         // Otherwise looking holds up the main thread.
         let pause = if self.board.can_tell() { OFTEN } else { POLL };
         loop {
             thread::sleep(pause);
             {
-                let state = self.state();
-                let current = |it: Promised| it.promise == promise && it.since.elapsed() < TWICE;
+                let mut state = self.state();
+                let current = |it: Promised| it.since.elapsed() < TWICE;
                 if !state.open || !state.promised.is_some_and(current) {
-                    return Ok(());
+                    state.keeping = false;
+                    return;
                 }
             }
             let started = Instant::now();
-            self.look(false)?;
+            if let Err(e) = self.look(false) {
+                self.state().keeping = false;
+                warn!("the clipboard failed: {e:#}");
+                return;
+            }
             let took = started.elapsed();
             if took > LATE {
                 warn!(
@@ -737,6 +788,7 @@ impl Clipboard {
                 send,
                 left: FIRST,
                 credit: FIRST,
+                ended: false,
             }),
             waiting: 0,
             refused: None,
@@ -823,76 +875,113 @@ impl Clipboard {
         });
     }
 
-    /// Sends a picture or files that an app on the other side wants.
-    fn give(self: &Arc<Self>, transfer: u64, number: u64, what: Large, credit: u64) {
-        let credit = Credit::new(credit);
-        let (peer, dragged, private) = {
-            let mut state = self.state();
-            let private = self.shares_private && state.private_allowed();
-            let Some(peer) = state.peer.clone() else {
-                return;
-            };
-            if let Some((_, before)) = state.sending.replace((transfer, credit.clone())) {
-                before.stop();
-            }
-            if what == Large::Dragged {
-                let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
-                let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
-                if dragged.is_none() {
-                    return self.decline(&mut state, transfer, peer.bulk);
-                }
-                state.dropping = Some(transfer);
-                (peer, dragged, private)
-            } else {
-                let offered = state.offered == Some(number.cast_signed());
-                let allowed = state.open && !state.busy && offered;
-                if !allowed {
-                    state.log_refusal();
-                    return self.decline(&mut state, transfer, peer.bulk);
-                }
-                state.busy = true;
-                (peer, None, private)
-            }
-        };
+    /// Does `work` on a thread for everything that waits in `of`.
+    fn work_off<T: 'static>(
+        self: &Arc<Self>,
+        of: fn(&mut State) -> &mut Newest<T>,
+        work: fn(&Arc<Self>, T),
+    ) {
         let clipboard = self.clone();
         thread::spawn(move || {
-            let ours = match dragged {
-                Some(paths) => Ok(Ours::Files(paths)),
-                None => clipboard.read(number.cast_signed(), what, private),
-            };
-            let whole = clipboard.send(transfer, what, ours, &credit, &peer.bulk);
-            // Nobody listens only when the connection has just ended.
-            let _ = peer.bulk.blocking_send(Bulk::Done { transfer, whole });
-            clipboard.state().dropping.take_if(|it| *it == transfer);
+            loop {
+                // The state is free again before the work.
+                let next = of(&mut clipboard.state()).next();
+                let Some(it) = next else {
+                    return;
+                };
+                work(&clipboard, it);
+            }
         });
     }
 
-    /// Tells the other side that it gets nothing. If there is no room for that now, one thread waits for some, however often the
-    /// other side asks: it only waits for what it has asked for last.
+    /// An app on the other side wants a picture or files.
+    fn give(self: &Arc<Self>, transfer: u64, number: u64, what: Large, credit: u64) {
+        let credit = Credit::new(credit);
+        let mut state = self.state();
+        let private = self.shares_private && state.private_allowed();
+        let Some(peer) = state.peer.clone() else {
+            return;
+        };
+        if let Some((_, before)) = state.sending.replace((transfer, credit.clone())) {
+            before.stop();
+        }
+        let dragged = if what == Large::Dragged {
+            let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
+            let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
+            if dragged.is_none() {
+                return self.decline(&mut state, transfer, peer.bulk);
+            }
+            dragged
+        } else {
+            let offered = state.offered == Some(number.cast_signed());
+            let allowed = state.open && !state.busy && offered;
+            if !allowed {
+                state.log_refusal();
+                return self.decline(&mut state, transfer, peer.bulk);
+            }
+            None
+        };
+        // The one before may still have waited, and is then forgotten.
+        state.dropping = dragged.is_some().then_some(transfer);
+        let give = Give {
+            transfer,
+            number,
+            what,
+            credit,
+            dragged,
+            private,
+            to: peer.bulk,
+        };
+        if state.wanted.add(give) {
+            self.work_off(|state| &mut state.wanted, Self::hand_over);
+        }
+    }
+
+    /// Sends what an app on the other side wants, once the one before has ended.
+    fn hand_over(self: &Arc<Self>, give: Give) {
+        let Give {
+            transfer,
+            number,
+            what,
+            credit,
+            dragged,
+            private,
+            to,
+        } = give;
+        // It may have been stopped while it waited.
+        let whole = !credit.is_stopped() && {
+            let ours = match dragged {
+                Some(paths) => Ok(Ours::Files(paths)),
+                None => self.read(number.cast_signed(), what, private),
+            };
+            self.send(transfer, what, ours, &credit, &to)
+        };
+        // Nobody listens only when the connection has just ended.
+        let _ = to.blocking_send(Bulk::Done { transfer, whole });
+        self.state().dropping.take_if(|it| *it == transfer);
+    }
+
+    /// Tells the other side that it gets nothing. If there is no room for that now, a thread waits for some.
     fn decline(self: &Arc<Self>, state: &mut State, transfer: u64, to: Sender<Bulk>) {
         let declined = Declined { transfer, to };
         // Nobody listens only when the connection has just ended.
         let Err(TrySendError::Full(_)) = declined.to.try_send(declined.answer()) else {
             return;
         };
-        // While there is one, a thread waits.
-        if state.declined.replace(declined.clone()).is_some() {
-            return;
+        if state.declined.add(declined) {
+            self.work_off(
+                |state| &mut state.declined,
+                |_, declined| {
+                    let _ = declined.to.blocking_send(declined.answer());
+                },
+            );
         }
-        let clipboard = self.clone();
-        thread::spawn(move || {
-            let mut next = Some(declined);
-            while let Some(declined) = next {
-                let _ = declined.to.blocking_send(declined.answer());
-                let mut state = clipboard.state();
-                state.declined.take_if(|it| it.is(&declined));
-                next = state.declined.clone();
-            }
-        });
     }
 
     /// Reads our clipboard for the other side, including what is `private`. macOS may first ask the user.
     fn read(&self, number: i64, what: Large, private: bool) -> Result<Ours> {
+        // Text may still be read at the same time, which does no harm.
+        self.state().busy = true;
         let ours = if what == Large::Image {
             let image = self.board.image(number, private);
             image.map(|it| it.map(Ours::Image))
@@ -1010,26 +1099,35 @@ impl Clipboard {
         }
     }
 
+    /// An app on the other side wants text.
+    fn ask(self: &Arc<Self>, number: u64) {
+        let mut state = self.state();
+        let Some(peer) = &state.peer else {
+            return;
+        };
+        let asked = (number, peer.messages.clone());
+        if state.asked.add(asked) {
+            self.work_off(|state| &mut state.asked, Self::answer);
+        }
+    }
+
     /// Finds the text for an app on the other side.
-    fn answer(&self, number: u64) {
-        let (peer, private) = {
+    fn answer(self: &Arc<Self>, (number, to): (u64, UnboundedSender<Message>)) {
+        let private = {
             let mut state = self.state();
             let allowed = state.open && !state.busy;
             let offered = state.offered == Some(number.cast_signed());
-            let Some(peer) = state.peer.clone() else {
-                return;
-            };
             if !allowed || !offered {
                 state.log_refusal();
                 // Nobody listens only when the connection has just ended.
-                let _ = peer.messages.send(Message::Text {
+                let _ = to.send(Message::Text {
                     number,
                     text: Secret::default(),
                 });
                 return;
             }
             state.busy = true;
-            (peer, self.shares_private && state.private_allowed())
+            self.shares_private && state.private_allowed()
         };
         let found = self.board.text(number.cast_signed(), private);
         let mut state = self.state();
@@ -1043,7 +1141,7 @@ impl Clipboard {
             warn!("could not copy: {e:#}");
             Secret::default()
         });
-        let _ = peer.messages.send(Message::Text { number, text });
+        let _ = to.send(Message::Text { number, text });
     }
 }
 
@@ -1086,9 +1184,9 @@ fn check(text: Secret) -> Result<Secret> {
 
 impl Connection {
     /// Does `work` later, after what waits already, unless the connection is closed first.
-    fn later(&self, work: impl FnOnce(&Arc<Clipboard>) -> Result<()> + Send + 'static) {
+    fn later(&self, kind: Kind, work: impl FnOnce(&Arc<Clipboard>) -> Result<()> + Send + 'static) {
         let (clipboard, era) = (self.0.clone(), self.0.state().era);
-        self.1.add(move || {
+        self.1.add(kind, move || {
             if clipboard.state().era == era {
                 work(&clipboard)
             } else {
@@ -1114,7 +1212,7 @@ impl Connection {
 
     /// From now on both sides may use each other's clipboard. With `current`, that includes what is on ours already.
     pub fn open(&self, current: bool) {
-        self.later(move |clipboard| {
+        self.later(Kind::Other, move |clipboard| {
             let _turn = clipboard.turn();
             let number = clipboard.board.number()?;
             let mut state = clipboard.state();
@@ -1218,14 +1316,14 @@ impl Connection {
 
     /// Offers what was copied since the last time.
     pub fn look(&self) {
-        self.later(|clipboard| clipboard.look(true));
+        self.later(Kind::Other, |clipboard| clipboard.look(true));
     }
 
     /// For looking again and again. Without `offer`, it only notes whether something was copied, which is offered at the next look
     /// with it. Does nothing while something else waits, or this would pile up.
     pub fn poll(&self, offer: bool) {
         if self.is_settled() {
-            self.later(move |clipboard| clipboard.look(offer));
+            self.later(Kind::Other, move |clipboard| clipboard.look(offer));
         }
     }
 
@@ -1237,15 +1335,13 @@ impl Connection {
                 number,
                 private,
                 contents,
-            } => self.later(move |clipboard| {
+            } => self.later(Kind::Offer, move |clipboard| {
                 if !clipboard.state().open {
                     return Ok(());
                 }
                 clipboard.promise(number, private, contents)
             }),
-            Message::Fetch { number } => {
-                spawn_blocking(move || clipboard.answer(number));
-            }
+            Message::Fetch { number } => clipboard.ask(number),
             Message::Text { number, text } => {
                 let mut state = clipboard.state();
                 if let Some((_, app)) = state.waiting.take_if(|(wanted, _)| *wanted == number) {
@@ -1302,25 +1398,80 @@ impl Drop for Connection {
 
 type Job = Box<dyn FnOnce() -> Result<()> + Send>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Something that the other side has copied. A newer one takes the place of one that still waits, so that it cannot make them pile up.
+    Offer,
+    Other,
+}
+
+/// The jobs that wait.
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    jobs: VecDeque<(Kind, Job)>,
+    /// Nobody does them any more.
+    ended: bool,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        // Every change is complete before anything can panic.
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the next job. `None` at the end.
+    fn next(&self) -> Option<Job> {
+        let idle = |waiting: &mut Waiting| waiting.jobs.is_empty() && !waiting.ended;
+        let waiting = self.changed.wait_while(self.lock(), idle);
+        let mut waiting = waiting.unwrap_or_else(PoisonError::into_inner);
+        if waiting.ended {
+            return None;
+        }
+        waiting.jobs.pop_front().map(|(_, job)| job)
+    }
+
+    fn end(&self) {
+        let mut waiting = self.lock();
+        waiting.ended = true;
+        waiting.jobs.clear();
+        self.changed.notify_one();
+    }
+}
+
 /// Work on the clipboard, one after the other on a thread of its own, because each may have to wait for the main thread.
 struct Jobs {
-    queue: mpsc::Sender<Job>,
+    queue: Arc<Queue>,
     /// How many are not done yet.
     waiting: watch::Sender<usize>,
 }
 
 impl Default for Jobs {
     fn default() -> Self {
-        let (queue, jobs) = mpsc::channel::<Job>();
+        /// Also if a job panics, which the log then has.
+        struct Ends(Arc<Queue>, watch::Sender<usize>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.end();
+                self.1.send_replace(0);
+            }
+        }
+        let queue = Arc::<Queue>::default();
         let waiting = watch::Sender::new(0);
-        let done = waiting.clone();
+        let ends = Ends(queue.clone(), waiting.clone());
         // Until the connection is gone.
         thread::spawn(move || {
-            for job in jobs {
+            let Ends(queue, waiting) = &ends;
+            while let Some(job) = queue.next() {
                 if let Err(e) = job() {
                     warn!("the clipboard failed: {e:#}");
                 }
-                done.send_modify(|waiting| *waiting -= 1);
+                waiting.send_modify(|waiting| *waiting -= 1);
             }
         });
         Self { queue, waiting }
@@ -1328,12 +1479,28 @@ impl Default for Jobs {
 }
 
 impl Jobs {
-    fn add(&self, job: impl FnOnce() -> Result<()> + Send + 'static) {
-        self.waiting.send_modify(|waiting| *waiting += 1);
-        if self.queue.send(Box::new(job)).is_err() {
-            // Its thread has panicked, which the log has already.
-            self.waiting.send_modify(|waiting| *waiting -= 1);
+    fn add(&self, kind: Kind, job: impl FnOnce() -> Result<()> + Send + 'static) {
+        let mut queue = self.queue.lock();
+        if queue.ended {
+            return;
         }
+        let old = (kind == Kind::Offer)
+            .then(|| queue.jobs.iter().position(|(it, _)| *it == Kind::Offer))
+            .flatten();
+        if let Some(old) = old {
+            queue.jobs.remove(old);
+        } else {
+            self.waiting.send_modify(|waiting| *waiting += 1);
+        }
+        // Last, because what waits already was asked for before it.
+        queue.jobs.push_back((kind, Box::new(job)));
+        self.queue.changed.notify_one();
+    }
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        self.queue.end();
     }
 }
 
@@ -1385,6 +1552,52 @@ mod tests {
         shortcuts.key(55, true);
         shortcuts.release();
         assert!(!shortcuts.key(V, true));
+    }
+
+    /// A new offer waits behind everything that was there before it, such as opening the clipboard.
+    #[test]
+    fn only_the_newest_offer_waits() {
+        let jobs = Jobs::default();
+        let (hold, held) = mpsc::channel::<()>();
+        let (send, done) = mpsc::channel();
+        // Taken at once, or nothing would wait.
+        let (begin, begun) = mpsc::channel();
+        jobs.add(Kind::Other, move || {
+            begin.send(())?;
+            Ok(held.recv()?)
+        });
+        begun.recv().unwrap();
+        let add = |kind, name: &'static str| {
+            let send = send.clone();
+            jobs.add(kind, move || Ok(send.send(name)?));
+        };
+        add(Kind::Offer, "an old offer");
+        add(Kind::Other, "one");
+        for _ in 0..1000 {
+            add(Kind::Offer, "an old offer");
+        }
+        add(Kind::Other, "two");
+        add(Kind::Offer, "the last offer");
+        assert_eq!(*jobs.waiting.borrow(), 4);
+        assert_eq!(jobs.queue.lock().jobs.len(), 3);
+        hold.send(()).unwrap();
+        let next = || done.recv_timeout(PATIENCE).unwrap();
+        assert_eq!([next(), next(), next()], ["one", "two", "the last offer"]);
+    }
+
+    /// Otherwise they would pile up, and each paste would wait for them.
+    #[test]
+    fn nothing_waits_after_a_crash() {
+        let jobs = Jobs::default();
+        jobs.add(Kind::Other, || panic!("on purpose"));
+        let started = Instant::now();
+        while !jobs.queue.lock().ended || *jobs.waiting.borrow() > 0 {
+            assert!(started.elapsed() < PATIENCE);
+            thread::sleep(SOON_THERE);
+        }
+        jobs.add(Kind::Other, || Ok(()));
+        assert_eq!(*jobs.waiting.borrow(), 0);
+        assert!(jobs.queue.lock().jobs.is_empty());
     }
 
     #[test]

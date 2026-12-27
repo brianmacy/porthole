@@ -20,6 +20,8 @@
 7. **SSH is the last thing to fail.** It needs only `choices.yaml`, `daemon.yaml` and the node's own key. If anything that the screen
    needs fails, the service reports it and tries again every 10 s. If the node itself crashes, the service ends, and launchd starts it
    again.
+8. **If there is no room, a new connection closes the one that has been silent the longest, even another device's** (decided
+   2026-12-27, issues 74 and 87). It must have been silent for 3 minutes. [Below](#why-a-new-connection-may-close-a-silent-one) is why.
 
 ## Why not our own SSH server
 
@@ -29,6 +31,18 @@ macOS's `sshd` has all that, and Apple updates it. Ours is about 100 lines that 
 `sshd` refuses a connection without an IP address: it ended right after the login when it got a Unix socket. So `rd-ssh` gives it one
 end of a TCP connection inside the Mac, at `::1`, or at `127.0.0.1` if `::1` fails. The two ends connect to each other at the same moment (a "simultaneous open", RFC 9293), so
 **nothing ever listens**, and no other program can connect. 1000 of 1000 tries worked the first time, the slowest in 0.5 ms.
+
+## Why a new connection may close a silent one
+
+Since 0.1.9 `sshd` waits 15 minutes for a client that does not answer, so that a Mac can sleep for a while and keep its sessions (issue
+74). The price is that connections of clients that never come back stay as long. Without this rule they could fill all places, and nobody
+could log in until the first of them ends, although SSH is meant to be the last thing to fail.
+
+- **Only when it is full:** 8 connections of one device, or 20 in all. If one device is full, only its own connections can go.
+- **Only who is not there:** an idle client answers `sshd` every minute. 3 minutes of silence are three missed answers.
+- **What it costs:** somebody whose Mac sleeps can lose a session that would have lasted up to 15 minutes, because of another device.
+  Only devices of users on the list can cause that. They could as well fill all places with connections that do answer, which never have
+  to go. So sparing other devices' silent connections would protect little, and would lock out whoever comes next.
 
 ## What each part could do if broken into
 
