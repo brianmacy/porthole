@@ -9,12 +9,16 @@ use anyhow::{Context, Result, ensure};
 use clipboard::{Clipboard, KNOWN};
 use dispatch2::run_on_main;
 use mac_sys::{app, clipboard::Clipboard as Board};
-use proto::{Clipboard as Message, Contents};
+use proto::{Clipboard as Message, Contents, Secret};
+use tokio::time::timeout;
 
 /// Longer than anything here may wait.
 const BUSY: Duration = Duration::from_secs(1);
 /// More than anything here takes that does not wait, also on a busy Mac.
 const AT_ONCE: Duration = Duration::from_millis(100);
+const PATIENCE: Duration = Duration::from_secs(5);
+/// More than anybody copies.
+const OFFERS: u64 = 10_000;
 
 fn main() -> Result<()> {
     thread::spawn(|| {
@@ -125,6 +129,45 @@ async fn test(on: fn(Board) -> Board) -> Result<()> {
         "no such file"
     );
     fs::remove_file(&file)?;
+
+    // Offers that come faster than they can be taken. Only the last one matters.
+    let before = board.number()?;
+    connection.receive(offer(4));
+    while !connection.is_settled() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let one = board.number()? - before;
+    hold_up(BUSY);
+    let started = Instant::now();
+    for number in 1..=OFFERS {
+        connection.receive(offer(number));
+    }
+    ensure!(
+        started.elapsed() < BUSY / 2,
+        "the offers held up the keys for {:?}",
+        started.elapsed()
+    );
+    while !connection.is_settled() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let taken = (board.number()? - before) / one - 1;
+    // The first one was being taken already.
+    ensure!(taken <= 2, "{taken} of {OFFERS} offers were taken");
+    let paste = thread::spawn(move || {
+        let number = board.number()?;
+        anyhow::Ok(board.text(number, false)??)
+    });
+    let asked = timeout(PATIENCE, messages.recv()).await?;
+    ensure!(
+        matches!(asked, Some(Message::Fetch { number: OFFERS })),
+        "{asked:?}"
+    );
+    connection.receive(Message::Text {
+        number: OFFERS,
+        text: Secret::new("the last".to_owned()),
+    });
+    let pasted = paste.join().expect("pasting has crashed")?;
+    ensure!(*pasted == "the last", "something else was pasted");
     println!("nothing waits but a paste");
     Ok(())
 }

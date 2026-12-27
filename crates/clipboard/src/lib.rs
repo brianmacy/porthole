@@ -6,13 +6,13 @@ mod files;
 mod transfer;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs,
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     process,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -1086,9 +1086,9 @@ fn check(text: Secret) -> Result<Secret> {
 
 impl Connection {
     /// Does `work` later, after what waits already, unless the connection is closed first.
-    fn later(&self, work: impl FnOnce(&Arc<Clipboard>) -> Result<()> + Send + 'static) {
+    fn later(&self, kind: Kind, work: impl FnOnce(&Arc<Clipboard>) -> Result<()> + Send + 'static) {
         let (clipboard, era) = (self.0.clone(), self.0.state().era);
-        self.1.add(move || {
+        self.1.add(kind, move || {
             if clipboard.state().era == era {
                 work(&clipboard)
             } else {
@@ -1114,7 +1114,7 @@ impl Connection {
 
     /// From now on both sides may use each other's clipboard. With `current`, that includes what is on ours already.
     pub fn open(&self, current: bool) {
-        self.later(move |clipboard| {
+        self.later(Kind::Other, move |clipboard| {
             let _turn = clipboard.turn();
             let number = clipboard.board.number()?;
             let mut state = clipboard.state();
@@ -1218,14 +1218,14 @@ impl Connection {
 
     /// Offers what was copied since the last time.
     pub fn look(&self) {
-        self.later(|clipboard| clipboard.look(true));
+        self.later(Kind::Other, |clipboard| clipboard.look(true));
     }
 
     /// For looking again and again. Without `offer`, it only notes whether something was copied, which is offered at the next look
     /// with it. Does nothing while something else waits, or this would pile up.
     pub fn poll(&self, offer: bool) {
         if self.is_settled() {
-            self.later(move |clipboard| clipboard.look(offer));
+            self.later(Kind::Other, move |clipboard| clipboard.look(offer));
         }
     }
 
@@ -1237,7 +1237,7 @@ impl Connection {
                 number,
                 private,
                 contents,
-            } => self.later(move |clipboard| {
+            } => self.later(Kind::Offer, move |clipboard| {
                 if !clipboard.state().open {
                     return Ok(());
                 }
@@ -1302,25 +1302,80 @@ impl Drop for Connection {
 
 type Job = Box<dyn FnOnce() -> Result<()> + Send>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Something that the other side has copied. A newer one takes the place of one that still waits, so that it cannot make them pile up.
+    Offer,
+    Other,
+}
+
+/// The jobs that wait.
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    jobs: VecDeque<(Kind, Job)>,
+    /// Nobody does them any more.
+    ended: bool,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        // Every change is complete before anything can panic.
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits for the next job. `None` at the end.
+    fn next(&self) -> Option<Job> {
+        let idle = |waiting: &mut Waiting| waiting.jobs.is_empty() && !waiting.ended;
+        let waiting = self.changed.wait_while(self.lock(), idle);
+        let mut waiting = waiting.unwrap_or_else(PoisonError::into_inner);
+        if waiting.ended {
+            return None;
+        }
+        waiting.jobs.pop_front().map(|(_, job)| job)
+    }
+
+    fn end(&self) {
+        let mut waiting = self.lock();
+        waiting.ended = true;
+        waiting.jobs.clear();
+        self.changed.notify_one();
+    }
+}
+
 /// Work on the clipboard, one after the other on a thread of its own, because each may have to wait for the main thread.
 struct Jobs {
-    queue: mpsc::Sender<Job>,
+    queue: Arc<Queue>,
     /// How many are not done yet.
     waiting: watch::Sender<usize>,
 }
 
 impl Default for Jobs {
     fn default() -> Self {
-        let (queue, jobs) = mpsc::channel::<Job>();
+        /// Also if a job panics, which the log then has.
+        struct Ends(Arc<Queue>, watch::Sender<usize>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.end();
+                self.1.send_replace(0);
+            }
+        }
+        let queue = Arc::<Queue>::default();
         let waiting = watch::Sender::new(0);
-        let done = waiting.clone();
+        let ends = Ends(queue.clone(), waiting.clone());
         // Until the connection is gone.
         thread::spawn(move || {
-            for job in jobs {
+            let Ends(queue, waiting) = &ends;
+            while let Some(job) = queue.next() {
                 if let Err(e) = job() {
                     warn!("the clipboard failed: {e:#}");
                 }
-                done.send_modify(|waiting| *waiting -= 1);
+                waiting.send_modify(|waiting| *waiting -= 1);
             }
         });
         Self { queue, waiting }
@@ -1328,12 +1383,28 @@ impl Default for Jobs {
 }
 
 impl Jobs {
-    fn add(&self, job: impl FnOnce() -> Result<()> + Send + 'static) {
-        self.waiting.send_modify(|waiting| *waiting += 1);
-        if self.queue.send(Box::new(job)).is_err() {
-            // Its thread has panicked, which the log has already.
-            self.waiting.send_modify(|waiting| *waiting -= 1);
+    fn add(&self, kind: Kind, job: impl FnOnce() -> Result<()> + Send + 'static) {
+        let mut queue = self.queue.lock();
+        if queue.ended {
+            return;
         }
+        let old = (kind == Kind::Offer)
+            .then(|| queue.jobs.iter().position(|(it, _)| *it == Kind::Offer))
+            .flatten();
+        if let Some(old) = old {
+            queue.jobs.remove(old);
+        } else {
+            self.waiting.send_modify(|waiting| *waiting += 1);
+        }
+        // Last, because what waits already was asked for before it.
+        queue.jobs.push_back((kind, Box::new(job)));
+        self.queue.changed.notify_one();
+    }
+}
+
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        self.queue.end();
     }
 }
 
@@ -1385,6 +1456,52 @@ mod tests {
         shortcuts.key(55, true);
         shortcuts.release();
         assert!(!shortcuts.key(V, true));
+    }
+
+    /// A new offer waits behind everything that was there before it, such as opening the clipboard.
+    #[test]
+    fn only_the_newest_offer_waits() {
+        let jobs = Jobs::default();
+        let (hold, held) = mpsc::channel::<()>();
+        let (send, done) = mpsc::channel();
+        // Taken at once, or nothing would wait.
+        let (begin, begun) = mpsc::channel();
+        jobs.add(Kind::Other, move || {
+            begin.send(())?;
+            Ok(held.recv()?)
+        });
+        begun.recv().unwrap();
+        let add = |kind, name: &'static str| {
+            let send = send.clone();
+            jobs.add(kind, move || Ok(send.send(name)?));
+        };
+        add(Kind::Offer, "an old offer");
+        add(Kind::Other, "one");
+        for _ in 0..1000 {
+            add(Kind::Offer, "an old offer");
+        }
+        add(Kind::Other, "two");
+        add(Kind::Offer, "the last offer");
+        assert_eq!(*jobs.waiting.borrow(), 4);
+        assert_eq!(jobs.queue.lock().jobs.len(), 3);
+        hold.send(()).unwrap();
+        let next = || done.recv_timeout(PATIENCE).unwrap();
+        assert_eq!([next(), next(), next()], ["one", "two", "the last offer"]);
+    }
+
+    /// Otherwise they would pile up, and each paste would wait for them.
+    #[test]
+    fn nothing_waits_after_a_crash() {
+        let jobs = Jobs::default();
+        jobs.add(Kind::Other, || panic!("on purpose"));
+        let started = Instant::now();
+        while !jobs.queue.lock().ended || *jobs.waiting.borrow() > 0 {
+            assert!(started.elapsed() < PATIENCE);
+            thread::sleep(SOON_THERE);
+        }
+        jobs.add(Kind::Other, || Ok(()));
+        assert_eq!(*jobs.waiting.borrow(), 0);
+        assert!(jobs.queue.lock().jobs.is_empty());
     }
 
     #[test]
