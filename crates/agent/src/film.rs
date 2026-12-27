@@ -79,15 +79,10 @@ impl Film {
 
     /// Begins or ends the video if it is time. `exactly` is how many bytes an area takes without one. Never waits for an encoder,
     /// so this may hold up others.
-    pub fn direct(
-        &mut self,
-        now: &Now,
-        motion: &Motion,
-        exactly: impl Fn(&Rect) -> usize,
-    ) -> Result<()> {
+    pub fn direct(&mut self, now: &Now, motion: &Motion, exactly: impl Fn(&Rect) -> usize) {
         if now.speed == 0 {
             self.end();
-            return Ok(());
+            return;
         }
         // Which share of the connection an area would take without a video.
         let load = |area: &Rect| {
@@ -102,7 +97,9 @@ impl Film {
                 self.end();
             }
         }
-        self.start(now, motion, load)
+        if let Err(e) = self.start(now, motion, load) {
+            self.fail(&e);
+        }
     }
 
     /// Makes an encoder if there should be a video soon or elsewhere, and begins with it once it is ready and certain.
@@ -135,8 +132,8 @@ impl Film {
         match made {
             None | Some(Err(TryRecvError::Empty)) => self.starting = Some(starting),
             Some(Err(TryRecvError::Disconnected)) => bail!("making a video encoder has crashed"),
-            Some(Ok(Err(e))) => self.fail(&e),
-            Some(Ok(Ok(encoder))) => {
+            Some(Ok(encoder)) => {
+                let encoder = encoder?;
                 let area = starting.area;
                 info!(?area, speed_kb = now.speed / 1000, "a video begins");
                 let new = Running {
@@ -231,4 +228,46 @@ fn is_elsewhere(new: &Rect, old: &Rect) -> bool {
         && new.x + new.width <= old.x + old.width
         && new.y + new.height <= old.y + old.height;
     !inside || new.width * new.height * 2 < old.width * old.height
+}
+
+#[cfg(test)]
+mod tests {
+    use engine::Dirty;
+    use proto::Size;
+
+    use super::*;
+
+    /// As when the thread that makes it panics.
+    #[test]
+    fn without_an_encoder_everything_stays_exact() {
+        let area = Rect {
+            x: 128,
+            y: 64,
+            width: 512,
+            height: 512,
+        };
+        let mut motion = Motion::new(Size::new(1280, 800).unwrap());
+        let mut time = 0.0;
+        while motion.area(time).is_none() {
+            time += 1.0 / 30.0;
+            assert!(time < 1.0, "no area for a video");
+            motion.changed(&Dirty::In(vec![area]), time);
+            motion.sent(true, time);
+        }
+        let (_, encoder) = channel();
+        let mut film = Film {
+            starting: Some(Starting { area, encoder }),
+            ..Film::default()
+        };
+        let now = Now {
+            time,
+            speed: 1_000_000,
+        };
+        // Also the next time, instead of trying again.
+        for _ in 0..2 {
+            film.direct(&now, &motion, |_| 1_000_000);
+            assert!(film.impossible && film.starting.is_none());
+            assert_eq!(film.area(), None);
+        }
+    }
 }

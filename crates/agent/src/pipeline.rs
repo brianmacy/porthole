@@ -296,7 +296,7 @@ impl<P: Picture> Pipeline<P> {
             let look = if check { &Dirty::Anywhere } else { &dirty };
             {
                 let mut state = self.lock();
-                film.direct(&now, &state.motion, |area| sender.exactly(area))?;
+                film.direct(&now, &state.motion, |area| sender.exactly(area));
                 if film.area() != state.film {
                     state.film = film.area();
                     sender.cover(state.film.as_ref());
