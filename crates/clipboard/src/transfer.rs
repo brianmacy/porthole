@@ -227,16 +227,26 @@ pub struct Pieces {
     pub left: u64,
     /// The total that the other side was last told.
     pub credit: u64,
+    /// The other side has said that this was all.
+    pub ended: bool,
 }
 
 impl Pieces {
     /// Returns false if the other side does not keep to what was agreed, or nobody needs it any more.
     pub fn add(&mut self, bulk: Bulk) -> bool {
-        if let Bulk::Piece { bytes, .. } = &bulk {
-            let Some(left) = self.left.checked_sub(bytes.len() as u64) else {
-                return false;
-            };
-            self.left = left;
+        if self.ended {
+            return false;
+        }
+        match &bulk {
+            // Those would count nothing, and nobody sends them.
+            Bulk::Piece { bytes, .. } if bytes.is_empty() => return false,
+            Bulk::Piece { bytes, .. } => {
+                let Some(left) = self.left.checked_sub(bytes.len() as u64) else {
+                    return false;
+                };
+                self.left = left;
+            }
+            Bulk::Done { .. } => self.ended = true,
         }
         self.send.send(bulk).is_ok()
     }
@@ -322,11 +332,24 @@ mod tests {
     fn no_more_than_agreed_can_arrive() {
         let (send, pieces) = blocking::channel();
         let (left, credit) = (10, 10);
-        let mut arriving = Pieces { send, left, credit };
+        let ended = false;
+        let mut arriving = Pieces {
+            send,
+            left,
+            credit,
+            ended,
+        };
         assert!(arriving.add(piece(4)));
+        assert!(!arriving.add(piece(0)));
         assert!(arriving.add(piece(6)));
         assert!(!arriving.add(piece(1)));
-        assert_eq!(pieces.try_iter().count(), 2);
+        let done = Bulk::Done {
+            transfer: 1,
+            whole: true,
+        };
+        assert!(arriving.add(done.clone()));
+        assert!(!arriving.add(done));
+        assert_eq!(pieces.try_iter().count(), 3);
     }
 
     #[test]

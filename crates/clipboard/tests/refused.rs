@@ -107,13 +107,22 @@ async fn ask(log: &Log) -> Result<()> {
         }
     }
 
-    // The same for text, which is always answered.
+    // The same for text.
     for number in 1..=TIMES {
         connection.receive(Message::Fetch { number });
         connection.settled().await;
     }
-    for _ in 1..=TIMES {
-        timeout(PATIENCE, messages.recv()).await?;
+    loop {
+        let answer = timeout(PATIENCE, messages.recv()).await;
+        match answer.context("the last one was not answered")? {
+            Some(Message::Text { number, text }) => {
+                ensure!(text.expose().is_empty(), "some text was given");
+                if number == TIMES {
+                    break;
+                }
+            }
+            other => anyhow::bail!("{other:?}"),
+        }
     }
     let lines = log.refusals();
     ensure!(lines.len() == 1, "{} lines", lines.len());

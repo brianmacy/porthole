@@ -31,7 +31,7 @@ use tokio::{
     },
     sync::{
         Notify,
-        mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel},
+        mpsc::{Receiver, UnboundedReceiver, unbounded_channel},
         oneshot, watch,
     },
     task::spawn_blocking,
@@ -41,7 +41,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     guard::{self, Deadline},
-    hands::{self, Act, Gate, Hands},
+    hands::{self, Act, Acts, Gate, Hands},
     input::{Ended, Played, Player, Typed},
     pipeline::Pipeline,
     report::Report,
@@ -55,8 +55,6 @@ const RETRY: Duration = Duration::from_secs(1);
 const WORKER_ENDS: Duration = Duration::from_millis(200);
 /// How soon to notice that the mouse pointer looks different.
 const POINTER_POLL: Duration = Duration::from_millis(20);
-/// What the user does while the hands are busy with a drag. If there is more, it waits in the daemon.
-const ACTS: usize = 4096;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -357,11 +355,7 @@ async fn pictures(
         lines,
     };
     // The mouse may have to wait for files, which arrive over the same connection.
-    let (act, mut acts) = channel(ACTS);
-    let act = async |what| {
-        // Nobody listens only when the session has just ended.
-        let _ = act.send(what).await;
-    };
+    let (act, mut acts) = Acts::new();
     let incoming = async {
         loop {
             match mux::read(from_daemon).await? {
@@ -381,12 +375,12 @@ async fn pictures(
                             }
                         }
                     }
-                    act(Act::Input(input)).await;
+                    act.add(Act::Input(input)).await;
                 }
                 ToAgent::Clipboard(proto::Clipboard::Drag { number, items }) => {
-                    act(Act::Drag { number, items }).await;
+                    act.drag(number, items).await?;
                 }
-                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act(Act::DragEnd).await,
+                ToAgent::Clipboard(proto::Clipboard::DragEnd) => act.add(Act::DragEnd).await,
                 ToAgent::Clipboard(message) => clipboard.receive(message),
                 ToAgent::Bulk(bulk) => clipboard.receive_bulk(bulk),
                 ToAgent::Lock => return Ok(End::Left),
