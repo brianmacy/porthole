@@ -24,7 +24,8 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_ConstantBitRate, kVTCompressionPropertyKey_ExpectedFrameRate,
     kVTCompressionPropertyKey_MaxKeyFrameInterval,
     kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
-    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
+    kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_YCbCrMatrix,
+    kVTEncodeFrameOptionKey_ForceKeyFrame,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
@@ -136,6 +137,11 @@ impl Encoder {
             set(
                 kVTCompressionPropertyKey_ExpectedFrameRate,
                 &CFNumber::new_i32(30),
+            )?;
+            // The video says which one it uses. Otherwise the decoder takes another one, and colors change.
+            set(
+                kVTCompressionPropertyKey_YCbCrMatrix,
+                cv::kCVImageBufferYCbCrMatrix_ITU_R_709_2,
             )?;
             // Nothing gets lost on the way.
             set(
@@ -625,7 +631,8 @@ mod tests {
         };
         let mut decoder = Decoder::default();
         for number in 0..20 {
-            let sent = film(number);
+            // The first ones are nearly gray, so that a change of the colors would not show.
+            let sent = film(number + 50);
             let packed = encoder
                 .encode(pixels(&sent), number as f64 / 30.0)
                 .unwrap()
@@ -633,7 +640,28 @@ mod tests {
             assert_eq!(packed[0] > 0, number == 0, "only the first stands alone");
             let shown = decoder.decode(&packed, SIZE).unwrap();
             let difference = difference(&sent, &shown);
-            assert!(difference < 3.0, "{difference} in picture {number}");
+            assert!(difference < 2.0, "{difference} in picture {number}");
+        }
+    }
+
+    /// Encoder and decoder have to agree on what the colors of a video mean. Gray would look right either way.
+    #[test]
+    fn colors_stay_the_same() {
+        let Some(mut encoder) = encoder(8_000_000) else {
+            return;
+        };
+        let mut decoder = Decoder::default();
+        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [40, 120, 200]];
+        for (number, [blue, green, red]) in colors.into_iter().enumerate() {
+            let sent = [blue, green, red, 255].repeat(SIZE.0 * SIZE.1);
+            // The next picture of the same color is as good as it gets.
+            let mut show = |time| {
+                let packed = encoder.encode(pixels(&sent), time).unwrap().unwrap();
+                decoder.decode(&packed, SIZE).unwrap()
+            };
+            show(number as f64);
+            let difference = difference(&sent, &show(number as f64 + 0.03));
+            assert!(difference < 1.5, "{difference} for {:?}", &sent[..3]);
         }
     }
 

@@ -113,6 +113,9 @@ Whether the size of the pictures follows the connection decides more than the ti
 
 So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
 
+The video has to say which YCbCr matrix it uses (`YCbCrMatrix`, BT.709). Without it the encoder takes BT.709 and the decoder
+BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). With it, colors come back within 1.
+
 1. **When.** Exact pixels stay the rule. The rectangle around the largest group of tiles that changed at least 5 times in the last 300 ms
    becomes a video if changes have been left over for 200 ms, and if it would take more than the whole connection exactly. So on a fast
    network video never starts. One at a time, at least 256x256. It ends when exact pixels would take less than half of the connection, or
