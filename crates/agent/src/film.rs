@@ -18,6 +18,9 @@ const SHARE: f64 = 0.8;
 const EASY: f64 = 0.5;
 /// The bit rate follows the connection in steps of at least this much.
 const STEP: f64 = 0.05;
+/// The first time that the encoder fails, everything is exact for so many seconds. Each time after that it is twice as long, up to the
+/// second number, until it has made a picture again.
+const PAUSE: (f64, f64) = (2.0, 300.0);
 /// Another area only takes over after so many seconds, so that it does not go back and forth.
 const STAY: f64 = 1.0;
 
@@ -67,8 +70,8 @@ pub struct Film {
     starting: Option<Starting>,
     /// What is over, until [`Film::follow`]. An encoder can take long to end.
     over: Vec<(Option<Running>, Option<Starting>)>,
-    /// This Mac cannot do it.
-    impossible: bool,
+    /// Since the encoder has failed: until when there is no video, and for how many seconds that was.
+    pause: Option<(f64, f64)>,
 }
 
 impl Film {
@@ -98,13 +101,13 @@ impl Film {
             }
         }
         if let Err(e) = self.start(now, motion, load) {
-            self.fail(&e);
+            self.fail(&e, now.time);
         }
     }
 
     /// Makes an encoder if there should be a video soon or elsewhere, and begins with it once it is ready and certain.
     fn start(&mut self, now: &Now, motion: &Motion, load: impl Fn(&Rect) -> f64) -> Result<()> {
-        if self.impossible {
+        if self.pause.is_some_and(|(until, _)| now.time < until) {
             return Ok(());
         }
         let wanted = match &self.running {
@@ -150,10 +153,14 @@ impl Film {
         Ok(())
     }
 
-    /// Everything is exact from now on.
-    fn fail(&mut self, e: &anyhow::Error) {
-        warn!("no video: {e:#}");
-        self.impossible = true;
+    /// Everything is exact for a while.
+    fn fail(&mut self, e: &anyhow::Error, now: f64) {
+        let (first, longest) = PAUSE;
+        let seconds = self
+            .pause
+            .map_or(first, |(_, last)| longest.min(last * 2.0));
+        warn!(seconds, "no video for a while: {e:#}");
+        self.pause = Some((now + seconds, seconds));
         self.end();
     }
 
@@ -164,21 +171,17 @@ impl Film {
     /// Sets the bit rate, and lets go of what is over. Nothing may wait for this, because an encoder can hang.
     pub fn follow(&mut self, now: &Now) {
         self.over.clear();
-        if let Err(e) = self.set_speed(now) {
-            self.fail(&e);
-        }
-    }
-
-    fn set_speed(&mut self, now: &Now) -> Result<()> {
         let Some(running) = &mut self.running else {
-            return Ok(());
+            return;
         };
         let speed = now.speed as f64 * SHARE;
         if (speed - running.speed).abs() > running.speed * STEP {
-            running.encoder.set_speed(bits(speed))?;
+            // The video goes on as it was. Not tried again before there is another speed.
+            if let Err(e) = running.encoder.set_speed(bits(speed)) {
+                warn!(speed, "the video keeps its speed: {e:#}");
+            }
             running.speed = speed;
         }
-        Ok(())
     }
 
     /// The next picture of the video, if there is one and it has `changed`.
@@ -207,10 +210,13 @@ impl Film {
         match running.encoder.encode(pixels, time) {
             Ok(body) => {
                 running.fresh &= body.is_none();
+                if body.is_some() {
+                    self.pause = None;
+                }
                 Ok(body.map(|body| (area, body)))
             }
             Err(e) => {
-                self.fail(&e);
+                self.fail(&e, mac_sys::now());
                 Ok(None)
             }
         }
@@ -237,37 +243,81 @@ mod tests {
 
     use super::*;
 
-    /// As when the thread that makes it panics.
-    #[test]
-    fn without_an_encoder_everything_stays_exact() {
-        let area = Rect {
-            x: 128,
-            y: 64,
-            width: 512,
-            height: 512,
-        };
-        let mut motion = Motion::new(Size::new(1280, 800).unwrap());
+    const AREA: Rect = Rect {
+        x: 128,
+        y: 64,
+        width: 512,
+        height: 512,
+    };
+
+    /// Something moves in [`AREA`] until it should be a video. Returns when that is.
+    fn moving(motion: &mut Motion) -> f64 {
         let mut time = 0.0;
         while motion.area(time).is_none() {
             time += 1.0 / 30.0;
             assert!(time < 1.0, "no area for a video");
-            motion.changed(&Dirty::In(vec![area]), time);
+            motion.changed(&Dirty::In(vec![AREA]), time);
             motion.sent(true, time);
         }
-        let (_, encoder) = channel();
+        time
+    }
+
+    /// As when the thread that makes it panics.
+    #[test]
+    fn without_an_encoder_everything_stays_exact_for_a_while() {
+        let mut motion = Motion::new(Size::new(1280, 800).unwrap());
+        let time = moving(&mut motion);
+        let mut film = Film::default();
+        let speed = 1_000_000;
+        // Each time for longer.
+        for seconds in [2.0, 4.0] {
+            let (_, encoder) = channel();
+            film.starting = Some(Starting {
+                area: AREA,
+                encoder,
+            });
+            film.pause = film.pause.map(|(_, seconds)| (time, seconds));
+            for _ in 0..2 {
+                film.direct(&Now { time, speed }, &motion, |_| 1_000_000);
+                assert_eq!(film.pause, Some((time + seconds, seconds)));
+                assert!(film.starting.is_none() && film.area().is_none());
+            }
+        }
+        // Then it tries again.
+        film.pause = Some((time, 4.0));
+        film.direct(&Now { time, speed }, &motion, |_| 1_000_000);
+        assert!(film.starting.is_some());
+    }
+
+    /// The viewer may say any speed. `Encoder` keeps to what a video needs.
+    #[test]
+    fn no_speed_ends_the_video() {
+        // Not every Mac that tests has the hardware.
+        let encoder = match Encoder::new(AREA.width, AREA.height, 8_000_000) {
+            Ok(encoder) => encoder,
+            Err(e) => return eprintln!("skipped: {e:#}"),
+        };
         let mut film = Film {
-            starting: Some(Starting { area, encoder }),
+            running: Some(Running {
+                area: AREA,
+                encoder,
+                speed: 1_000_000.0,
+                since: 0.0,
+                fresh: true,
+            }),
             ..Film::default()
         };
-        let now = Now {
-            time,
-            speed: 1_000_000,
-        };
-        // Also the next time, instead of trying again.
-        for _ in 0..2 {
-            film.direct(&now, &motion, |_| 1_000_000);
-            assert!(film.impossible && film.starting.is_none());
-            assert_eq!(film.area(), None);
+        let bytes = vec![90; 1280 * 800 * 4];
+        let frame = Frame::new(&bytes, 1280 * 4, 1280, 800).unwrap();
+        for (step, speed) in [3_000_000_000, 1, u64::MAX, 2_000_000]
+            .into_iter()
+            .enumerate()
+        {
+            let time = step as f64 / 60.0;
+            film.follow(&Now { time, speed });
+            let picture = film.picture(&frame, time, |_| true).unwrap();
+            assert!(picture.is_some(), "no picture at {speed}");
+            assert!(film.pause.is_none());
         }
     }
 }

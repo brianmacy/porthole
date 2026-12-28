@@ -129,6 +129,10 @@ BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). Wi
    because QUIC itself speeds up that slowly.
    The area is copied once, into a buffer of the encoder. VideoToolbox would copy it anyway, for twice the processor time, and might
    read the captured picture after macOS has it back.
+   **At most 0.4 bits per pixel at 60 pictures a second** (added 2026-12-28), so 98 Mbit/s for 2560x1600, whatever the connection could take.
+   More hardly improves the picture: with a dragged window of that size, brightness was 49 dB from the original at 49 Mbit/s, 53 at 98, and
+   54 at 393. If macOS refuses a speed, the video keeps the one it has. If the encoder fails, everything is exact for 2 s, then for twice as long
+   each time, up to 5 minutes, and then the agent tries again. If it does not answer at all, there is no more video until the agent starts again.
 3. **Only the newest picture waits,** and it is encoded only when it may go. One picture is often larger than `Flow`'s window, and waiting
    for its confirmation left out every second one. That window also remembers for 10 s what the connection could do before, so after a
    change from 50 to 10 Mbit/s the video was over a second late. So a video has a limit of its own: the host reckons from the speed that
@@ -143,7 +147,7 @@ BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). Wi
    ordinary one or bigger and has to be asked for first. Waiting for a lost packet takes about one trip there and back. With loss, video
    in one stream still has a better median than exact pixels, see the table below, so it isn't worth it now.
 6. **Viewer:** every picture is decoded, and copied once from the decoder's surface into the window's texture. If decoding fails, the viewer
-   says so, and the host stays with exact pixels for the rest of the session, as it does if encoding fails. The area is checked before
+   says so, and the host stays with exact pixels for the rest of the session. The area is checked before
    decoding, and the message is fuzzed.
 7. **Exact again.** Video never touches the exact picture that both sides keep, so it can go on serving as the source of a scroll. The host
    leaves the area's tiles out of its updates, and when the video ends it sends all of them exactly, in the usual pieces, whether they have

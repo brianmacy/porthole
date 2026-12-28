@@ -3,7 +3,19 @@
 //! What the encoder returns begins with how many parameter sets follow, each with its length in 2 bytes (little-endian). Only a
 //! picture that stands alone has any. The rest is the picture as VideoToolbox gives and takes it.
 
-use std::{ffi::c_void, ptr, ptr::NonNull, slice, sync::mpsc, time::Duration};
+use std::{
+    ffi::c_void,
+    mem::ManuallyDrop,
+    ptr,
+    ptr::NonNull,
+    slice,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use block2::RcBlock;
@@ -29,10 +41,20 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
+use tracing::warn;
+
 use crate::capture::Pixels;
 
 /// How long a picture may take, which is a few milliseconds otherwise.
 const PATIENCE: Duration = Duration::from_secs(2);
+/// The highest speed of a video, in bits per second for each of its pixels: 0.4 bits at 60 pictures per second, so 98 Mbit/s for
+/// 2560x1600. More hardly improves the picture. [`Encoder`] keeps to it whatever it is asked for, because the speed comes from what
+/// the viewer says.
+const MOST_EACH: u64 = 24;
+/// The lowest speed, in bits per second. macOS refuses 0.
+const LEAST: u64 = 100_000;
+/// An encoder has not answered. This program makes no other one after that.
+static SILENT: AtomicBool = AtomicBool::new(false);
 /// VideoToolbox needs 3. More would not be from our encoder.
 const MOST_SETS: usize = 8;
 /// Bytes that say how long each part of a picture is, as VideoToolbox writes it.
@@ -85,14 +107,21 @@ pub struct Encoder {
     first: bool,
     /// When the last picture was on the screen, and when it was for the encoder, in seconds.
     times: Option<(f64, f64)>,
+    /// It has a picture and has not answered yet.
+    busy: bool,
 }
 
 // SAFETY: VideoToolbox accepts calls from any thread, and `&mut self` allows only one at a time.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    /// For pictures of this size. The first one of a process takes about 100 ms. Fails on a Mac without a hardware encoder.
+    /// For pictures of this size. The first one of a process takes about 100 ms. Fails on a Mac without a hardware encoder, and for good
+    /// once an encoder has not answered. The speed is limited as in [`Encoder::set_speed`].
     pub fn new(width: usize, height: usize, bits_per_second: u64) -> Result<Self> {
+        ensure!(
+            !SILENT.load(Ordering::Relaxed),
+            "a video encoder has not answered before"
+        );
         let mut session = ptr::null_mut();
         // SAFETY: immutable constants, and arguments of the declared types. The encoder has no callback, as each picture has its own.
         let session = unsafe {
@@ -165,6 +194,7 @@ impl Encoder {
             height,
             first: true,
             times: None,
+            busy: false,
         };
         encoder.set_speed(bits_per_second)?;
         // The first picture takes much longer than any other.
@@ -180,9 +210,10 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// Changes the size of the next pictures.
+    /// Changes the size of the next pictures. Takes the nearest speed that a video of this size may have.
     pub fn set_speed(&mut self, bits_per_second: u64) -> Result<()> {
-        let speed = CFNumber::new_i64(bits_per_second.try_into()?);
+        let speed = limited(bits_per_second, self.width, self.height);
+        let speed = CFNumber::new_i64(speed.try_into()?);
         // SAFETY: a live session, an immutable constant, and a number as Apple documents.
         let status = unsafe {
             VTSessionSetProperty(
@@ -196,6 +227,7 @@ impl Encoder {
 
     /// Compresses the upper left of `pixels`, which was on the screen at `time` in seconds. `None` if the encoder left it out.
     pub fn encode(&mut self, pixels: Pixels<'_>, time: f64) -> Result<Option<Vec<u8>>> {
+        ensure!(!self.busy, "the video encoder has not answered");
         let buffer = self.fill(pixels)?;
         let (send, reply) = mpsc::channel();
         let done = RcBlock::new(
@@ -233,9 +265,14 @@ impl Encoder {
             )
         };
         check(status, "begin to compress a picture")?;
-        let packed = reply
-            .recv_timeout(PATIENCE)
-            .context("the video encoder does not answer")??;
+        self.busy = true;
+        let answer = reply.recv_timeout(PATIENCE);
+        if answer.is_err() {
+            SILENT.store(true, Ordering::Relaxed);
+        }
+        let answer = answer.context("the video encoder does not answer")?;
+        self.busy = false;
+        let packed = answer?;
         self.first &= packed.is_none();
         Ok(packed)
     }
@@ -286,9 +323,48 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // SAFETY: a live session that is not used again.
-        unsafe { self.session.invalidate() };
+        if !self.busy {
+            // SAFETY: a live session that is not used again.
+            unsafe { self.session.invalidate() };
+            return;
+        }
+        let rest = Rest(ManuallyDrop::new(self.session.clone()));
+        let finish = thread::Builder::new().name("last picture".to_owned());
+        if let Err(e) = finish.spawn(move || rest.finish()) {
+            warn!("the video encoder stays as it is: {e}");
+        }
     }
+}
+
+/// The session of an encoder that still has a picture. macOS ends a session with its last reference, so this one is not given back
+/// before the picture is finished, and never if that does not happen: the session and its buffers then stay until the program ends.
+struct Rest(ManuallyDrop<CFRetained<VTCompressionSession>>);
+
+// SAFETY: as for the encoder.
+unsafe impl Send for Rest {}
+
+impl Rest {
+    /// Waits as long as it takes.
+    fn finish(self) {
+        // SAFETY: a live session and an immutable constant, which means all pictures.
+        let status = unsafe { self.0.complete_frames(kCMTimeInvalid) };
+        if let Err(e) = check(status, "finish the last picture") {
+            warn!("the video encoder stays as it is: {e:#}");
+            return;
+        }
+        // SAFETY: a live session that is not used again.
+        unsafe { self.0.invalidate() };
+        drop(ManuallyDrop::into_inner(self.0));
+    }
+}
+
+/// The nearest speed that a video of this size may have, in bits per second.
+fn limited(bits_per_second: u64, width: usize, height: usize) -> u64 {
+    let most = (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(MOST_EACH);
+    // The lowest one gives way for a tiny video.
+    bits_per_second.max(LEAST).min(most).max(1)
 }
 
 /// A picture with what a decoder needs to begin with it.
@@ -667,15 +743,16 @@ mod tests {
 
     #[test]
     fn pictures_follow_the_speed() {
-        let Some(mut encoder) = encoder(8_000_000) else {
+        // Below the limit for this size, which is 5.5 Mbit/s.
+        let Some(mut encoder) = encoder(5_000_000) else {
             return;
         };
-        // Noise, which takes all the room there is.
+        // Faint noise, which takes all the room there is, but can also do with little.
         let mut state = 1_u32;
         let mut noise = || {
             let next = |_| {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 24) as u8
+                112 + (state >> 27) as u8
             };
             (0..SIZE.0 * SIZE.1 * 4).map(next).collect::<Vec<_>>()
         };
@@ -689,9 +766,48 @@ mod tests {
             sizes.skip(10).sum::<usize>() as f64 / 20.0
         };
         let fast = size(&mut encoder, 0);
-        encoder.set_speed(2_000_000).unwrap();
+        encoder.set_speed(1_000_000).unwrap();
         let slow = size(&mut encoder, 30);
         assert!(slow < fast / 2.0, "{fast} and then {slow} bytes");
+    }
+
+    /// The speed comes from what the viewer says, which may be anything. Only numbers, without an encoder.
+    #[test]
+    fn a_video_has_no_more_speed_than_it_needs() {
+        let anything = [
+            0,
+            1,
+            LEAST,
+            8_000_000,
+            (1 << 31) - 1,
+            1 << 31,
+            1 << 32,
+            (1 << 32) + 5_000_000,
+            i64::MAX as u64,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for (width, height, most) in [
+            (0, 0, 1),
+            (1, 1, 24),
+            (2, 2, 96),
+            (256, 256, 1_572_864),
+            (1280, 720, 22_118_400),
+            (2560, 1600, 98_304_000),
+            (5120, 2880, 353_894_400),
+        ] {
+            for speed in anything {
+                let limited = limited(speed, width, height);
+                assert!((1..=most).contains(&limited), "{limited} for {speed}");
+                if (LEAST..=most).contains(&speed) {
+                    assert_eq!(limited, speed);
+                }
+            }
+            assert_eq!(limited(u64::MAX, width, height), most);
+            assert_eq!(limited(0, width, height), LEAST.min(most));
+        }
+        // Too large for any screen, but not for this.
+        assert_eq!(limited(7_000_000, usize::MAX, usize::MAX), 7_000_000);
     }
 
     #[test]
