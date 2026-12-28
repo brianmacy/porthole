@@ -66,13 +66,26 @@ branch goes away.
 
 Versions are upstream's number and the number of our release on top of it, such as `0.8.0+brianmacy.1`. The node reports that to
 Tailscale. Since `0.8.0+brianmacy.36` it also reports the version of macOS, the Mac's model, and that its keys are not stored
-encrypted, for a tailnet's device posture rules. The release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The
+encrypted, for a tailnet's device posture rules. Since `0.8.0+brianmacy.37` the version that it reports is Porthole's own, such as
+`porthole-0.1.10`: Tailscale's admin console took the bare number of before for a client without its security updates. The release has a tag of the same name, which Porthole's `Cargo.toml` asks for. The
 tag has no `v` in front, because upstream's workflows publish packages for tags that start with it. For a new release: merge the branches into the fork's `main`,
 raise the version there, tag it, and change the tag here. To try a change before that, build with
 `--config 'patch."https://github.com/brianmacy/tailscale-rs".tailscale.path="forks/tailscale-rs"'`, always after the subcommand, because
 `cargo clippy` ignores it before. If the fork already has the next version, run `cargo update tailscale` with the same `--config` first, and again after
 each command without it, such as `cargo fmt`, which puts the tagged version back into `Cargo.lock`. Otherwise Cargo builds that one, with only
 a warning.
+
+### What Tailscale's server says is wrong
+
+Tailscale's server may give a node no addresses, as when the node's OS is another one than at its last connection. Since
+`0.8.0+brianmacy.37` the node then stays connected, and gets its address without a restart. Before, it connected again without end.
+
+- **Porthole needs an IPv4 address,** because the viewers look for one. Without it the service waits, and says so. It never makes one up.
+- **An IPv6 address is only for SSH.** Connections over IPv4 do not wait for it, and those over IPv6 begin when it comes.
+- **Messages of Tailscale's server** go into the log and `state/status.yaml`, and **Settings → This Mac** shows them, at most five, the worst first.
+- **They come from outside,** so they are cleaned first: control characters and those that turn the direction of text become spaces, a title has at most 100
+  characters and a text 500, and a link is there whole or not at all, only with `https`, and opens only with a click. The node's own line
+  with the text as it came is kept out of the log.
 
 ### Compared with Tailscale 1.106.5
 
@@ -149,7 +162,7 @@ destination a new outside port. That was wrong: the outer of two routers spreads
 |---|---|---|---|
 | Asks the router for a fixed port, with UPnP, NAT-PMP or PCP | does not; upstream lists port mapping as coming soon | nothing at home, where the inner router has no public address; helps in homes with one router | [built](0017-finding-a-direct-path.md#5-port-mapping) in `0.8.0+brianmacy.13` |
 | Asks several DERP servers for its outside address, over IPv4 and IPv6, and so notices a router that changes the port | asks over IPv4 only, every 20 s, and stops at the first server that answers | the mini publishes the address of only one line, perhaps not the one that its packets take | [built](0017-finding-a-direct-path.md#3-stun-as-in-go) in `0.8.0+brianmacy.11` |
-| Peer relays: a device of the tailnet passes packets on when no direct path works | not supported | DERP is the only way through | [deferred](0017-finding-a-direct-path.md#deferred-peer-relays) |
+| Peer relays: a device of the tailnet passes packets on when no direct path works | not supported before `0.8.0+brianmacy.37` | DERP was the only way through | [in the fork](0017-finding-a-direct-path.md#peer-relays), not tried with a real relay |
 | Measures the DERP regions again and again, and moves only to one that is clearly faster | measures once for each DERP map and keeps the fastest of that one measurement | after the outage on 2026-12-15 the mini stayed on a region that was 14 ms slower | [built](0017-finding-a-direct-path.md#4-the-derp-region) in `0.8.0+brianmacy.12` |
 | Direct paths over IPv6 | the same: a second socket, and the device's IPv6 addresses | would give direct paths if the home network had IPv6 | the same |
 

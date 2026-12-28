@@ -157,6 +157,8 @@ Without "Block all", a port mapping helps in the third row too.
   after 5 s without one. A peer that was away gets a new line only if its way is another one than before.
 - **Porthole:** `daemon.yaml` lets these lines into the log. The viewer asks its own Tailscale app, which it already does for the list
   of Macs, while a window is connected: 5 s after each new answer, then ever less often while it stays the same, at least every 80 s. The title says **through Tailscale’s relay** while that is so.
+- **Since `0.8.0+brianmacy.37`** a way can go through a peer relay, which the node's line calls a direct path. So Porthole writes the lines for
+  direct paths and peer relays itself, without the round trip, and `daemon.yaml` leaves the node's own line out.
 - **Risk:** small. The log belongs to the service and administrators.
 
 ## 2b. Repairing one peer
@@ -315,7 +317,12 @@ On by default is the owner's decision (2026-12-15). So this has to hold for the 
 `SECURITY.md` and the user guide promise that nobody on the internet can reach the other Mac at all. With a mapping and without "Block
 all", a packet can, though it gets no answer. Both say so since this step.
 
-## Deferred: peer relays
+## Peer relays
+
+**Since `0.8.0+brianmacy.37` the node can use them,** ported from Go, and it also asks for a place itself. Nothing in Porthole turns it on: it
+happens once the tailnet's policy lets a device be a relay. That is always a device of the tailnet, never somebody else's server, and it sees only encrypted
+packets. The title says **through a relay in your tailnet**, and the host's log **going through a peer relay**. Not tried with a real relay, because there is
+none. What follows is the design from before.
 
 A device of the tailnet passes on the encrypted packets. It is the only way around DERP over IPv4 for a viewer in the third row
 [above](#what-macoss-firewall-allows), because the mini contacts the relay first.

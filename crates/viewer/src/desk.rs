@@ -458,6 +458,11 @@ impl Desk {
                     self.make(update);
                 }
             }
+            (Pressed(id), Some(this_mac)) => {
+                if let Some(link) = this_mac::help_link(this_mac.status(), id) {
+                    self.open(&link);
+                }
+            }
             _ => {}
         }
         self.show_settings();

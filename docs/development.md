@@ -143,7 +143,8 @@ only `bench` turns on. Cargo then turns it on for everything it builds together 
 
 Releases on GitHub and Homebrew are built with `viewer/private-udp` and `daemon/private-udp`. The viewer's quinn then sends and receives
 several datagrams with one call of the kernel, and the host's Tailscale node sends them so, through `sendmsg_x` and `recvmsg_x`, which are
-private on macOS. Apple's App Store refuses such apps, so both features are off by default, and a build for the App Store must stay
+private on macOS. With `0.8.0+brianmacy.37` that brings the node 1.8 to 2.5 times the throughput of `0.8.0+brianmacy.36`, and 36 to 44 % less delay
+under load, measured by the fork between two nodes on one Mac, not over a real network. Apple's App Store refuses such apps, so both features are off by default, and a build for the App Store must stay
 without them. `package/check-private-calls.sh` checks that; `build.sh` and CI run it.
 
 ### Taillight

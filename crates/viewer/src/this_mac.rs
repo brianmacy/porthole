@@ -26,6 +26,8 @@ pub const UPDATE: Id = 16;
 pub const REVERT: Id = 17;
 pub const PORT_MAPPING: Id = 18;
 pub const NEW_CODE: Id = 19;
+/// The first of the pages that help with a problem.
+const HELP: Id = 40;
 
 /// Below the settings while there is nothing to apply.
 const UNCHANGED: &str = "Changes here need an administrator’s password.";
@@ -423,6 +425,7 @@ impl ThisMac {
         )];
         if self.now.on {
             rows.extend(self.status_rows(status));
+            rows.extend(Self::problem_rows(status));
         }
         let mut groups = vec![Group {
             title: String::new(),
@@ -475,6 +478,24 @@ impl ThisMac {
             });
         }
         groups
+    }
+
+    /// What is wrong with this Mac's place on the tailnet.
+    fn problem_rows(status: Option<&Status>) -> impl Iterator<Item = Row> {
+        let problems = status.map_or(&[][..], |status| &status.problems);
+        (HELP..).zip(problems).map(|(id, problem)| Row {
+            mark: Some(Mark::Wrong),
+            title: problem.title.clone(),
+            note: problem.text.clone(),
+            control: match &problem.link {
+                Some(_) => Control::Button(Button {
+                    id,
+                    title: "Open Page…".to_owned(),
+                    enabled: true,
+                }),
+                None => Control::None,
+            },
+        })
     }
 
     /// How the service is doing.
@@ -605,9 +626,16 @@ impl ThisMac {
 /// Where to sign in. Only Tailscale's own answer may open something, and only a web page.
 pub fn sign_in_link(status: Option<Status>) -> Option<String> {
     match status?.phase {
-        Phase::SignIn(link) if link.starts_with("https://") => Some(link),
+        Phase::SignIn(link) if host::is_web_page(&link) => Some(link),
         _ => None,
     }
+}
+
+/// The page that helps with the problem whose button is `id`.
+pub fn help_link(status: Option<Status>, id: Id) -> Option<String> {
+    let at = usize::try_from(id.checked_sub(HELP)?).ok()?;
+    let problem = status?.problems.into_iter().nth(at)?;
+    problem.link.filter(|link| host::is_web_page(link))
 }
 
 impl Change {
@@ -820,6 +848,7 @@ mod tests {
             code: "ABCD".into(),
             phase: Phase::Ready([100, 64, 0, 1].into()),
             visitor: None,
+            problems: Vec::new(),
         };
         let offers = |mac: &ThisMac| {
             let rows = mac.groups(Some(&status)).into_iter().flat_map(|it| it.rows);
@@ -904,11 +933,48 @@ mod tests {
                 code: "ABCD".into(),
                 phase: Phase::SignIn(link.into()),
                 visitor: None,
+                problems: Vec::new(),
             })
         };
         assert!(sign_in_link(status("https://login.tailscale.com/a/1")).is_some());
         assert!(sign_in_link(status("file:///Applications/Calculator.app")).is_none());
         assert!(sign_in_link(None).is_none());
+    }
+
+    #[test]
+    fn problems_are_shown_in_every_phase_with_the_page_that_helps() {
+        let problem = |title: &str, link: Option<&str>| host::Problem {
+            title: title.into(),
+            text: "What to do.".into(),
+            link: link.map(str::to_owned),
+        };
+        let page = "https://example.com/help";
+        let mac = this_mac(true, false, choices());
+        for phase in [Phase::Joining, Phase::Ready([100, 64, 0, 1].into())] {
+            let status = Status {
+                code: "ABCD".into(),
+                phase,
+                visitor: None,
+                problems: vec![
+                    problem("No address", None),
+                    problem("Too old", Some(page)),
+                    problem("Odd", Some("file:///Applications/Calculator.app")),
+                ],
+            };
+            let rows: Vec<_> = mac.groups(Some(&status)).remove(0).rows;
+            let wrong = rows.iter().filter(|row| row.mark == Some(Mark::Wrong));
+            let titles: Vec<_> = wrong.map(|row| row.title.as_str()).collect();
+            assert_eq!(titles, ["No address", "Too old", "Odd"]);
+            let buttons = rows.iter().filter_map(|row| match &row.control {
+                Control::Button(button) if button.title == "Open Page…" => Some(button.id),
+                _ => None,
+            });
+            let links: Vec<_> = buttons
+                .map(|id| help_link(Some(status.clone()), id))
+                .collect();
+            assert_eq!(links, [Some(page.to_owned()), None]);
+            assert_eq!(help_link(Some(status), SIGN_IN), None);
+        }
     }
 
     /// Everything that will happen as root, but as this user and with scripts that only write down what they get.

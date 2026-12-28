@@ -14,11 +14,10 @@ mod waiting;
 
 use std::{
     convert::Infallible,
-    net::Ipv4Addr,
     panic,
     path::{Path, PathBuf},
     process,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -119,8 +118,7 @@ async fn run(config: Config) -> Result<()> {
     let code = attempt("this Mac's key", Keys::open(&config.keys, Side::Host));
     let code = code.map_or_else(String::new, |keys| keys.identity().code());
     info!(code, "this Mac");
-    let status = |phase| save_status(&config.status, &code, phase, None);
-    status(Phase::Joining);
+    let report = Arc::new(Report::new(&config.status, &code));
     let host_keys = || attempt("the keys of macOS's sshd", ssh::host_keys(&config.ssh));
     let identity = Identity {
         name: choices.name,
@@ -128,14 +126,17 @@ async fn run(config: Config) -> Result<()> {
         allowed_users: choices.users,
         ssh_host_keys: choices.ssh.then(host_keys).flatten().unwrap_or_default(),
     };
-    let sign_in = |link| status(Phase::SignIn(link));
-    let tailnet =
-        Arc::new(tailnet::join(&config.tailnet, identity, choices.port_mapping, sign_in).await?);
+    let sign_in = |link| report.change(|status| status.phase = Phase::SignIn(link));
+    let wrong = report.clone();
+    let problems = move |problems| wrong.change(|status| status.problems = problems);
+    let (settings, port_mapping) = (&config.tailnet, choices.port_mapping);
+    let tailnet = tailnet::join(settings, identity, port_mapping, sign_in, problems).await?;
+    let tailnet = Arc::new(tailnet);
     let address = tailnet.address().await?;
-    status(Phase::Ready(address));
+    report.change(|status| status.phase = Phase::Ready(address));
     let screen = async {
         loop {
-            let visits = visits(&config, &code, address, &tailnet);
+            let visits = visits(&report, &tailnet);
             let Err(e) = serve_screen(&config, &tailnet, visits).await;
             if !choices.ssh {
                 return Err::<(), _>(e);
@@ -179,26 +180,49 @@ async fn until_ended(
     result
 }
 
-/// For the app on this Mac.
-fn save_status(file: &Path, code: &str, phase: Phase, visitor: Option<&str>) {
-    let status = Status {
-        code: code.to_owned(),
-        phase,
-        visitor: visitor.map(str::to_owned),
-    };
-    attempt("the status for Porthole's settings", status.save(file));
+/// How the service is doing, for the app on this Mac.
+struct Report {
+    file: PathBuf,
+    status: Mutex<Status>,
+}
+
+impl Report {
+    fn new(file: &Path, code: &str) -> Self {
+        let report = Self {
+            file: file.to_owned(),
+            status: Mutex::new(Status {
+                code: code.to_owned(),
+                phase: Phase::Joining,
+                visitor: None,
+                problems: Vec::new(),
+            }),
+        };
+        report.change(|_| {});
+        report
+    }
+
+    /// Changes a part of it, and saves all of it.
+    fn change(&self, change: impl FnOnce(&mut Status)) {
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut status);
+        attempt(
+            "the status for Porthole's settings",
+            status.save(&self.file),
+        );
+    }
 }
 
 /// Tells the agent and the app who is connected.
-fn visits(config: &Config, code: &str, address: Ipv4Addr, tailnet: &Arc<Tailnet>) -> Visits {
-    let tailnet = tailnet.clone();
-    let (file, code) = (config.status.clone(), code.to_owned());
+fn visits(report: &Arc<Report>, tailnet: &Arc<Tailnet>) -> Visits {
+    let (report, tailnet) = (report.clone(), tailnet.clone());
     Visits {
         who: Box::new(move |ip| {
             let tailnet = tailnet.clone();
             Box::pin(async move { tailnet.visitor(ip).await })
         }),
-        seen: Box::new(move |visitor| save_status(&file, &code, Phase::Ready(address), visitor)),
+        seen: Box::new(move |visitor| {
+            report.change(|status| status.visitor = visitor.map(str::to_owned));
+        }),
     }
 }
 
@@ -259,6 +283,29 @@ mod tests {
         let (asks, _) = asks.split_once('<').unwrap();
         let asks: u16 = asks.parse().unwrap();
         assert!(config.ssh.silent_after_seconds > 2 * asks);
+    }
+
+    #[test]
+    fn each_news_leaves_the_rest_of_the_status() {
+        let file = std::env::temp_dir().join(format!("rdd-{}-status.yaml", process::id()));
+        let report = Report::new(&file, "ABCD");
+        let problems = vec![host::Problem {
+            title: "No IPv4 address".into(),
+            text: "It waits.".into(),
+            link: None,
+        }];
+        report.change(|status| status.problems.clone_from(&problems));
+        report.change(|status| status.phase = Phase::Ready([100, 64, 0, 1].into()));
+        report.change(|status| status.visitor = Some("alice".into()));
+        let saved = Status::load(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        let expected = Status {
+            code: "ABCD".into(),
+            phase: Phase::Ready([100, 64, 0, 1].into()),
+            visitor: Some("alice".into()),
+            problems,
+        };
+        assert_eq!(saved, expected);
     }
 
     /// Runs one of the tests below in a process of its own.
