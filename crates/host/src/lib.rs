@@ -73,6 +73,28 @@ pub struct Status {
     /// Who is connected now, such as "alice@example.com on alices-macbook".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visitor: Option<String>,
+    /// What is wrong with this Mac's place on the tailnet, the worst first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<Problem>,
+}
+
+/// Something that the user should know, and maybe do something about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Problem {
+    /// A few words.
+    pub title: String,
+    /// All of it.
+    pub text: String,
+    /// A web page that helps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// Whether `link` may be opened: only a web page, and only over an encrypted connection.
+pub fn is_web_page(link: &str) -> bool {
+    link.strip_prefix("https://")
+        .is_some_and(|rest| !rest.is_empty())
 }
 
 /// Where the service is on the way to the tailnet.
@@ -159,6 +181,11 @@ mod tests {
                     code: "ABCD-EFGH".into(),
                     phase: phase.clone(),
                     visitor,
+                    problems: vec![Problem {
+                        title: "yes: no".into(),
+                        text: "The server says: \"# no\"".into(),
+                        link: Some("https://example.com/a?b#c".into()),
+                    }],
                 };
                 status.save(&status_file).unwrap();
                 assert_eq!(Status::load(&status_file).unwrap(), status);
@@ -186,11 +213,11 @@ mod tests {
     }
 
     #[test]
-    fn a_status_from_before_visitors_loads() {
+    fn a_status_from_before_visitors_and_problems_loads() {
         let file = std::env::temp_dir().join(format!("host-{}-old.yaml", std::process::id()));
         fs::write(&file, "code: ABCD-EFGH\nphase: joining\n").unwrap();
         let status = Status::load(&file).unwrap();
         fs::remove_file(file).unwrap();
-        assert_eq!(status.visitor, None);
+        assert_eq!((status.visitor, status.problems), (None, Vec::new()));
     }
 }

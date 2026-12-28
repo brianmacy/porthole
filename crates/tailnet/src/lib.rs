@@ -2,6 +2,7 @@
 
 mod gate;
 mod listener;
+mod news;
 mod socket;
 
 use std::{
@@ -14,6 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use host::Problem;
 use serde::Deserialize;
 use tailscale::{AppInfo, AuthState, Device, ShutdownStatus};
 use tracing::{info, warn};
@@ -75,7 +77,7 @@ fn configure(
     settings.client_name = Some(proto::announcement(version, config.port));
     // For the tailnet's admins. The keys are in a plain file, and an update of the service always needs a click and a password.
     settings.app_info = AppInfo {
-        version: None, // `client_name` has it.
+        version: Some(version.to_owned()),
         package: None,
         allows_update: false,
         state_encrypted: Some(false),
@@ -93,11 +95,13 @@ fn configure(
 /// Joins the tailnet. With `port_mapping`, the node asks the router for a port through which others reach it directly.
 ///
 /// If somebody has to sign in first, `sign_in` gets the link that they have to open, and this waits until they have done it.
+/// `problems` gets all that is wrong with the node, each time that it changes, also while this still waits.
 pub async fn join(
     config: &Config,
     identity: Identity,
     port_mapping: bool,
     sign_in: impl FnOnce(String),
+    problems: impl Fn(Vec<Problem>) + Send + Sync + 'static,
 ) -> Result<Tailnet> {
     let auth_key = match &config.auth_key_file {
         None => None,
@@ -109,9 +113,34 @@ pub async fn join(
     };
     let mut settings = tailscale::Config::default_with_key_file(&config.state_file).await?;
     configure(&mut settings, config, &identity, port_mapping);
+    let device = enter(&settings, auth_key, sign_in, problems).await?;
+    if let Some(file) = config.auth_key_file.as_deref() {
+        remove_auth_key(file);
+    }
+    Ok(Tailnet {
+        device,
+        config: config.clone(),
+        allowed_users: identity.allowed_users,
+    })
+}
 
+/// Starts the node, and waits until others can reach it.
+async fn enter(
+    settings: &tailscale::Config,
+    auth_key: Option<String>,
+    sign_in: impl FnOnce(String),
+    problems: impl Fn(Vec<Problem>) + Send + Sync + 'static,
+) -> Result<Arc<Device>> {
     info!(auth_key = auth_key.is_some(), "joining the tailnet");
-    let device = Arc::new(Device::new(&settings, auth_key).await?);
+    let device = Arc::new(Device::new(settings, auth_key).await?);
+    tokio::spawn(follow(
+        "what is wrong with the node",
+        news::follow_problems(device.clone(), problems),
+    ));
+    tokio::spawn(follow(
+        "how the others reach the node",
+        news::follow_paths(device.clone()),
+    ));
     match device.is_authorized().await? {
         AuthState::Authorized => {}
         AuthState::NotAuthorized(link) => {
@@ -124,17 +153,17 @@ pub async fn join(
             );
         }
     }
-    // The node has an address only once it has joined.
+    // The node has an address only once it has joined, and may have to wait for it even then.
     device.ipv4_addr().await?;
     info!("joined");
-    if let Some(file) = config.auth_key_file.as_deref() {
-        remove_auth_key(file);
+    Ok(device)
+}
+
+/// Nobody can connect any worse without it.
+async fn follow(what: &str, news: impl Future<Output = Result<()>>) {
+    if let Err(e) = news.await {
+        warn!("nobody hears any more {what}: {e:#}");
     }
-    Ok(Tailnet {
-        device,
-        config: config.clone(),
-        allowed_users: identity.allowed_users,
-    })
 }
 
 /// It has done its work, and whoever finds it later could add devices to the tailnet.
@@ -173,31 +202,20 @@ impl Tailnet {
         Ok(TailnetSocket::new(socket, self.gate(), queue))
     }
 
-    /// TCP connections to `port`, on both of the node's addresses. Without IPv6 there are only those over IPv4.
+    /// TCP connections to `port`, on both of the node's addresses. Those over IPv6 begin once the node has such an address.
     pub async fn connections(&self, port: u16) -> Result<TailnetListener> {
         let address = SocketAddr::from((self.address().await?, port));
         let ipv4 = self.device.tcp_listen(address).await?;
         info!(%address, "accepting connections");
-        let ipv6 = match self.device.ipv6_addr().await {
-            Ok(ip) => {
-                let address = SocketAddr::from((ip, port));
-                let listener = self.device.tcp_listen(address).await;
-                match listener {
-                    Ok(listener) => {
-                        info!(%address, "accepting connections");
-                        Some(listener)
-                    }
-                    Err(e) => {
-                        warn!(%address, "only IPv4: {e}");
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("only IPv4, the node has no IPv6 address: {e}");
-                None
-            }
-        };
+        let device = self.device.clone();
+        let ipv6 = Box::pin(async move {
+            // Waits for one, if need be forever.
+            let address = SocketAddr::from((device.ipv6_addr().await?, port));
+            let listener = device.tcp_listen(address).await;
+            let listener = listener.with_context(|| address.to_string())?;
+            info!(%address, "accepting connections");
+            Ok(listener)
+        });
         Ok(TailnetListener::new(ipv4, ipv6, self.gate()))
     }
 
@@ -251,6 +269,15 @@ fn describe(login: Option<&str>, machine: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{self, Write},
+        sync::Mutex,
+    };
+
+    use serde_json::json;
+    use tailscale::testing::TestControl;
+    use tokio::{sync::mpsc::unbounded_channel, time::timeout};
+
     use super::*;
 
     #[test]
@@ -263,8 +290,7 @@ mod tests {
         remove_auth_key(&file);
     }
 
-    #[test]
-    fn the_node_is_set_up_as_configured() {
+    fn configured() -> (Config, tailscale::Config) {
         let config: Config = serde_saphyr::from_str(
             "state_file: state/node.json\ntailnet_lock_dir: state/tailnet-lock\nport: 4500\nudp_port: 41642\n\
              udp_buffer_bytes: 1048576\nudp_buffer_datagrams: 1024\nsocket_queue: 64\n",
@@ -278,6 +304,12 @@ mod tests {
         };
         let mut settings = tailscale::Config::default();
         configure(&mut settings, &config, &identity, false);
+        (config, settings)
+    }
+
+    #[test]
+    fn the_node_is_set_up_as_configured() {
+        let (_, settings) = configured();
         assert_eq!(
             settings.tailnet_lock_dir.as_deref(),
             Some(Path::new("state/tailnet-lock"))
@@ -290,6 +322,139 @@ mod tests {
         assert_eq!(proto::announced_port(&sent), Some(4500), "{sent}");
         assert_eq!(node.app_info.state_encrypted, Some(false));
         assert!(!node.app_info.allows_update);
+    }
+
+    /// Everything that is logged while the tests run.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Log {
+        fn write(&mut self, line: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(line)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A real node with a server like Tailscale's, which has much to say about it.
+    #[tokio::test]
+    async fn a_node_waits_for_its_address_and_says_what_is_wrong() {
+        const SOON: Duration = Duration::from_secs(10);
+        #[derive(Deserialize)]
+        struct Daemon {
+            log: String,
+        }
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/daemon.yaml");
+        let Daemon { log: filter } = mux::load(&file).unwrap();
+        let log = Log::default();
+        let writer = log.clone();
+        mux::start_logging_to(&filter, move || writer.clone()).unwrap();
+
+        let control = TestControl::start().await;
+        let (config, mut settings) = configured();
+        settings.control_server_url = control.url.clone();
+        settings.udp_port = 0;
+        settings.tailnet_lock_dir = None;
+        let key = tailscale::keys::NodeState::from(&settings.key_state)
+            .node_keys
+            .public;
+        let (send, mut problems) = unbounded_channel();
+        let mut node = tokio::spawn(async move {
+            let problems = move |it| send.send(it).unwrap();
+            enter(&settings, None, |_| {}, problems).await
+        });
+        let connected = control.wait_for(|requests| requests.streams == 1);
+        timeout(SOON, connected).await.unwrap();
+
+        // What the server hears of us, when the node registers and later. Viewers find the port in it.
+        for sent in [control.registered_host_info(), control.host_info()] {
+            let version = env!("CARGO_PKG_VERSION");
+            assert_eq!(sent["IPNVersion"], format!("porthole-{version}"));
+            let app = sent["App"].as_str().unwrap();
+            assert!(app.contains(&proto::announcement(version, 4500)), "{app}");
+            assert_eq!(proto::announced_port(app), Some(4500), "{app}");
+        }
+
+        let netmap = |addresses: &[&str]| {
+            json!({
+                "ID": 1,
+                "StableID": "n1",
+                "Name": "mini.example.ts.net.",
+                "User": 1,
+                "Cap": 152,
+                "Key": key,
+                "Addresses": addresses,
+                "AllowedIPs": addresses,
+            })
+        };
+        control.send(&json!({
+            "Node": netmap(&[]),
+            "Peers": [],
+            "DisplayMessages": {"os": {
+                "Title": "The OS\nchanged",
+                "Text": "Approve it.\nWARN forged",
+                "Severity": "high",
+                "PrimaryAction": {"URL": "https://example.com/a", "Label": "Look"},
+            }},
+        }));
+        let no_address = "No IPv4 address";
+        let mut heard = async || timeout(SOON, problems.recv()).await.unwrap().unwrap();
+        let said = Problem {
+            title: "The OS changed".into(),
+            text: "Approve it. WARN forged".into(),
+            link: Some("https://example.com/a".into()),
+        };
+        let first = heard().await;
+        assert_eq!(first[0].title, no_address);
+        assert_eq!(first[1..], [said]);
+        // IPv6 alone is not enough.
+        control.send(&json!({
+            "Node": netmap(&["fd7a:115c:a1e0::1/128"]),
+            "DisplayMessages": {"os": null},
+        }));
+        let second = heard().await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].title, no_address);
+        assert!(!node.is_finished());
+
+        control.send(&json!({"Node": netmap(&["100.64.0.1/32"])}));
+        assert_eq!(heard().await, []);
+        let device = timeout(SOON, &mut node).await.unwrap().unwrap().unwrap();
+        let tailnet = Tailnet {
+            device,
+            config,
+            allowed_users: Vec::new(),
+        };
+        assert_eq!(
+            tailnet.address().await.unwrap(),
+            Ipv4Addr::new(100, 64, 0, 1)
+        );
+        // The node has no IPv6 address any more, and IPv4 must not wait for one.
+        let listener = timeout(SOON, tailnet.connections(22)).await;
+        let mut listener = listener.unwrap().unwrap();
+        let nobody = timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(nobody.is_err());
+        tailnet.end().await;
+
+        // As the node logs a path. It may be one through a peer relay, so ours says it.
+        info!(target: "ts_runtime::path", peer = "a", rtt = 1, "direct path");
+        info!(target: "ts_runtime::path", peer = "a", region = "nyc", "through DERP");
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(!log.contains("direct path"), "{log}");
+        assert!(log.contains("through DERP"), "{log}");
+        assert!(
+            log.contains("The OS changed: Approve it. WARN forged"),
+            "{log}"
+        );
+        assert!(!log.contains("control reports a problem"), "{log}");
+        assert!(!log.contains("\nWARN forged"), "{log}");
+        // The rest of what the node says about its server is still there.
+        assert!(
+            log.contains("control sent this node without addresses"),
+            "{log}"
+        );
     }
 
     #[test]

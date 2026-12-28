@@ -18,7 +18,7 @@ Sizes are first guesses of the changed lines, tests included: S up to 300, M up 
 | 4. Best DERP region | trust that the relay is a near one, also after an outage | `derp-home-region` | M | 3 |
 | 5. Port mapping | connect directly to a home with one router that changes ports; turn it off in the settings | `port-mapping` | L | 1, 2b, 3 |
 | 6. Stay connected through a login | log in at the other Mac's login page without a gap | none, only Porthole | M | |
-| Deferred: peer relays | | `peer-relay-client` | L | a device that can be the relay |
+| Peer relays | | in `0.8.0+brianmacy.37` | L | a device that can be the relay, to try it |
 
 Steps 1, 2 and 2b make one release of the fork together, because step 2 shows whether the others work, and steps 3 and 5 make blocks by macOS more
 frequent. Each later step is a release of its own.
@@ -152,10 +152,10 @@ agent, the wait for it, or the new connection.
 - **Done when,** on the mini: logging in at the login page shows the desktop in the same window without **Opening the desktop…**, the host's log has one
   session, and the time is noted here. It needs somebody logged out, not a restart.
 
-## Deferred: peer relays
+## Peer relays
 
-Starts when the tailnet has a device that the viewer can reach from anywhere. The design is in
-[ADR 0017](adr/0017-finding-a-direct-path.md#deferred-peer-relays). Place B decides how much it is worth: if the phone's network changes the port for each
+The node can use them since `0.8.0+brianmacy.37`. Trying it needs a device in the tailnet that the viewer can reach from anywhere, see
+[ADR 0017](adr/0017-finding-a-direct-path.md#peer-relays). Place B decides how much it is worth: if the phone's network changes the port for each
 destination and has no IPv6, nothing else gives a direct path there.
 
 ## Open for the owner

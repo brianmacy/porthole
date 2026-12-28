@@ -1,6 +1,8 @@
 # Technical settings of rdd, the service on the host. Paths are relative to where it starts.
 # `ts_runtime::path` tells whether viewers reach this Mac directly or through a relay.
-log: warn,rdd=info,tailnet=info,ts_runtime::path=info
+# Two kinds of its lines are left out, by a field that only they have, because `tailnet` writes better ones: what Tailscale's server
+# says is wrong, which may have any characters in it, and direct paths, which would include those through a peer relay.
+log: warn,rdd=info,tailnet=info,ts_runtime::path=info,ts_runtime::path[{rtt}]=off,ts_runtime::control_runner[{title}]=off
 choices: choices.yaml               # who may connect; written by Porthole's settings
 status: state/status.yaml           # for Porthole's settings; written by rdd
 tailnet:
