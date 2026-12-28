@@ -743,15 +743,16 @@ mod tests {
 
     #[test]
     fn pictures_follow_the_speed() {
-        let Some(mut encoder) = encoder(8_000_000) else {
+        // Below the limit for this size, which is 5.5 Mbit/s.
+        let Some(mut encoder) = encoder(5_000_000) else {
             return;
         };
-        // Noise, which takes all the room there is.
+        // Faint noise, which takes all the room there is, but can also do with little.
         let mut state = 1_u32;
         let mut noise = || {
             let next = |_| {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (state >> 24) as u8
+                112 + (state >> 27) as u8
             };
             (0..SIZE.0 * SIZE.1 * 4).map(next).collect::<Vec<_>>()
         };
@@ -765,7 +766,7 @@ mod tests {
             sizes.skip(10).sum::<usize>() as f64 / 20.0
         };
         let fast = size(&mut encoder, 0);
-        encoder.set_speed(2_000_000).unwrap();
+        encoder.set_speed(1_000_000).unwrap();
         let slow = size(&mut encoder, 30);
         assert!(slow < fast / 2.0, "{fast} and then {slow} bytes");
     }
