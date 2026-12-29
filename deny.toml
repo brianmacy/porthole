@@ -1,3 +1,7 @@
+[graph]
+# The releases are built with features that are off by default, so their dependencies are checked too.
+all-features = true
+
 [advisories]
 # It comes in through tailscale-rs, and is no risk here. docs/development.md says why.
 # `.cargo/audit.toml` has the same exception for cargo-audit. Everything else fails the check.
@@ -29,6 +33,9 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The viewer's `private-udp` turns on a feature of the quinn-udp that quinn uses. With a second version, only our own copy would have the
+# feature, and quinn would quietly send without it.
+deny = [{ crate = "quinn-udp", deny-multiple-versions = true, reason = "must be the version that quinn uses" }]
 
 [sources]
 unknown-git = "deny"

@@ -11,6 +11,10 @@ updates:
       cargo:
         patterns:
           - "*"
+    ignore:
+      # Has to stay the version that quinn uses, so it moves only with quinn: see deny.toml.
+      - dependency-name: "quinn-udp"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
