@@ -97,6 +97,10 @@ reason, after looking at it. `cargo vet` without `--locked` fetches the imported
 exemptions that they have come to cover. The crates of our tailscale-rs fork come from git, so no imported audit covers them:
 their exemptions name the tag and its commit (`0.8.0+brianmacy.N@git:COMMIT`), and moving to a newer tag changes those too.
 
+`cargo deny` looks at the dependencies of every feature, since the releases are built with some that are off by default. It also
+refuses a second version of `quinn-udp`: `private-udp` turns on a feature of the one that quinn uses, and a newer one of our own would
+take the feature with it, while quinn sent without. So Dependabot leaves it alone, and it moves together with quinn.
+
 `cargo deny` and `cargo audit` have one exception, which comes from tailscale-rs and is no risk here: RUSTSEC-2026-0620 (only the AVX-512
 code of curve25519-dalek is wrong, and Apple silicon has none). It is in `deny.toml` and `.cargo/audit.toml`. `cargo audit` also
 warns about a crate named `clipboard`. That is the unmaintained crate of that name on crates.io, and not ours, which has the same

@@ -20,7 +20,7 @@ undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 # Taillight's client: only the `taillight` feature of the viewer uses it.
-taillight-client = { git = "https://github.com/brianmacy/taillight", tag = "v0.1.1" }
+taillight-client = { version = "0.1.1", git = "https://github.com/brianmacy/taillight", tag = "v0.1.1" }
 agent = { version = "0.1.5", path = "crates/agent" }
 clipboard = { version = "0.1.5", path = "crates/clipboard" }
 daemon = { version = "0.1.5", path = "crates/daemon" }
@@ -57,7 +57,7 @@ objc2-video-toolbox = { version = "0.3.2", default-features = false, features = 
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 # quinn does not pass on a type that its congestion controllers need.
 quinn-proto = { version = "0.11.19", default-features = false }
-# What quinn sends and receives with. Named only for a feature of ours.
+# What quinn sends and receives with. Named only for a feature of ours, so it must be the version that quinn uses: see deny.toml.
 quinn-udp = { version = "0.5.16", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustix = { version = "1.1", features = ["process"] }
