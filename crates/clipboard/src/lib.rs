@@ -8,7 +8,7 @@ mod transfer;
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
-    io::{Read, Write},
+    io::{BufWriter, Read, Write},
     mem,
     path::{Path, PathBuf},
     process,
@@ -1012,12 +1012,18 @@ impl Clipboard {
                     (Some(files), total)
                 }
             };
-            let progress = |sent: u64| {
-                let done = sent.min(total);
-                self.progress
-                    .send_replace(Some(Progress::Moving { done, total }));
+            let to = Outgoing {
+                transfer,
+                credit: credit.clone(),
+                peer: peer.clone(),
+                sent: 0,
+                progress: |sent: u64| {
+                    let done = sent.min(total);
+                    self.progress
+                        .send_replace(Some(Progress::Moving { done, total }));
+                },
             };
-            let mut to = Outgoing::new(transfer, credit.clone(), peer.clone(), progress);
+            let mut to = BufWriter::with_capacity(Bulk::MAX_PIECE, to);
             match (&ours, files) {
                 (Ours::Image(png), _) => {
                     ensure!(

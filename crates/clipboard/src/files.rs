@@ -6,7 +6,7 @@
 
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
-    io::{self, BufRead, Read, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -19,8 +19,6 @@ use proto::Item;
 use rustix::fs::{XattrFlags, setxattr, statvfs};
 use tracing::{info, warn};
 
-use crate::transfer::Outgoing;
-
 /// More files and folders than this are refused.
 const MAX_ENTRIES: u32 = 200_000;
 /// macOS allows no longer paths either.
@@ -29,6 +27,7 @@ const MAX_PATH: u16 = 1024;
 const MAX_DEPTH: usize = 100;
 /// So much of the disk stays free.
 const RESERVE: u64 = 1 << 30;
+const BLOCK: usize = 64 << 10;
 
 const FOLDER: u8 = 0;
 const FILE: u8 = 1;
@@ -77,7 +76,7 @@ impl Packed {
     }
 
     /// Sends it.
-    pub fn write(&self, to: &mut Outgoing<impl FnMut(u64)>) -> Result<()> {
+    pub fn write(&self, to: &mut impl Write) -> Result<()> {
         to.write_all(&u32::try_from(self.0.len())?.to_le_bytes())?;
         to.write_all(&self.bytes().to_le_bytes())?;
         for entry in &self.0 {
@@ -93,8 +92,8 @@ impl Packed {
                 LINK => to.write_all(entry.target.as_bytes())?,
                 _ => {
                     let file = File::open(&entry.source);
-                    let file = file.with_context(|| quoted(entry.source.display()))?;
-                    let hash = send(&file, to, entry.size).with_context(|| {
+                    let mut file = file.with_context(|| quoted(entry.source.display()))?;
+                    let hash = copy(&mut file, to, entry.size).with_context(|| {
                         format!("{} has changed", quoted(entry.source.display()))
                     })?;
                     info!(direction = "sent", name = ?entry.path, bytes = entry.size, hash, "copied a file");
@@ -214,45 +213,24 @@ fn stays_inside(path: &str, target: &str) -> bool {
     })
 }
 
-/// Sends exactly `size` bytes. Returns their SHA-256 hash.
-fn send(from: &File, to: &mut Outgoing<impl FnMut(u64)>, size: u64) -> io::Result<String> {
+/// Copies exactly `size` bytes. Returns their SHA-256 hash.
+fn copy(from: &mut impl Read, to: &mut impl Write, size: u64) -> Result<String> {
     let mut hash = digest::Context::new(&digest::SHA256);
+    let mut block = vec![0; BLOCK];
     let mut left = size;
     while left > 0 {
-        let block = to.read_from(from, left)?;
-        if block.is_empty() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        hash.update(block);
-        left -= block.len() as u64;
-    }
-    Ok(text(hash))
-}
-
-/// Writes exactly `size` bytes to a file. Returns their SHA-256 hash.
-fn receive(from: &mut impl BufRead, to: &mut File, size: u64) -> io::Result<String> {
-    let mut hash = digest::Context::new(&digest::SHA256);
-    let mut left = size;
-    while left > 0 {
-        let block = from.fill_buf()?;
-        if block.is_empty() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        let length = usize::try_from(left).map_or(block.len(), |left| left.min(block.len()));
+        let length = usize::try_from(left).unwrap_or(BLOCK).min(BLOCK);
+        from.read_exact(&mut block[..length])?;
         to.write_all(&block[..length])?;
         hash.update(&block[..length]);
-        from.consume(length);
         left -= length as u64;
     }
-    Ok(text(hash))
-}
-
-fn text(hash: digest::Context) -> String {
     let hash = hash.finish();
-    hash.as_ref()
+    Ok(hash
+        .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .collect())
 }
 
 fn take<const N: usize>(from: &mut impl Read) -> io::Result<[u8; N]> {
@@ -304,7 +282,7 @@ pub fn prepare(folder: &Path, items: &[Item]) -> Result<Vec<PathBuf>> {
 /// [`prepare`] is there already if `prepared`, and stays the same file or folder. `started` learns how many bytes there are.
 /// Returns where the files and folders are.
 pub fn unpack(
-    from: &mut impl BufRead,
+    from: &mut impl Read,
     folder: &Path,
     tops: usize,
     prepared: bool,
@@ -380,7 +358,7 @@ pub fn unpack(
                 if is_there {
                     file.set_permissions(Permissions::from_mode(mode))?;
                 }
-                let hash = receive(from, &mut file, size)?;
+                let hash = copy(from, &mut file, size)?;
                 if let Ok(seconds) = u64::try_from(changed)
                     && let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
                 {
@@ -429,10 +407,7 @@ pub fn make_folder(path: &Path, mode: u32) -> Result<()> {
 mod tests {
     use rustix::fs::getxattr;
 
-    use proto::Bulk;
-
     use super::*;
-    use crate::transfer::Credit;
 
     /// A folder that is gone after the test.
     struct Folder(PathBuf);
@@ -459,19 +434,9 @@ mod tests {
     }
 
     fn pack(paths: &[PathBuf]) -> Vec<u8> {
-        let packed = Packed::new(paths).unwrap();
-        let (peer, mut pieces) = tokio::sync::mpsc::channel(1);
-        let sender = std::thread::spawn(move || {
-            let mut to = Outgoing::new(1, Credit::new(u64::MAX), peer, |_| {});
-            packed.write(&mut to).unwrap();
-            to.flush().unwrap();
-        });
-        let mut all = Vec::new();
-        while let Some(Bulk::Piece { bytes, .. }) = pieces.blocking_recv() {
-            all.extend(bytes);
-        }
-        sender.join().unwrap();
-        all
+        let mut bytes = Vec::new();
+        Packed::new(paths).unwrap().write(&mut bytes).unwrap();
+        bytes
     }
 
     #[test]
@@ -480,7 +445,7 @@ mod tests {
         let (here, there) = (folder.sub("here"), folder.sub("there"));
         let app = folder.sub("here/My App");
         fs::create_dir_all(app.join("Versions/A/empty")).unwrap();
-        fs::write(app.join("Versions/A/run"), vec![7; 3 * Bulk::MAX_PIECE + 1]).unwrap();
+        fs::write(app.join("Versions/A/run"), vec![7; 3 * BLOCK + 1]).unwrap();
         fs::set_permissions(app.join("Versions/A/run"), PermissionsExt::from_mode(0o755)).unwrap();
         symlink("A", app.join("Versions/Current")).unwrap();
         symlink("Versions/Current/run", app.join("run")).unwrap();
@@ -509,18 +474,15 @@ mod tests {
         let mut from = &bytes[..];
         let found = unpack(&mut from, &there, 3, false, |bytes| total = bytes).unwrap();
         assert!(from.is_empty());
-        assert!(total > 3 * Bulk::MAX_PIECE as u64);
+        assert!(total > 3 * BLOCK as u64);
         let [app, one, two] = &found[..] else {
             panic!("{found:?}");
         };
         assert_eq!(app.file_name().unwrap(), "My App");
-        assert_eq!(
-            fs::read(app.join("run")).unwrap(),
-            vec![7; 3 * Bulk::MAX_PIECE + 1]
-        );
+        assert_eq!(fs::read(app.join("run")).unwrap(), vec![7; 3 * BLOCK + 1]);
         assert_eq!(
             fs::read(app.join("Versions/A/up")).unwrap().len(),
-            3 * Bulk::MAX_PIECE + 1
+            3 * BLOCK + 1
         );
         assert_eq!(
             fs::read_link(app.join("Versions/Current")).unwrap(),

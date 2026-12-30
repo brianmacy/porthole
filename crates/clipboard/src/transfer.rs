@@ -2,16 +2,13 @@
 
 use std::{
     collections::VecDeque,
-    io::{self, BufRead, Read, Write},
-    mem,
-    os::fd::AsFd,
+    io::{self, Read, Write},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc as blocking},
     time::Instant,
 };
 
 use bytes::Bytes;
 use proto::Bulk;
-use rustix::{buffer::spare_capacity, io::retry_on_intr};
 use tokio::sync::mpsc::Sender;
 
 /// Bytes that may be on their way before the connection's speed is known. 10 Mbit/s need 50 ms for them.
@@ -189,76 +186,36 @@ pub fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the transfer was stopped")
 }
 
-/// Sends what is written to it, in pieces as large as possible. The last one goes with `flush`.
+/// Sends what is written to it.
 pub struct Outgoing<P> {
-    transfer: u64,
-    credit: Arc<Credit>,
-    peer: Sender<Bulk>,
-    /// The next piece. It has room for [`Bulk::MAX_PIECE`] bytes, or none before its first byte.
-    piece: Vec<u8>,
-    sent: u64,
+    pub transfer: u64,
+    pub credit: Arc<Credit>,
+    pub peer: Sender<Bulk>,
+    pub sent: u64,
     /// Learns how many bytes have been sent.
-    progress: P,
-}
-
-impl<P: FnMut(u64)> Outgoing<P> {
-    pub fn new(transfer: u64, credit: Arc<Credit>, peer: Sender<Bulk>, progress: P) -> Self {
-        let (piece, sent) = (Vec::new(), 0);
-        Self {
-            transfer,
-            credit,
-            peer,
-            piece,
-            sent,
-            progress,
-        }
-    }
-
-    /// Makes room for at least one more byte.
-    fn make_room(&mut self) -> io::Result<()> {
-        if self.piece.len() >= Bulk::MAX_PIECE {
-            self.flush()?;
-        }
-        if self.piece.capacity() == 0 {
-            self.piece = Vec::with_capacity(Bulk::MAX_PIECE);
-        }
-        Ok(())
-    }
-
-    /// Reads at most `most` bytes, straight into the piece that is sent. Returns them, or nothing at the end of `from`.
-    pub fn read_from(&mut self, from: impl AsFd, most: u64) -> io::Result<&[u8]> {
-        self.make_room()?;
-        let before = self.piece.len();
-        retry_on_intr(|| rustix::io::read(&from, spare_capacity(&mut self.piece)))?;
-        // There was room for more than was wanted.
-        let most = usize::try_from(most).unwrap_or(usize::MAX);
-        self.piece.truncate(before.saturating_add(most));
-        Ok(&self.piece[before..])
-    }
+    pub progress: P,
 }
 
 impl<P: FnMut(u64)> Write for Outgoing<P> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.make_room()?;
-        let length = bytes.len().min(Bulk::MAX_PIECE - self.piece.len());
-        self.piece.extend_from_slice(&bytes[..length]);
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        let allowed = self.credit.wait(self.sent)?;
+        let length = bytes.len().min(Bulk::MAX_PIECE);
+        let length = usize::try_from(allowed).map_or(length, |allowed| length.min(allowed));
+        let piece = Bulk::Piece {
+            transfer: self.transfer,
+            bytes: Bytes::copy_from_slice(&bytes[..length]),
+        };
+        // Also waits while the network is slower than the other side.
+        self.peer.blocking_send(piece).map_err(|_| stopped())?;
+        self.sent += length as u64;
+        (self.progress)(self.sent);
         Ok(length)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut left = Bytes::from(mem::take(&mut self.piece));
-        while !left.is_empty() {
-            let allowed = self.credit.wait(self.sent)?;
-            let length = usize::try_from(allowed).map_or(left.len(), |it| it.min(left.len()));
-            let piece = Bulk::Piece {
-                transfer: self.transfer,
-                bytes: left.split_to(length),
-            };
-            // Also waits while the network is slower than the other side.
-            self.peer.blocking_send(piece).map_err(|_| stopped())?;
-            self.sent += length as u64;
-            (self.progress)(self.sent);
-        }
         Ok(())
     }
 }
@@ -332,18 +289,9 @@ impl<M: FnMut(u64, Option<u64>)> Incoming<M> {
 
 impl<M: FnMut(u64, Option<u64>)> Read for Incoming<M> {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
-        let length = self.fill_buf()?.read(to)?;
-        self.consume(length);
-        Ok(length)
-    }
-}
-
-/// So that a piece can be used where it is.
-impl<M: FnMut(u64, Option<u64>)> BufRead for Incoming<M> {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
         while self.read == self.piece.len() {
             if self.ended {
-                return Ok(&[]);
+                return Ok(0);
             }
             if self.read > 0 {
                 // Before waiting for the next piece, which may only come because of this.
@@ -364,11 +312,10 @@ impl<M: FnMut(u64, Option<u64>)> BufRead for Incoming<M> {
                 }
             }
         }
-        Ok(&self.piece[self.read..])
-    }
-
-    fn consume(&mut self, length: usize) {
+        let length = to.len().min(self.piece.len() - self.read);
+        to[..length].copy_from_slice(&self.piece[self.read..][..length]);
         self.read += length;
+        Ok(length)
     }
 }
 
@@ -379,59 +326,6 @@ mod tests {
     fn piece(length: usize) -> Bulk {
         let bytes = vec![0; length].into();
         Bulk::Piece { transfer: 1, bytes }
-    }
-
-    #[test]
-    fn pieces_are_full_and_sent_without_a_copy() {
-        const PIECE: usize = Bulk::MAX_PIECE;
-        let path = std::env::temp_dir().join(format!("transfer-pieces-{}", std::process::id()));
-        let contents: Vec<u8> = (0..3 * PIECE).map(|at| (at % 251) as u8).collect();
-        std::fs::write(&path, &contents).unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        // The first two pieces are allowed, and a part of the third.
-        let credit = Credit::new(2 * PIECE as u64 + 100);
-        let (peer, mut sent) = tokio::sync::mpsc::channel(10);
-        let mut to = Outgoing::new(1, credit.clone(), peer, |_| {});
-        to.write_all(b"header").unwrap();
-        let mut left = 2 * PIECE + 200;
-        let mut place: *const u8 = std::ptr::null();
-        while left > 0 {
-            let read = to.read_from(&file, left as u64).unwrap();
-            assert!(!read.is_empty());
-            place = if place.is_null() {
-                read.as_ptr()
-            } else {
-                place
-            };
-            left -= read.len();
-        }
-        credit.raise(u64::MAX);
-        to.flush().unwrap();
-        let mut pieces = Vec::new();
-        while let Ok(Bulk::Piece { bytes, .. }) = sent.try_recv() {
-            pieces.push(bytes);
-        }
-        assert_eq!(place, pieces[0][6..].as_ptr());
-        let lengths: Vec<_> = pieces.iter().map(Bytes::len).collect();
-        assert_eq!(lengths, [PIECE, PIECE, 206]);
-        assert_eq!(pieces.concat()[..6], *b"header");
-        assert_eq!(pieces.concat()[6..], contents[..2 * PIECE + 200]);
-        // Its end is no error here.
-        let mut to = Outgoing::new(2, Credit::new(u64::MAX), to.peer, |_| {});
-        while !to.read_from(&file, u64::MAX).unwrap().is_empty() {}
-    }
-
-    #[test]
-    fn a_piece_can_be_used_where_it_is() {
-        let (send, pieces) = blocking::channel();
-        let bytes = Bytes::from(vec![7; 10]);
-        let place = bytes.as_ptr();
-        send.send(Bulk::Piece { transfer: 1, bytes }).unwrap();
-        let mut from = Incoming::new(pieces, |_, _| {});
-        from.read_exact(&mut [0; 4]).unwrap();
-        let rest = from.fill_buf().unwrap();
-        assert_eq!((rest.len(), rest.as_ptr()), (6, place.wrapping_add(4)));
     }
 
     #[test]
