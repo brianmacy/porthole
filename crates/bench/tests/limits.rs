@@ -1,6 +1,7 @@
 //! What a session may cost, counted in things that hardly depend on the Mac: kernel calls and memory. Memory is almost the
 //! same each time. A busy Mac needs up to a third more calls, so their limits leave room for that. The limits of memory
-//! are so close that one more copy of each update breaks them. Raise a limit only on purpose. How fast it is depends on the Mac: `cargo bench -p bench` measures that.
+//! are so close that one more copy of each update breaks them. Only a switch of windows varies, by up to 25 KB, with its text and how
+//! its datagrams are bundled. Raise a limit only on purpose. How fast it is depends on the Mac: `cargo bench -p bench` measures that.
 
 use std::{thread, time::Duration};
 
@@ -57,11 +58,12 @@ fn main() -> Result<()> {
     let scroll = || change(Change::Scroll);
     check(&session, "scrolling", 40, limit(200.0, 310.0), scroll)?;
     let switch = || change(Change::Switch);
+    // The changed text takes about 92 KB, once each in the agent, the daemon and the viewer. Another copy would make it 600 KB.
     check(
         &session,
         "switching windows",
         20,
-        limit(800.0, 520.0),
+        limit(800.0, 560.0),
         switch,
     )?;
     for (count, way) in [Way::ToHost, Way::ToViewer].into_iter().enumerate() {
