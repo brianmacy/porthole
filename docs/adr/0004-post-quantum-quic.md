@@ -120,6 +120,17 @@ and 20 ms there and back that loses packets in both directions. 15 times each, a
 | 5% | 314 ms | 476 ms |
 | 10% | 418 ms | 1.4 s |
 | 20% | 605 ms | 2.7 s |
+### Batches between QUIC and the node (2026-12-30)
+
+QUIC hands over up to ten datagrams at once. They now go to the node in one request, and what has arrived comes from it in the same way. Before, each datagram
+was a request of its own. Measured on the node's real network stack alone, without encryption or a network, with datagrams of 1252 bytes, as the median of 8 runs:
+
+| For each datagram | One at a time | In batches |
+|---|---|---|
+| To the node | 3.8 µs, 7.1 µs of a processor | 1.2 µs, 2.1 µs of a processor |
+| From the node | 2.5 µs, 4.5 µs of a processor | 0.7 µs, 1.2 µs of a processor |
+
+A whole connection gains less, because encryption and the network are the larger part.
 
 ## Not tested
 
