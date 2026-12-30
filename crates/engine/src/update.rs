@@ -13,7 +13,7 @@ use std::{fmt, io, mem};
 use proto::Size;
 use zstd::bulk::{Compressor, Decompressor};
 
-use crate::picture::{Dirty, Frame, Grid, Picture, Rect, TILE};
+use crate::picture::{Dirty, Frame, Grid, Picture, Rect};
 
 /// The fastest of zstd's normal levels.
 pub(crate) const LEVEL: i32 = 1;
@@ -134,11 +134,6 @@ impl Sender {
         if let Some(area) = area {
             self.grid.mark(area, &mut self.covered);
         }
-    }
-
-    /// About how many bytes `area` takes when all of it has changed.
-    pub fn exactly(&self, area: &Rect) -> usize {
-        area.width * area.height / (TILE * TILE) * self.tile_bytes
     }
 
     /// The same, but looks only where `now` is `dirty`: where it may differ from the frame of the last call.
@@ -620,6 +615,34 @@ mod tests {
         let painted: usize = areas.iter().map(|area| area.width * area.height).sum();
         assert_eq!(painted, 256 * 256);
         assert!(pair.show(&now).is_none());
+    }
+
+    /// Or the viewer would go back to an older picture until the larger video has begun.
+    #[test]
+    fn nothing_is_sent_of_a_video_that_grows() {
+        let mut pair = Pair::new();
+        let mut now = text(0);
+        pair.show(&now);
+        let video = Rect {
+            x: 64,
+            y: 64,
+            width: 256,
+            height: 256,
+        };
+        let grown = Rect {
+            width: 320,
+            ..video
+        };
+        pair.sender.cover(Some(&video));
+        fill(&mut now, video, 7);
+        pair.sender.cover(Some(&grown));
+        fill(&mut now, grown, 8);
+        assert!(pair.show(&now).is_none());
+        // All of it is exact in the end.
+        pair.sender.cover(None);
+        let (_, areas) = pair.show(&now).unwrap();
+        let painted: usize = areas.iter().map(|area| area.width * area.height).sum();
+        assert_eq!(painted, 320 * 256);
     }
 
     #[test]

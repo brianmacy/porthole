@@ -1,6 +1,7 @@
 //! Turns pictures into updates, one at a time and only while there is room on the way to the viewer.
 
 use std::{
+    collections::VecDeque,
     mem,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -14,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, enabled, info, warn};
 
 use crate::{
-    film::{self, Film, Now},
+    film::{Film, Now},
     report::Report,
 };
 
@@ -25,6 +26,8 @@ pub const FINGERPRINT_EVERY: u64 = 100;
 const CHECK_EVERY: f64 = 1.0;
 /// Once macOS has left something out, every whole picture is compared until this long, in seconds, after the last such time.
 const DOUBT: f64 = 5.0;
+/// How often to see whether the video has to end, in seconds, while nothing changes.
+const REST_CHECK: f64 = 0.05;
 /// Areas that macOS has named this near to one that it left out, in pixels, are worth knowing.
 const NEAR: usize = 64;
 
@@ -87,8 +90,10 @@ struct State<P> {
     /// The last picture, if only parts of it were compared.
     unchecked: Option<P>,
     flow: Flow,
-    /// Where the screen keeps changing.
+    /// Where the screen keeps changing, and how much of that the viewer shows.
     motion: Motion,
+    /// The updates on the way that complete a picture, by their numbers.
+    complete: VecDeque<u64>,
     /// Bytes per second that reach the viewer, or 0 if that is not known. Only viewers that know video say it.
     speed: u64,
     /// The viewer cannot show video.
@@ -171,6 +176,7 @@ impl<P: Picture> Pipeline<P> {
                 unchecked: None,
                 flow: Flow::default(),
                 motion: Motion::new(size),
+                complete: VecDeque::new(),
                 speed: 0,
                 no_video: false,
                 film: None,
@@ -192,7 +198,8 @@ impl<P: Picture> Pipeline<P> {
         state.report.captured();
         let (dirty, now) = (picture.dirty(), mac_sys::now());
         state.hears(&dirty, now);
-        state.motion.changed(&dirty, now);
+        let way = state.flow.way();
+        state.motion.changed(&dirty, way, now);
         state.dirty.add(dirty);
         state.newest = Some((picture, now));
         // Give it back to macOS.
@@ -203,7 +210,14 @@ impl<P: Picture> Pipeline<P> {
     /// The viewer shows this update. Pictures reach it with `speed` bytes per second, or 0 if that is not known.
     pub fn shown(&self, sequence: u64, speed: u64) {
         let mut state = self.lock();
-        state.flow.shown(sequence, speed, mac_sys::now());
+        let now = mac_sys::now();
+        state.flow.shown(sequence, speed, now);
+        // The viewer answers once for each picture that it shows, whatever arrived for that.
+        let before = state.complete.len();
+        state.complete.retain(|it| *it > sequence);
+        if state.complete.len() < before {
+            state.motion.shown(now);
+        }
         let window = state.flow.window();
         state.report.shown(sequence, window, speed);
         state.speed = speed;
@@ -237,7 +251,7 @@ impl<P: Picture> Pipeline<P> {
             // Then it has to become exact.
             let film_ends = state
                 .film
-                .is_some_and(|area| state.no_video || state.motion.rests(&area, film::REST, now));
+                .is_some_and(|area| state.no_video || state.motion.ends(&area, now));
             // In how many seconds there is room.
             let room = match state.film {
                 Some(_) => state.flow.next_picture(state.speed, now),
@@ -265,8 +279,7 @@ impl<P: Picture> Pipeline<P> {
             }
             let room = room.filter(|wait| *wait > 0.0 && state.newest.is_some());
             let check = (state.unchecked.is_some() && due > 0.0).then(|| match state.film {
-                // A little more, so that it is over by then.
-                Some(_) => due.min(film::REST + 0.01),
+                Some(_) => due.min(REST_CHECK),
                 None => due,
             });
             state = if let Some(due) = room.into_iter().chain(check).reduce(f64::min) {
@@ -298,7 +311,7 @@ impl<P: Picture> Pipeline<P> {
             let look = if check { &Dirty::Anywhere } else { &dirty };
             {
                 let mut state = self.lock();
-                film.direct(&now, &state.motion, |area| sender.exactly(area));
+                film.direct(&now, &state.motion);
                 if film.area() != state.film {
                     state.film = film.area();
                     sender.cover(state.film.as_ref());
@@ -320,11 +333,17 @@ impl<P: Picture> Pipeline<P> {
                     let missed = sent.as_ref().map_or(&[][..], |sent| &sent.missed);
                     state.compared(if known { missed } else { &[] }, started);
                 }
-                state.motion.sent(left, started);
+                if sent.is_none() {
+                    // The viewer has all of it already.
+                    state.motion.shown(started);
+                }
             }
             // What is small goes first.
             if let Some(Sent { body, .. }) = sent {
                 let sequence = self.count(body.len(), times);
+                if !left {
+                    self.lock().complete.push_back(sequence);
+                }
                 let body = body.into();
                 let update = FromAgent::Update(Update { sequence, body });
                 if to_viewer.send(update).is_err() {
@@ -526,6 +545,48 @@ mod tests {
         assert!(pipeline.lock().doubt > mac_sys::now());
         pipeline.end(Ok(()));
         worker.join().unwrap().unwrap();
+    }
+
+    /// Whether there should be a video depends on what the viewer shows, not on what was sent. It says no speed, so none begins.
+    #[test]
+    fn what_the_viewer_shows_counts() {
+        let size = Size::new(640, 400).unwrap();
+        let moves = Rect {
+            x: 64,
+            y: 64,
+            width: 512,
+            height: 256,
+        };
+        for answers in [true, false] {
+            let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
+            let (send, mut updates) = unbounded_channel();
+            let worker = thread::spawn({
+                let pipeline = pipeline.clone();
+                move || pipeline.run(size, &send)
+            });
+            let viewer = thread::spawn({
+                let pipeline = pipeline.clone();
+                move || {
+                    while let Some(FromAgent::Update(update)) = updates.blocking_recv() {
+                        if answers {
+                            pipeline.shown(update.sequence, 0);
+                        }
+                    }
+                }
+            });
+            for number in 0..25 {
+                pipeline.show(Plain {
+                    dirty: Dirty::In(vec![moves]),
+                    ..Plain::new(number)
+                });
+                thread::sleep(Duration::from_millis(30));
+            }
+            let wanted = pipeline.lock().motion.starts(false, mac_sys::now());
+            assert_eq!(wanted.is_some_and(|it| it.certain), !answers);
+            pipeline.end(Ok(()));
+            worker.join().unwrap().unwrap();
+            viewer.join().unwrap();
+        }
     }
 
     #[test]

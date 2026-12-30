@@ -41,7 +41,7 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::capture::Pixels;
 
@@ -91,9 +91,9 @@ fn yes() -> &'static CFBoolean {
 }
 
 /// The steps between two pictures that the encoder hears of, in seconds. It pads the time between them to keep its speed, so that a
-/// long pause would become a huge picture, or never end. After a picture that had to be left out, the next one gets hardly more
-/// room, or it would take so long that another one is left out.
-const STEPS: (f64, f64) = (1.0 / 120.0, 1.0 / 24.0);
+/// long pause would become a huge picture, or never end. No picture gets more room than at 60 a second. Otherwise one that comes late
+/// would be larger, take longer to send, and make the next one late too.
+const STEPS: (f64, f64) = (1.0 / 120.0, 1.0 / 60.0);
 /// The kind of unit that is only there to keep the speed, "filler data" in HEVC.
 const PADDING: u8 = 38;
 
@@ -213,6 +213,10 @@ impl Encoder {
     /// Changes the size of the next pictures. Takes the nearest speed that a video of this size may have.
     pub fn set_speed(&mut self, bits_per_second: u64) -> Result<()> {
         let speed = limited(bits_per_second, self.width, self.height);
+        debug!(
+            self.width,
+            self.height, speed, "the speed of a video, in bits per second"
+        );
         let speed = CFNumber::new_i64(speed.try_into()?);
         // SAFETY: a live session, an immutable constant, and a number as Apple documents.
         let status = unsafe {
@@ -360,11 +364,15 @@ impl Rest {
 
 /// The nearest speed that a video of this size may have, in bits per second.
 fn limited(bits_per_second: u64, width: usize, height: usize) -> u64 {
-    let most = (width as u64)
-        .saturating_mul(height as u64)
-        .saturating_mul(MOST_EACH);
     // The lowest one gives way for a tiny video.
-    bits_per_second.max(LEAST).min(most).max(1)
+    bits_per_second.max(LEAST).min(most(width, height)).max(1)
+}
+
+/// The highest speed of a video of this size, in bits per second. More hardly improves it.
+pub fn most(width: usize, height: usize) -> u64 {
+    (width as u64)
+        .saturating_mul(height as u64)
+        .saturating_mul(MOST_EACH)
 }
 
 /// A picture with what a decoder needs to begin with it.
@@ -741,21 +749,25 @@ mod tests {
         }
     }
 
+    /// Faint noise, which takes all the room there is, but can also do with little.
+    fn noise() -> impl FnMut() -> Vec<u8> {
+        let mut state = 1_u32;
+        move || {
+            let next = |_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                112 + (state >> 27) as u8
+            };
+            (0..SIZE.0 * SIZE.1 * 4).map(next).collect()
+        }
+    }
+
     #[test]
     fn pictures_follow_the_speed() {
         // Below the limit for this size, which is 5.5 Mbit/s.
         let Some(mut encoder) = encoder(5_000_000) else {
             return;
         };
-        // Faint noise, which takes all the room there is, but can also do with little.
-        let mut state = 1_u32;
-        let mut noise = || {
-            let next = |_| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                112 + (state >> 27) as u8
-            };
-            (0..SIZE.0 * SIZE.1 * 4).map(next).collect::<Vec<_>>()
-        };
+        let mut noise = noise();
         let mut size = |encoder: &mut Encoder, from: usize| {
             let sizes = (from..from + 30).map(|number| {
                 let packed = encoder
@@ -769,6 +781,24 @@ mod tests {
         encoder.set_speed(1_000_000).unwrap();
         let slow = size(&mut encoder, 30);
         assert!(slow < fast / 2.0, "{fast} and then {slow} bytes");
+    }
+
+    /// Or each would take longer to send, and make the next one later still.
+    #[test]
+    fn late_pictures_are_not_larger() {
+        let size = |step: f64| {
+            let mut encoder = encoder(2_000_000)?;
+            let mut noise = noise();
+            let sizes = (0..30).map(|number| {
+                let packed = encoder.encode(pixels(&noise()), f64::from(number) * step);
+                packed.unwrap().map_or(0, |it| it.len())
+            });
+            Some(sizes.skip(10).sum::<usize>() as f64 / 20.0)
+        };
+        let (Some(quick), Some(late)) = (size(1.0 / 60.0), size(1.0 / 20.0)) else {
+            return;
+        };
+        assert!(late < quick * 1.3, "{quick} and {late} bytes");
     }
 
     /// The speed comes from what the viewer says, which may be anything. Only numbers, without an encoder.
