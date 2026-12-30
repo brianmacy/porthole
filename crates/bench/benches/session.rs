@@ -380,6 +380,15 @@ fn slower() -> Result<()> {
     scroll("later", 300)
 }
 
+/// `--drawn` drags one that the benchmark draws, so the screen may be off. Otherwise macOS does it.
+fn window(size: (u16, u16)) -> Result<Drag> {
+    if env::args().any(|it| it == "--drawn") {
+        Ok(Drag::drawn(size))
+    } else {
+        Drag::start(size)
+    }
+}
+
 /// A window that is dragged over a detailed background, by a real macOS.
 fn dragged() -> Result<()> {
     drags(
@@ -396,7 +405,7 @@ fn dragged() -> Result<()> {
 /// Each drag lasts so many `seconds`, with so many steps per second.
 fn drags(seconds: f64, speeds: &[f64], roads: &[(&str, Option<Road>)]) -> Result<()> {
     const SIZE: (u16, u16) = (2560, 1600);
-    let mut drag = Drag::start(SIZE)?;
+    let mut drag = window(SIZE)?;
     for (what, road) in roads {
         let setup = Setup {
             size: SIZE,
@@ -433,7 +442,7 @@ fn drags(seconds: f64, speeds: &[f64], roads: &[(&str, Option<Road>)]) -> Result
 fn drags_begin() -> Result<()> {
     const SIZE: (u16, u16) = (2560, 1600);
     const TIMES: usize = 8;
-    let mut drag = Drag::start(SIZE)?;
+    let mut drag = window(SIZE)?;
     let setup = Setup {
         size: SIZE,
         paints: true,
@@ -465,7 +474,7 @@ fn drags_begin() -> Result<()> {
 /// So many `times`, each for so many `seconds`.
 fn dragged_on_another_road(times: usize, seconds: f64) -> Result<()> {
     const SIZE: (u16, u16) = (2560, 1600);
-    let mut drag = Drag::start(SIZE)?;
+    let mut drag = window(SIZE)?;
     let session = Session::watch(
         Setup {
             size: SIZE,

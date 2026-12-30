@@ -4,6 +4,7 @@
 mod drag;
 mod road;
 mod screen;
+mod window;
 
 use std::{
     cell::Cell,
@@ -276,10 +277,24 @@ fn capture(
     })
 }
 
+/// Where two pictures differ: rows, and bytes in them. The rows of `a` have nothing behind their pixels.
+fn different(a: &[u8], row: usize, b: &[u8], stride: usize) -> Vec<(usize, usize)> {
+    let rows = a.chunks(row).zip(b.chunks(stride)).enumerate();
+    let different = rows.flat_map(|(row, (a, b))| {
+        let bytes = a.iter().zip(b).enumerate();
+        bytes.filter_map(move |(at, (a, b))| (a != b).then_some((row, at)))
+    });
+    different.collect()
+}
+
 /// What the host's apps do.
 enum Act {
     Key,
     Change(Change),
+    /// The drawn window goes there, which is so many steps of its path.
+    Drag((usize, usize), usize),
+    /// Somebody wants to know the length of a row and all pixels.
+    Look(blocking::Sender<(usize, Vec<u8>)>),
 }
 
 /// How a session is measured.
@@ -381,15 +396,28 @@ fn draw(size: Size, acts: &blocking::Receiver<Act>, pipeline: &Pipeline<Shown>, 
     let mut screen = Screen::new(size);
     while let Ok(act) = acts.recv() {
         let arrived = mac_sys::now();
-        let change = match act {
-            Act::Key => Change::Letter,
-            Act::Change(change) => change,
+        let number = match act {
+            Act::Key => screen.change(Change::Letter),
+            Act::Change(change) => screen.change(change),
+            Act::Drag(to, step) => {
+                screen.drag(to);
+                step as u32
+            }
+            Act::Look(whoever) => {
+                // Nobody waits for it any more if this fails.
+                let _ = whoever.send((size.width() * 4, screen.pixels().to_vec()));
+                continue;
+            }
         };
-        let number = screen.change(change);
         // Only if the pipeline keeps more pictures than macOS has.
         let shot = screen.shot().expect("a free picture");
         let displayed = shot.displayed();
         log.add(|events| {
+            if matches!(act, Act::Drag(..)) {
+                events.captured = displayed;
+                events.dragged[0].push((displayed, number));
+                return;
+            }
             events.displayed.push(displayed);
             if matches!(act, Act::Key) {
                 events.keys.push((arrived, number));
@@ -410,7 +438,7 @@ async fn host(
     (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
     outgoing: impl FnOnce(mpsc::UnboundedReceiver<FromAgent>) -> Outgoing,
     clipboard: Arc<Connection>,
-    dragged: Option<(u32, drag::Path)>,
+    dragged: Option<(Option<u32>, drag::Path)>,
 ) -> Result<()> {
     let socket = UnixStream::connect(socket).await?;
     mux::widen(&socket)?;
@@ -429,9 +457,9 @@ async fn host(
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
-    let capture = if let Some(dragged) = dragged {
+    let capture = if let Some((Some(display), path)) = dragged {
         let (pipeline, log) = (pipeline.clone(), log.clone());
-        Some(spawn_blocking(move || capture(dragged, &pipeline, &log)).await??)
+        Some(spawn_blocking(move || capture((display, path), &pipeline, &log)).await??)
     } else {
         thread::spawn({
             let (pipeline, log) = (pipeline.clone(), log.clone());
@@ -537,14 +565,18 @@ impl Session {
         Ok(session)
     }
 
-    /// The same, but shows the virtual display with the window that `drag` moves.
+    /// The same, but shows the window that `drag` moves.
     pub fn watch(setup: Setup, drag: &Drag) -> Result<Self> {
-        let session = Self::begin(setup, Some((drag.display, drag.path.clone())))?;
+        let session = Self::begin(setup, Some((drag.display(), drag.path.clone())))?;
+        if drag.display().is_none() {
+            let (at, step) = drag.place();
+            session.act(Act::Drag(at, step))?;
+        }
         session.wait("the first picture", |events| events.shown.first().copied())?;
         Ok(session)
     }
 
-    fn begin(setup: Setup, dragged: Option<(u32, drag::Path)>) -> Result<Self> {
+    fn begin(setup: Setup, dragged: Option<(Option<u32>, drag::Path)>) -> Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = env::temp_dir().join(format!("porthole-bench-{}-{number}", process::id()));
@@ -782,7 +814,9 @@ impl Session {
     ) -> Result<Steps> {
         let before = drag.path.len() as u32;
         let from = mac_sys::now();
-        drag.drag(seconds, hertz, each)?;
+        drag.drag(seconds, hertz, each, |at, step| {
+            self.act(Act::Drag(at, step))
+        })?;
         let to = mac_sys::now();
         let last = self.wait("the captured window", |events| {
             events.dragged[0].last().map(|(_, step)| *step)
@@ -834,21 +868,21 @@ impl Session {
 
     /// Where the viewer's picture is not the host's screen: rows, and bytes in them.
     fn differs(&self, drag: &Drag) -> Result<Vec<(usize, usize)>> {
+        let Some(display) = drag.display() else {
+            let (send, pixels) = blocking::channel();
+            self.act(Act::Look(send))?;
+            let (row, pixels) = pixels.recv_timeout(PATIENCE)?;
+            return Ok(different(&self.log.whole(), row, &pixels, row));
+        };
         let (send, pictures) = blocking::channel();
-        let capture = Capture::start(drag.display, Content::AllExcept(&[]), move |event| {
+        let capture = Capture::start(display, Content::AllExcept(&[]), move |event| {
             // Only the first one counts.
             let _ = send.send(event);
         })?;
         let different = match pictures.recv_timeout(PATIENCE)? {
             Capturing::Frame(captured) => captured.read(|pixels| {
                 let whole = self.log.whole();
-                let rows = whole.chunks(pixels.width * 4);
-                let rows = rows.zip(pixels.bytes.chunks(pixels.stride));
-                let different = rows.enumerate().flat_map(|(row, (a, b))| {
-                    let bytes = a.iter().zip(b).enumerate();
-                    bytes.filter_map(move |(at, (a, b))| (a != b).then_some((row, at)))
-                });
-                different.collect()
+                different(&whole, pixels.width * 4, pixels.bytes, pixels.stride)
             })?,
             Capturing::Stopped(e) => return Err(e),
         };
