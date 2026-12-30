@@ -137,7 +137,7 @@ through a made-up network from away: 50 Mbit/s, 20 ms there and back, one of 500
 
 The parts whose name has `drag` in it let macOS drag a real window over a virtual display and capture it: `drag` on three connections, `drag-begins`
 the first second and what follows, and `slower-drag` and `slower-drags` a connection that slows down halfway. Nothing appears on your screen, but
-it has to be on and unlocked all the time. What came out is in [ADR 0006](adr/0006-what-to-send.md#a-dragged-window).
+it has to be on and unlocked all the time. With `--drawn` the benchmark draws the same window itself, and the screen may be off. What came out is in [ADR 0006](adr/0006-what-to-send.md#a-dragged-window).
 
 Times differ between Macs, so CI doesn't check them. `limits` checks what doesn't depend on the Mac: how many kernel calls and how much
 memory a key, a scroll step, a switched window and a file take. Its limits of memory are so close that one more copy of each

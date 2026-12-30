@@ -306,6 +306,17 @@ of 2560x1600, at 1500 pixels a second, with 60 or 120 steps a second, for 10 s e
   | **Whole screen** | 10.8 and 11.4, 281 and 324 ms | 28.6 and 28.8, 143 and 106 ms | once |
 
   So the whole screen helps after the first second and hardly within it. All pictures at rest were exact. Other work ran on the Mac at times.
+- **A new host and an older viewer** (2026-12-30, `-- --drawn slower-drags`): the same 10 changes from 50 to 10 Mbit/s, one run each, with a
+  window that the benchmark draws itself. The older viewer has the engine of 0.1.12, which is all that differs.
+
+  | Host and viewer | Next second, middle p50 / p95 | Latest picture in it | After it, middle p50 / p95 |
+  |---|---|---|---|
+  | Both 0.1.12 | 1250 / 1853 ms | 3155 ms | 1228 / 1824 ms |
+  | New host, viewer 0.1.12 | 250 / 409 ms | 1549 ms | 67 / 110 ms |
+  | Both new | 111 / 313 ms | 567 ms | 69 / 104 ms |
+
+  With the older viewer the bit rate was at its limit of 98 Mbit/s for 1.8 s once in the ten, as its viewer counts the speed in the old way. That
+  was the picture that came 1549 ms late. All pictures at rest were exact.
 - **Tried and left out:** the host taking an answer for late from when its picture was sent, not from the last answer. Against a viewer that
   says too much, it helped neither in a test (1.5 s late instead of 1.6) nor in the simulation. An older viewer can still say too much for a
   while; the limit of the bit rate holds for it as well.
