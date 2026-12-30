@@ -136,9 +136,13 @@ by mistake. Not tried with real devices: a path that dies, an expired device, an
 first two pass on a Mac (`0.8.0+brianmacy.37`, 2026-12-30): a dead path is given up, a lost one is replaced at once, a short loss changes nothing, and an expired
 device is left out, also if Tailscale's server does not tell.
 
-Since `0.8.0+brianmacy.39` a path that loses full packets without a word is left for DERP within about 3 s, as long as DERP works. Porthole's QUIC packets are
-full ones, so before that nothing of a picture would have arrived over such a path. The fork's tests for this use
-links that they make up, and pass on a Mac (2026-12-30). A test with real routers runs only on Linux.
+Since `0.8.0+brianmacy.39` the node notices within seconds when a path loses full packets without a word. It keeps the path as long as packets of 1280 bytes get
+through, and splits what is larger in two before it encrypts it. Porthole's QUIC packets are always 1252 bytes, which makes full packets, so on such a path each
+becomes two. A path that loses packets of 1280 bytes too is left for DERP, as long as DERP delivers. The fork's tests for this use links that they make up. A test
+with real routers runs only on Linux.
+
+This helps only what the host sends. The viewer's Mac uses Tailscale's own app, which does not look for such paths. By the fork's notes, large packets from it that
+are not TCP are still lost there, and the viewer's QUIC packets can be such. So Porthole may still not work on a path like that. Not tried.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:
