@@ -1,14 +1,15 @@
 //! Prints how fast a session is and what it costs. `cargo bench -p bench`, best with nothing else running.
 
 use std::{
-    env,
+    env, io,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use anyhow::Result;
-use bench::{Change, Cost, Road, Session, Setup, Way};
+use bench::{Change, Cost, Drag, Road, Session, Setup, Way};
+use tracing_subscriber::EnvFilter;
 
 /// What a window on a 27-inch display has.
 const SIZE: (u16, u16) = (2560, 1440);
@@ -42,10 +43,16 @@ const FAR: Road = Road {
     delay: Duration::from_millis(50),
     loses_every: 0,
 };
+/// In the same home: 400 Mbit/s, 4 ms there and back.
+const HOME: Road = Road {
+    speed: 400e6 / 8.0,
+    delay: Duration::from_millis(2),
+    loses_every: 0,
+};
 /// More than arrives during a measurement.
 const ENDLESS: u64 = 4 << 30;
 
-/// Median, 95th percentile and maximum, in milliseconds.
+/// Median, 95th percentile and maximum, in milliseconds, or that there is nothing to measure.
 fn summary(seconds: Vec<f64>) -> String {
     with_percentile(95, seconds)
 }
@@ -56,6 +63,9 @@ fn tail(seconds: Vec<f64>) -> String {
 }
 
 fn with_percentile(high: usize, mut seconds: Vec<f64>) -> String {
+    if seconds.is_empty() {
+        return format!("{:>7} {:>7} {:>7}", "-", "-", "-");
+    }
     seconds.sort_unstable_by(f64::total_cmp);
     let at = |percent: usize| {
         let index = (seconds.len() * percent / 100).min(seconds.len() - 1);
@@ -370,6 +380,121 @@ fn slower() -> Result<()> {
     scroll("later", 300)
 }
 
+/// A window that is dragged over a detailed background, by a real macOS.
+fn dragged() -> Result<()> {
+    drags(
+        10.0,
+        &[60.0, 120.0],
+        &[
+            ("this Mac", None),
+            ("400 Mbit/s, 4 ms", Some(HOME)),
+            ("50 Mbit/s, 20 ms, 0.2% loss", Some(AWAY)),
+        ],
+    )
+}
+
+/// Each drag lasts so many `seconds`, with so many steps per second.
+fn drags(seconds: f64, speeds: &[f64], roads: &[(&str, Option<Road>)]) -> Result<()> {
+    const SIZE: (u16, u16) = (2560, 1600);
+    let mut drag = Drag::start(SIZE)?;
+    for (what, road) in roads {
+        let setup = Setup {
+            size: SIZE,
+            paints: true,
+            road: *road,
+        };
+        let session = Session::watch(setup, &drag)?;
+        // It finds its speed.
+        session.drag(&mut drag, 2.0, 60.0)?;
+        session.rests(&drag)?;
+        for &hertz in speeds {
+            let (went, used) = session.cost(|session| session.drag(&mut drag, seconds, hertz))?;
+            println!(
+                "{:46} {:.0} pictures/s of {:.0}, {:.0}% of a core",
+                format!("dragging at {hertz} Hz, {what}"),
+                went.shown,
+                went.captured,
+                used.usage.processor / seconds * 100.0
+            );
+            delay("  from the host's screen to the viewer", went.delays);
+            delay("  from one picture to the next", went.gaps);
+            let (after, different) = session.rests(&drag)?;
+            println!(
+                "{:46} {:7.0} ms later, {different} bytes differ",
+                "  the last picture at rest",
+                after * 1000.0
+            );
+        }
+    }
+    Ok(())
+}
+
+/// How a drag begins from away. A pause before each makes the host forget the one before.
+fn drags_begin() -> Result<()> {
+    const SIZE: (u16, u16) = (2560, 1600);
+    const TIMES: usize = 8;
+    let mut drag = Drag::start(SIZE)?;
+    let setup = Setup {
+        size: SIZE,
+        paints: true,
+        road: Some(AWAY),
+    };
+    let session = Session::watch(setup, &drag)?;
+    // It finds its speed.
+    session.drag(&mut drag, 2.0, 60.0)?;
+    let mut all = [const { (0.0, Vec::new()) }; 2];
+    for _ in 0..TIMES {
+        let (after, different) = session.rests(&drag)?;
+        println!("at rest after {after:.2} s, {different} bytes differ");
+        thread::sleep(Duration::from_millis(2500));
+        let went = session.drag_begins(&mut drag, 2.5, 60.0)?;
+        for ((shown, delays), went) in all.iter_mut().zip(went) {
+            *shown += went.shown / TIMES as f64;
+            delays.extend(went.delays);
+        }
+    }
+    for (when, (shown, delays)) in ["the first second", "then"].iter().zip(all) {
+        println!("{when:46} {shown:.1} pictures/s");
+        delay("  from the host's screen to the viewer", delays);
+    }
+    let (_, different) = session.rests(&drag)?;
+    println!("at rest {different} bytes differ");
+    Ok(())
+}
+
+/// So many `times`, each for so many `seconds`.
+fn dragged_on_another_road(times: usize, seconds: f64) -> Result<()> {
+    const SIZE: (u16, u16) = (2560, 1600);
+    let mut drag = Drag::start(SIZE)?;
+    let session = Session::watch(
+        Setup {
+            size: SIZE,
+            paints: true,
+            road: Some(AWAY),
+        },
+        &drag,
+    )?;
+    session.drag(&mut drag, 2.0, 60.0)?;
+    for _ in 0..times {
+        session.set_speed(AWAY.speed)?;
+        let went = session.drag_on_another_road(&mut drag, seconds, 60.0, SLOW.speed)?;
+        for (when, went) in ["before", "the first second after", "later"]
+            .iter()
+            .zip(went)
+        {
+            println!(
+                "{when:46} {:.0} pictures/s of {:.0}",
+                went.shown, went.captured
+            );
+            delay("  from the host's screen to the viewer", went.delays);
+            delay("  from one picture to the next", went.gaps);
+        }
+        let (_, different) = session.rests(&drag)?;
+        println!("at rest {different} bytes differ");
+    }
+    Ok(())
+}
+
 type Part = (&'static str, &'static str, fn() -> Result<()>);
 
 /// What the host learns from the viewer, for the bit rate of video.
@@ -394,7 +519,7 @@ fn speed() -> Result<()> {
 }
 
 /// `cargo bench -p bench -- busy` measures only that part.
-const PARTS: [Part; 9] = [
+const PARTS: [Part; 14] = [
     ("here", "On this Mac", at_full_speed),
     (
         "busy",
@@ -419,20 +544,50 @@ const PARTS: [Part; 9] = [
         "A connection that changes: 20 ms there and back",
         slower,
     ),
+    (
+        "drag",
+        "A real window that is dragged on a virtual display",
+        dragged,
+    ),
+    (
+        "slower-drag",
+        "The same, on a connection that slows down from 50 to 10 Mbit/s halfway",
+        || dragged_on_another_road(1, 12.0),
+    ),
+    ("slower-drags", "The same, ten times", || {
+        dragged_on_another_road(10, 8.0)
+    }),
+    (
+        "drag-begins",
+        "How a drag begins from away: 50 Mbit/s, 20 ms, 0.2% loss",
+        drags_begin,
+    ),
+    ("short-drag", "The same, but only one short drag", || {
+        drags(3.0, &[60.0], &[("this Mac", None)])
+    }),
 ];
 
 fn main() -> Result<()> {
+    // `RUST_LOG=rd_agent=info` shows what the agent logs.
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .with_writer(io::stderr)
+        .init();
     // Cargo adds `--bench`.
     let wanted: Vec<_> = env::args()
         .skip(1)
         .filter(|it| !it.starts_with('-'))
         .collect();
     println!("{:46} {:>7} {:>7} {:>7}", "", "p50", "p95", "worst");
-    for (name, what, measure) in PARTS {
+    let mut parts = PARTS.into_iter();
+    let result = parts.try_for_each(|(name, what, measure)| {
         if wanted.is_empty() || wanted.iter().any(|it| it == name) {
             println!("{what}");
             measure()?;
         }
-    }
-    Ok(())
+        Ok(())
+    });
+    // An encoder that is still being made finishes first.
+    thread::sleep(Duration::from_secs(1));
+    result
 }

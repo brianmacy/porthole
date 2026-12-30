@@ -20,6 +20,9 @@ rustix = { workspace = true, features = ["time"] }
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync", "time"] }
 viewer.workspace = true
 
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
 [[bench]]
 name = "session"
 harness = false
