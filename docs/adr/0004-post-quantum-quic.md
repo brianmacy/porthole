@@ -108,12 +108,23 @@ is still an Internet-Draft, so its code numbers could in theory change; we contr
   before quinn sees them; the spike checks only new connections.
 - **CPU is still high** and comes from the Tailscale node, not from QUIC: plain UDP costs about the same.
 
+### Connecting while packets are lost (2026-12-30)
+
+From starting both sides in one program until the first picture is shown, without a Tailscale node, through a made-up network of 50 Mbit/s
+and 20 ms there and back that loses packets in both directions. 15 times each, all of them connected:
+
+| Lost | Middle | Slowest |
+|---|---|---|
+| none | 166 ms | 225 ms |
+| 2% | 181 ms | 245 ms |
+| 5% | 314 ms | 476 ms |
+| 10% | 418 ms | 1.4 s |
+| 20% | 605 ms | 2.7 s |
+
 ## Not tested
 
 - How QUIC over DERP does at high rates. It works, also while switching networks, see
   [ADR 0003](0003-tailscale-node-in-the-host.md#through-the-relay-and-switching-networks).
-- Connecting with lost packets on purpose. ML-DSA sends about four times as much as ECDSA while connecting.
-- Priorities between video, input and files. That belongs to the `mux` crate.
 
 ## Sources
 

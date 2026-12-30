@@ -132,7 +132,9 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 
 Most of these come from a review of `0.8.0+brianmacy.1` that the user had made on the same day. Each fix has tests that failed before
 it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up
-by mistake. Not tried with real devices: a path that dies, an expired device, and a path with small packets.
+by mistake. Not tried with real devices: a path that dies, an expired device, and a path with small packets. The fork's tests for the
+first two pass on a Mac (`0.8.0+brianmacy.37`, 2026-12-30): a dead path is given up, a lost one is replaced at once, a short loss changes nothing, and an expired
+device is left out, also if Tailscale's server does not tell. That version has no test for a path with small packets.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:

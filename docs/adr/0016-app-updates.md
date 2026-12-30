@@ -1,6 +1,6 @@
 # ADR 0016: The app updates itself
 
-- **Status:** approved by the owner (2026-12-15), built. Not yet tried with a real update, see the end
+- **Status:** approved by the owner (2026-12-15), built. 0.1.2 updated itself to 0.1.3 the same day, see the end
 - **Code:** `crates/viewer/src/updates/`, `crates/viewer/src/admin.rs` (shared with *Update Service…*), `mac-sys::app` (Dock
   badge, menu item), `mac-sys::preferences` (MDM), `updates` in `config/viewer.yaml`
 
@@ -140,5 +140,6 @@ from YAML, because management software can only send macOS preferences.
     it, checks it as a release and installs it in a temporary folder.
   - The whole way needs two releases with this code, since only the release workflow can sign with the Developer ID: install the
     first (0.1.2) in Applications, make a copy of the second (0.1.3) with the script, start 0.1.2 with that `viewer.yaml`, and see it
-    update itself and start again as 0.1.3. The owner makes the repository public only after that has worked.
+    update itself and start again as 0.1.3. The owner makes the repository public only after that has worked. **It worked on 2026-12-15,** and the
+    repository has been public since.
   - Once it is public, the next release shows the part that differs: GitHub serving the same files.

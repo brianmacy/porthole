@@ -2,7 +2,8 @@
 
 - **Status:** built on 2026-12-14, text first, then pictures and files. Pictures and files are tested between two programs on one
   Mac. A file pasted from the MacBook to the Mac mini with Finder works. The other direction failed because of Universal Clipboard.
-  Decision 7 was corrected for that on 2026-12-25, and is not tried between two real Macs yet
+  Decision 7 was corrected for that on 2026-12-25. Since then text copied on the host was pasted on the other Mac each time in a try with
+  two real Macs ([#75](https://github.com/brianmacy/porthole/issues/75)). Pictures and files in that direction are not tried again yet
 - **Dragging files:** see [ADR 0013](0013-dragging-files.md)
 - **Code:** `crates/clipboard`, the same for host and viewer, and `mac-sys::clipboard`
 
