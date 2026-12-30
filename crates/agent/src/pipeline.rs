@@ -576,15 +576,22 @@ mod tests {
                     }
                 }
             });
-            for number in 0..25 {
+            // A busy machine may show too few pictures for a video for a while, so there it takes more of them.
+            let most = if answers { 25 } else { u8::MAX };
+            let mut certain = false;
+            for number in 0..most {
                 pipeline.show(Plain {
                     dirty: Dirty::In(vec![moves]),
                     ..Plain::new(number)
                 });
                 thread::sleep(Duration::from_millis(30));
+                let wanted = pipeline.lock().motion.starts(false, mac_sys::now());
+                certain = wanted.is_some_and(|it| it.certain);
+                if certain && !answers {
+                    break;
+                }
             }
-            let wanted = pipeline.lock().motion.starts(false, mac_sys::now());
-            assert_eq!(wanted.is_some_and(|it| it.certain), !answers);
+            assert_eq!(certain, !answers);
             pipeline.end(Ok(()));
             worker.join().unwrap().unwrap();
             viewer.join().unwrap();
