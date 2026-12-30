@@ -109,7 +109,8 @@ Later:
 
 - Changing the size while connected, and plugging in a monitor during a session.
 - What happens to open windows when the virtual display ends.
-- CPU and memory use of capture and of comparing frames (S4).
+- Memory use of capture. What capturing and comparing take of a processor together is in
+  [ADR 0006](0006-what-to-send.md#a-dragged-window).
 
 ## Sources
 

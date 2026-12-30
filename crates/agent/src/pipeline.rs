@@ -297,7 +297,7 @@ impl<P: Picture> Pipeline<P> {
 
     /// Sends pictures until [`Pipeline::end`].
     pub fn run(&self, size: Size, to_viewer: &UnboundedSender<FromAgent>) -> Result<()> {
-        let mut sender = Sender::new(size)?;
+        let mut sender = Sender::with_threads(size, mux::hurry)?;
         let mut film = Film::default();
         while let Some(work) = self.next()? {
             let Work {

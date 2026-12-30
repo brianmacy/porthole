@@ -6,9 +6,11 @@
 //! - one bit per tile: replaced
 //! - the pixels of each replaced tile, row by row
 //!
+//! A large change is compressed in several parts, which follow each other as frames of zstd. Together they are the same as one.
+//!
 //! The viewer moves first, then replaces.
 
-use std::{fmt, io, mem};
+use std::{fmt, io, mem, thread};
 
 use proto::Size;
 use zstd::bulk::{Compressor, Decompressor};
@@ -22,6 +24,10 @@ const DISTANCE: usize = 4;
 const FEW: usize = 64;
 /// A guess for the first big change: half of a tile's pixels.
 const TILE_BYTES: usize = 2048;
+/// So many bytes keep a core busy for so much longer than it takes to ask it.
+const PART: usize = 1 << 20;
+/// Most of what a change gains comes from the first few cores.
+const CORES: usize = 4;
 
 /// Why a change could not be made or applied.
 #[derive(Debug)]
@@ -72,7 +78,9 @@ pub struct Sender {
     grid: Grid,
     /// What the viewer has after applying everything sent.
     viewer: Picture,
-    compressor: Compressor<'static>,
+    packers: Vec<Packer>,
+    /// Each thread that helps calls this first.
+    prepare: fn(),
     /// How many bytes a new tile took last time, after compression.
     tile_bytes: usize,
     /// Where the next piece of a big change begins, so that every part of the screen gets its turn.
@@ -85,24 +93,51 @@ pub struct Sender {
     stale: Vec<bool>,
     /// A change before and after compression. Kept, because macOS takes longer to hand out so much memory than we need to fill it.
     plain: Vec<u8>,
+}
+
+/// Compresses one part of a change.
+struct Packer {
+    compressor: Compressor<'static>,
     packed: Vec<u8>,
+}
+
+impl Packer {
+    fn pack(&mut self, plain: &[u8]) -> io::Result<()> {
+        self.packed.clear();
+        self.compressor
+            .compress_to_buffer(plain, &mut self.packed)?;
+        Ok(())
+    }
 }
 
 impl Sender {
     /// The viewer starts with an empty [`Receiver`] of the same size.
     pub fn new(size: Size) -> Result<Self, Error> {
+        Self::with_threads(size, || {})
+    }
+
+    /// The same, but each thread that helps with a large change calls `prepare` first, for example to get its priority.
+    pub fn with_threads(size: Size, prepare: fn()) -> Result<Self, Error> {
         let grid = Grid::new(size.width(), size.height());
+        // Enough for any change, so that none waits for memory. macOS only provides what is written to.
+        let longest = DISTANCE + grid.tiles().div_ceil(8) * 2 + size.width() * size.height() * 4;
+        let packer = |_| {
+            Ok(Packer {
+                compressor: Compressor::new(LEVEL)?,
+                packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(longest)),
+            })
+        };
         Ok(Self {
             grid,
             viewer: Picture::new(size.width(), size.height()),
-            compressor: Compressor::new(LEVEL)?,
+            packers: (0..CORES).map(packer).collect::<io::Result<_>>()?,
+            prepare,
             tile_bytes: TILE_BYTES,
             next: 0,
             suspects: vec![true; grid.tiles()],
             covered: vec![false; grid.tiles()],
             stale: vec![false; grid.tiles()],
             plain: Vec::new(),
-            packed: Vec::new(),
         })
     }
 
@@ -249,11 +284,31 @@ impl Sender {
                 body.extend_from_slice(now.row(area.x, y, area.width));
             }
         }
-        let longest = zstd::zstd_safe::compress_bound(body.len());
-        self.packed.clear();
-        self.packed.reserve(longest);
-        self.compressor.compress_to_buffer(body, &mut self.packed)?;
-        Ok(self.packed.clone())
+        let count = (body.len() / PART).clamp(1, CORES);
+        let prepare = self.prepare;
+        let packers = &mut self.packers[..count];
+        let parts = body.chunks(body.len().div_ceil(count));
+        thread::scope(|scope| {
+            let mut work = packers.iter_mut().zip(parts);
+            // This thread does the first part itself.
+            let own = work.next();
+            let helpers: Vec<_> = work
+                .map(|(packer, part)| {
+                    thread::Builder::new().spawn_scoped(scope, move || {
+                        prepare();
+                        packer.pack(part)
+                    })
+                })
+                .collect::<io::Result<_>>()?;
+            let own = own.map_or(Ok(()), |(packer, part)| packer.pack(part));
+            let join = |helper: thread::ScopedJoinHandle<'_, io::Result<()>>| {
+                let failed = |_| Err(io::Error::other("a thread that compresses has failed"));
+                helper.join().unwrap_or_else(failed)
+            };
+            helpers.into_iter().map(join).fold(own, io::Result::and)
+        })?;
+        let parts: Vec<&[u8]> = packers.iter().map(|it| it.packed.as_slice()).collect();
+        Ok(parts.concat())
     }
 }
 
@@ -715,6 +770,33 @@ mod tests {
                 height: HEIGHT
             }) == noise
         );
+    }
+
+    /// Each core makes a part of its own, one after the other in the change. The viewer needs to know nothing about it.
+    #[test]
+    fn a_large_change_is_compressed_in_parts() {
+        let parts = |mut body: &[u8]| {
+            let mut count = 0;
+            while !body.is_empty() {
+                let part = zstd::zstd_safe::find_frame_compressed_size(body).unwrap();
+                body = &body[part..];
+                count += 1;
+            }
+            count
+        };
+        let size = Size::new(1280, 800).unwrap();
+        let (mut sender, mut receiver) = (Sender::new(size).unwrap(), Receiver::new(size).unwrap());
+        let mut pixels: Vec<u8> = (0..1280 * 800 * 4_u32).map(|it| (it / 7) as u8).collect();
+        let mut show = |pixels: &[u8]| {
+            let frame = Frame::new(pixels, 1280 * 4, 1280, 800).unwrap();
+            let body = sender.update(&frame, usize::MAX).unwrap().unwrap().body;
+            receiver.apply(&body).unwrap();
+            assert_eq!(receiver.picture().fingerprint(), sender.fingerprint());
+            parts(&body)
+        };
+        assert_eq!(show(&pixels), 3);
+        pixels[0] ^= 1;
+        assert_eq!(show(&pixels), 1);
     }
 
     #[test]

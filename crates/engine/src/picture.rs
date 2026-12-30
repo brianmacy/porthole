@@ -322,7 +322,11 @@ impl Grid {
                 }
                 let pairs = now.chunks(TILE * PIXEL).zip(before.chunks(TILE * PIXEL));
                 for (changed, (now, before)) in changed[first..].iter_mut().zip(pairs) {
-                    *changed |= now != before;
+                    *changed = *changed || now != before;
+                }
+                // The rest of these rows would tell nothing new.
+                if changed[first..=last].iter().all(|it| *it) {
+                    break;
                 }
             }
             let first = row * self.columns;
@@ -411,6 +415,42 @@ fn row_hash(row: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is known to have changed is not compared any further, but every tile that has changed is found.
+    #[test]
+    fn changed_tiles_are_found_wherever_they_differ() {
+        let (width, height) = (3 * TILE + 5, 2 * TILE + 3);
+        let grid = Grid::new(width, height);
+        let before = Picture::new(width, height);
+        let everywhere = vec![true; grid.tiles()];
+        for tile in 0..grid.tiles() {
+            let area = grid.area(tile);
+            // The first row of each other tile, and the last pixel of this one.
+            let mut now = before.clone();
+            for other in 0..grid.tiles() {
+                let it = grid.area(other);
+                let y = if other == tile {
+                    it.y + it.height - 1
+                } else {
+                    it.y
+                };
+                let row = now.row_mut(it.x, y, it.width);
+                row[row.len() - 1] = 1;
+            }
+            let all: Vec<usize> = (0..grid.tiles()).collect();
+            assert_eq!(
+                grid.changed(&now.frame(), &before.frame(), &everywhere),
+                all
+            );
+            let mut now = before.clone();
+            let row = now.row_mut(area.x, area.y + area.height - 1, area.width);
+            row[row.len() - 1] = 1;
+            assert_eq!(
+                grid.changed(&now.frame(), &before.frame(), &everywhere),
+                [tile]
+            );
+        }
+    }
 
     #[test]
     fn frames_must_be_complete() {

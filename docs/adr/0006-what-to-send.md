@@ -63,6 +63,44 @@ video helps: it showed a rough picture in 80 ms.
 | 2560x1440 | **9.3 / 9.8 ms** | 15.5 / 16.4 ms | 11.7 / 12.1 ms | 15.1 / 15.8 ms |
 | 3840x2160 | **17.6 / 18.2 ms** | 29.4 / 30.7 ms | 23.1 / 23.7 ms | 28.5 / 29.6 ms |
 
+### Less work for big changes (2026-12-30)
+
+`cargo bench -p bench --bench update` measures only the host's work, on a MacBook Pro, as the median time of a picture:
+
+| | Before | After |
+|---|---|---|
+| 5120x2880, a photo in 75 pieces | 205 ms | 81 ms |
+| 5120x2880, another window | 15.4 ms | 9.4 ms |
+| 2560x1440, a photo in 18 pieces | 24.6 ms | 20.3 ms |
+| 2560x1440, another window | 6.4 ms | 3.7 ms |
+
+- **A tile that is known to have changed is not compared any further.** For each piece, everything that was left was compared to its end again, which
+  was 127 of the 205 ms.
+- **A change of 2 MB or more is compressed in up to four parts on as many cores.** That takes up to 10% more processor time in all, and up to 0.2% more
+  bytes for the same pictures. A viewer needs no change for it: zstd reads several frames in a row as one, and the engine of 0.1.12
+  ended with the same picture in all cases of the benchmark.
+- **Left as it is:** the last copy of the compressed bytes takes 1 ms of the 205, and without it each update would need new memory.
+
+### Real pictures (2026-12-30)
+
+Three pictures that come with macOS, scaled to 2560x1440, and the benchmark's text. The menu of 520x900 pixels and the scrolling are
+calculated from them, not captured. The time is the host's work, the last column what the bytes alone take at 50 Mbit/s.
+
+| | Text | A photo (Sonoma) | Two fine gradients (Mac Blue, iMac Orange) |
+|---|---|---|---|
+| The whole picture | 188 KB | 4.7 MB, 0.75 s | 6.4 and 7.1 MB, 1.0 and 1.1 s |
+| A solid menu appears | 60 KB | 120 KB | 142 and 148 KB |
+| A menu that lets 30% of a blurred background through | 134 KB, 22 ms | 239 KB, 38 ms | 278 and 354 KB, 45 and 57 ms |
+| The menu goes | 17 KB | 619 KB, 99 ms | 0.9 and 1.0 MB, 139 and 168 ms |
+| Scrolled by whole pixels | up to 2 KB | 77 to 95 KB | 147 to 176 KB |
+| Scrolled by half a pixel more | 249 KB, 40 ms | 5.0 MB, 0.8 s | 5.7 and 7.3 MB, 0.9 and 1.2 s |
+
+- **Pictures compress to a third or a half of their pixels, text to about 1%.** A picture that fills the screen takes a second at 50 Mbit/s, exactly. It
+  comes in pieces, and if more changes come meanwhile, a video.
+- **Translucent menus cost about twice as much as solid ones,** which is still little.
+- **Scrolling by half a pixel hides how far it went,** as every pixel is a mix of two. All of it is sent again then: 40 ms for text, which is fine. The
+  next step by whole pixels is found again, even if the picture stays between two pixels.
+
 ## Against the pass criteria
 
 | Criterion | Result |
@@ -328,12 +366,9 @@ of 2560x1600, at 1500 pixels a second, with 60 or 120 steps a second, for 10 s e
 
 ## Not tested
 
-- **Real apps.** The pictures are drawn with Apple's text drawing, but they are ours. Translucent menus, photos,
-  shadows, and apps that scroll by parts of a pixel will compress worse or hide the scroll distance. M1 measures this
-  first, on captured screens.
-- **Moves in two directions,** such as dragging a window. Found the same way, they could be as cheap as scrolling.
-- **Running next to screen capture.** At 120 changes a second, the exact path would take about 8% of a core for typing
-  and 23% for scrolling at 1440p. This is calculated, not measured.
+- **Captured real apps.** Real pictures are measured [above](#real-pictures-2026-12-30), but not what apps really draw. To be looked at with a released version.
+- **Typing and scrolling next to a real capture.** While a window is dragged, capturing and comparing run together and are in the table
+  [above](#a-dragged-window). For typing and scrolling at 120 changes a second, 8% and 23% of a core at 1440p are calculated, not measured.
 
 ## Sources
 
