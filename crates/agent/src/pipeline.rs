@@ -92,8 +92,8 @@ struct State<P> {
     flow: Flow,
     /// Where the screen keeps changing, and how much of that the viewer shows.
     motion: Motion,
-    /// The updates on the way that complete a picture, by their numbers.
-    complete: VecDeque<u64>,
+    /// The updates on the way that complete a picture: their numbers, and when the picture came.
+    complete: VecDeque<(u64, f64)>,
     /// Bytes per second that reach the viewer, or 0 if that is not known. Only viewers that know video say it.
     speed: u64,
     /// The viewer cannot show video.
@@ -213,10 +213,12 @@ impl<P: Picture> Pipeline<P> {
         let now = mac_sys::now();
         state.flow.shown(sequence, speed, now);
         // The viewer answers once for each picture that it shows, whatever arrived for that.
-        let before = state.complete.len();
-        state.complete.retain(|it| *it > sequence);
-        if state.complete.len() < before {
-            state.motion.shown(now);
+        let mut newest = None;
+        while let Some((_, arrived)) = state.complete.pop_front_if(|(it, _)| *it <= sequence) {
+            newest = Some(arrived);
+        }
+        if let Some(arrived) = newest {
+            state.motion.shown(arrived);
         }
         let window = state.flow.window();
         state.report.shown(sequence, window, speed);
@@ -335,14 +337,14 @@ impl<P: Picture> Pipeline<P> {
                 }
                 if sent.is_none() {
                     // The viewer has all of it already.
-                    state.motion.shown(started);
+                    state.motion.shown(arrived);
                 }
             }
             // What is small goes first.
             if let Some(Sent { body, .. }) = sent {
                 let sequence = self.count(body.len(), times);
                 if !left {
-                    self.lock().complete.push_back(sequence);
+                    self.lock().complete.push_back((sequence, arrived));
                 }
                 let body = body.into();
                 let update = FromAgent::Update(Update { sequence, body });

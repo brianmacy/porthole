@@ -43,7 +43,7 @@ pub struct Motion {
     grid: Grid,
     /// When, and which tiles.
     pictures: VecDeque<(f64, Vec<bool>)>,
-    /// When the viewer said that it shows a complete exact picture.
+    /// When the complete exact pictures came that the viewer has shown.
     shown: VecDeque<f64>,
     /// When, and what was the largest area that kept changing.
     busy: VecDeque<(f64, Rect)>,
@@ -101,21 +101,25 @@ impl Motion {
         self.busy.extend(busiest.map(|area| (now, area)));
     }
 
-    /// The viewer shows a complete exact picture, not only a part of one.
-    pub fn shown(&mut self, now: f64) {
-        self.shown.push_back(now);
+    /// The viewer shows a complete exact picture, not only a part of one. `at` is the time that [`Motion::changed`] got for it.
+    pub fn shown(&mut self, at: f64) {
+        if self.shown.back() != Some(&at) {
+            self.shown.push_back(at);
+        }
     }
 
     /// Whether the viewer has shown too few of the changes in `area`, not counting those that it cannot have shown yet.
     fn is_behind(&self, area: &Rect, way: f64, now: f64) -> bool {
-        let changes = self.changes(area, MEMORY, now - way.min(FARTHEST) - WORK);
+        let now = now - way.min(FARTHEST) - WORK;
+        let changes = self.changes(area, MEMORY, now);
         if changes < OFTEN {
             return false;
         }
-        let shown = self.shown.iter().filter(|at| now - **at <= MEMORY).count();
+        // The same pictures, or it would seem to be behind whenever fewer come than before.
+        let shown = self.shown.iter().filter(|at| recently(**at, now, MEMORY));
         let (less, enough) = SHARES;
         let share = if self.behind.is_some() { enough } else { less };
-        (shown as f64) < changes.min(ENOUGH) as f64 * share
+        (shown.count() as f64) < changes.min(ENOUGH) as f64 * share
     }
 
     /// What should be a video while there is none. `again` says that there was one a moment ago, so that this is certain at once.
@@ -227,8 +231,12 @@ impl Motion {
 
     fn recent(&self, now: f64, seconds: f64) -> impl Iterator<Item = &(f64, Vec<bool>)> {
         let pictures = self.pictures.iter();
-        pictures.filter(move |(at, _)| *at <= now && now - *at <= seconds)
+        pictures.filter(move |(at, _)| recently(*at, now, seconds))
     }
+}
+
+fn recently(at: f64, now: f64, seconds: f64) -> bool {
+    at <= now && now - at <= seconds
 }
 
 #[cfg(test)]
@@ -256,10 +264,12 @@ mod tests {
         way: f64,
         work: f64,
         slow: bool,
-        /// When which pictures will be shown.
-        shown: VecDeque<f64>,
+        /// When which pictures will be shown, and when they came.
+        shown: VecDeque<(f64, f64)>,
         /// The video by the rules, and since when.
         video: Option<(Rect, f64)>,
+        /// Whether one was at least prepared.
+        prepared: bool,
         /// How often it has begun, become another area, and ended.
         count: [usize; 3],
     }
@@ -274,6 +284,7 @@ mod tests {
                 slow: false,
                 shown: VecDeque::new(),
                 video: None,
+                prepared: false,
                 count: [0; 3],
             }
         }
@@ -284,7 +295,7 @@ mod tests {
             let mut due = 0.0;
             for number in 0..(seconds * rate).round() as usize {
                 self.now = start + number as f64 / rate;
-                while let Some(at) = self.shown.pop_front_if(|at| *at <= self.now) {
+                while let Some((_, at)) = self.shown.pop_front_if(|(at, _)| *at <= self.now) {
                     self.motion.shown(at);
                 }
                 let area = at(self.now - start);
@@ -293,7 +304,8 @@ mod tests {
                 due += share;
                 if due >= 1.0 {
                     due -= 1.0;
-                    self.shown.push_back(self.now + self.way + self.work);
+                    self.shown
+                        .push_back((self.now + self.way + self.work, self.now));
                 }
                 self.follow();
             }
@@ -312,11 +324,12 @@ mod tests {
                     self.video = Some((other, self.now));
                     *changed += 1;
                 }
-            } else if let Some(wanted) = self.motion.starts(false, self.now)
-                && wanted.certain
-            {
-                self.video = Some((wanted.area, self.now));
-                *begun += 1;
+            } else if let Some(wanted) = self.motion.starts(false, self.now) {
+                self.prepared = true;
+                if wanted.certain {
+                    self.video = Some((wanted.area, self.now));
+                    *begun += 1;
+                }
             }
         }
     }
@@ -365,6 +378,19 @@ mod tests {
             scene.play(3.0, 60.0, 1.0, |_| WINDOW);
             scene.play(3.0, 120.0, 0.5, dragged);
             assert_eq!(scene.count, [0; 3], "{way} s away");
+        }
+    }
+
+    /// Everything was shown, only less has happened lately. An encoder takes as much memory as a whole picture.
+    #[test]
+    fn nothing_is_prepared_when_changes_come_slower() {
+        for way in [0.0, 0.02, 0.1, 0.3] {
+            for rate in [5.0, 13.0, 25.0] {
+                let mut scene = Scene::new(way);
+                scene.play(1.0, 60.0, 1.0, |_| WINDOW);
+                scene.play(1.0, rate, 1.0, |_| WINDOW);
+                assert!(!scene.prepared, "{way} s away, then {rate} a second");
+            }
         }
     }
 
