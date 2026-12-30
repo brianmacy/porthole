@@ -1,7 +1,7 @@
 //! Finds where the screen keeps changing faster than the viewer gets to see it exactly, and says what should be a video. See ADR 0006.
 //! These rules know only times and areas, so they need no encoder.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, mem};
 
 use proto::Size;
 
@@ -49,6 +49,8 @@ pub struct Motion {
     busy: VecDeque<(f64, Rect)>,
     /// Since when exact pixels have been behind there.
     behind: Option<f64>,
+    /// How often each tile changed. Kept, as each picture needs it.
+    counts: Vec<usize>,
 }
 
 impl Motion {
@@ -60,6 +62,7 @@ impl Motion {
             shown: VecDeque::new(),
             busy: VecDeque::new(),
             behind: None,
+            counts: Vec::new(),
         }
     }
 
@@ -71,7 +74,10 @@ impl Motion {
     /// A new picture differs from the one before where it is `dirty`. The `way` to the viewer and back takes so many seconds.
     pub fn changed(&mut self, dirty: &Dirty, way: f64, now: f64) {
         let old = |at: f64| now - at > FARTHEST + WORK + MEMORY;
-        while self.pictures.pop_front_if(|(at, _)| old(*at)).is_some() {}
+        let mut spare = None;
+        while let Some((_, tiles)) = self.pictures.pop_front_if(|(at, _)| old(*at)) {
+            spare = Some(tiles);
+        }
         while self.shown.pop_front_if(|at| old(*at)).is_some() {}
         while self
             .busy
@@ -80,7 +86,9 @@ impl Motion {
         {}
         // Otherwise nobody knows.
         if let Dirty::In(areas) = dirty {
-            let mut tiles = vec![false; self.grid.tiles()];
+            let mut tiles = spare.unwrap_or_default();
+            tiles.clear();
+            tiles.resize(self.grid.tiles(), false);
             for area in areas {
                 self.grid.mark(area, &mut tiles);
             }
@@ -184,15 +192,23 @@ impl Motion {
     }
 
     /// The largest area that keeps changing. Its edges are those of tiles.
-    fn busiest(&self, now: f64) -> Option<Rect> {
-        let mut counts = vec![0; self.grid.tiles()];
+    fn busiest(&mut self, now: f64) -> Option<Rect> {
+        let mut counts = mem::take(&mut self.counts);
+        counts.clear();
+        counts.resize(self.grid.tiles(), 0);
         for (_, tiles) in self.recent(now, MEMORY) {
             for (count, changed) in counts.iter_mut().zip(tiles) {
                 *count += usize::from(*changed);
             }
         }
-        let busy: Vec<bool> = counts.iter().map(|count| *count >= OFTEN).collect();
-        let (tiles, area) = self.grid.largest(busy)?;
+        let is_busy = |count: &usize| *count >= OFTEN;
+        // Mostly nothing is.
+        let busy = counts
+            .iter()
+            .any(is_busy)
+            .then(|| counts.iter().map(is_busy).collect());
+        self.counts = counts;
+        let (tiles, area) = self.grid.largest(busy?)?;
         let least = SMALLEST * TILE;
         // Mostly filled, or it is something else that surrounds the rest.
         let filled = tiles * TILE * TILE * 2 >= area.width * area.height;
