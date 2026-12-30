@@ -39,7 +39,7 @@ fn show(name: &str, costs: &mut [Cost]) {
     costs.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
     let middle = &costs[costs.len() / 2];
     println!(
-        "{name:34} {:7.2} ms, slowest {:7.2}, processor {:7.2} ms, memory {:6.2} MB, sent {:6.2} MB in {}",
+        "{name:34} {:7.2} ms, slowest {:7.2}, processor {:7.2} ms, memory {:6.2} MB, sent {:6.3} MB in {}",
         middle.seconds * 1000.0,
         costs[costs.len() - 1].seconds * 1000.0,
         middle.processor * 1000.0,

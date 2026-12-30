@@ -63,6 +63,24 @@ video helps: it showed a rough picture in 80 ms.
 | 2560x1440 | **9.3 / 9.8 ms** | 15.5 / 16.4 ms | 11.7 / 12.1 ms | 15.1 / 15.8 ms |
 | 3840x2160 | **17.6 / 18.2 ms** | 29.4 / 30.7 ms | 23.1 / 23.7 ms | 28.5 / 29.6 ms |
 
+### Less work for big changes (2026-12-30)
+
+`cargo bench -p bench --bench update` measures only the host's work, on a MacBook Pro, as the median time of a picture:
+
+| | Before | After |
+|---|---|---|
+| 5120x2880, a photo in 75 pieces | 205 ms | 81 ms |
+| 5120x2880, another window | 15.4 ms | 9.4 ms |
+| 2560x1440, a photo in 18 pieces | 24.6 ms | 20.3 ms |
+| 2560x1440, another window | 6.4 ms | 3.7 ms |
+
+- **A tile that is known to have changed is not compared any further.** For each piece, everything that was left was compared to its end again, which
+  was 127 of the 205 ms.
+- **A change of 2 MB or more is compressed in up to four parts on as many cores.** That takes up to 10% more processor time in all, and up to 0.2% more
+  bytes for the same pictures. A viewer needs no change for it: zstd reads several frames in a row as one, and the engine of 0.1.12
+  ended with the same picture in all cases of the benchmark.
+- **Left as it is:** the last copy of the compressed bytes takes 1 ms of the 205, and without it each update would need new memory.
+
 ## Against the pass criteria
 
 | Criterion | Result |
