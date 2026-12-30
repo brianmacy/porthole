@@ -19,10 +19,10 @@ const LINE: usize = 40;
 const STEP: usize = 24;
 /// The part that a video fills.
 const VIDEO: (usize, usize) = (1280, 720);
-/// The rows at the top and at the bottom that never scroll. Each begins or ends with the number of the picture.
+/// The rows at the top and at the bottom that never scroll. The first begins and the last ends with the number of the picture.
 const EDGE: usize = 32;
-/// The number of a video's picture is drawn as so many squares in each direction, each of so many pixels: one tile together, so that
-/// all of it always arrives at once.
+/// The number of a picture is drawn as so many squares in each direction, each of so many pixels: one tile together, so that all of
+/// it always arrives at once. In a single pixel it would be lost as soon as the host sends that part of the screen as a video.
 const MARKS: usize = 4;
 const MARK: usize = 8;
 const TILE: usize = MARKS * MARK;
@@ -218,30 +218,15 @@ impl Screen {
                     }
                 }
                 // Its own number, since it does not come together with the rest of the picture.
-                for (left, top) in Self::marks((wide, high)) {
-                    for y in 0..MARK * MARKS {
-                        for x in 0..MARK * MARKS {
-                            let bit = y / MARK * MARKS + x / MARK;
-                            let color = if (self.number + 1) >> bit & 1 == 1 {
-                                ONE
-                            } else {
-                                ZERO
-                            };
-                            let at = self.at(left + x, top + y);
-                            self.pixels[at..at + PIXEL].copy_from_slice(&color);
-                        }
-                    }
-                }
+                self.mark(Self::marks((wide, high)), self.number + 1);
                 area(0, EDGE, wide, high)
             }
         };
-        let (first, end) = (area(0, 0, 1, 1), area(width - 1, height - 1, 1, 1));
-        self.dirty.add(Dirty::In(vec![changed, first, end]));
         self.number += 1;
-        let number = self.number.to_le_bytes();
-        self.pixels[..PIXEL].copy_from_slice(&number);
-        let last = self.pixels.len() - PIXEL;
-        self.pixels[last..].copy_from_slice(&number);
+        let corners = Self::corners((width, height));
+        self.mark(corners, self.number);
+        let [first, last] = corners.map(|(x, y)| area(x, y, TILE, TILE));
+        self.dirty.add(Dirty::In(vec![changed, first, last]));
         self.number
     }
 
@@ -308,6 +293,25 @@ impl Screen {
         [(0, EDGE), (last(wide), EDGE + last(high))]
     }
 
+    /// Where a picture of this size shows its number: in its first tile and its last one.
+    fn corners((width, height): (usize, usize)) -> [(usize, usize); 2] {
+        [(0, 0), (width - TILE, height - TILE)]
+    }
+
+    /// Draws a number at both places.
+    fn mark(&mut self, places: [(usize, usize); 2], number: u32) {
+        for (left, top) in places {
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let bit = y / MARK * MARKS + x / MARK;
+                    let color = if number >> bit & 1 == 1 { ONE } else { ZERO };
+                    let at = self.at(left + x, top + y);
+                    self.pixels[at..at + PIXEL].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+
     /// The screen as it is now.
     pub fn shot(&mut self) -> Result<Shot> {
         let free = |shot: &mut Arc<Vec<u8>>| Arc::get_mut(shot).is_some();
@@ -328,8 +332,7 @@ impl Screen {
 /// Finds out which picture the viewer shows.
 #[derive(Default)]
 pub struct Seen {
-    first: u32,
-    last: u32,
+    corners: [u32; 2],
     /// The same for a video.
     marks: [u32; 2],
 }
@@ -337,40 +340,11 @@ pub struct Seen {
 impl Seen {
     /// The viewer has replaced this `area` of its picture. `bytes` starts there.
     pub fn look(&mut self, size: (usize, usize), area: &Rect, bytes: &[u8], stride: usize) {
-        let number = |at: usize| bytes[at..].first_chunk().map(|it| u32::from_le_bytes(*it));
-        if area.x == 0
-            && area.y == 0
-            && let Some(number) = number(0)
-        {
-            self.first = number;
-        }
-        if area.x + area.width == size.0
-            && area.y + area.height == size.1
-            && let Some(number) = number((area.height - 1) * stride + (area.width - 1) * PIXEL)
-        {
-            self.last = number;
-        }
         let video = (VIDEO.0.min(size.0), VIDEO.1.min(size.1 - 2 * EDGE));
-        for (mark, (x, y)) in self.marks.iter_mut().zip(Screen::marks(video)) {
-            let inside = area.x <= x
-                && area.y <= y
-                && x + TILE <= area.x + area.width
-                && y + TILE <= area.y + area.height;
-            if !inside {
-                continue;
-            }
-            let start = (y - area.y) * stride + (x - area.x) * PIXEL;
-            let bits = (0..MARKS * MARKS).map(|bit| {
-                // In the middle of the square, where HEVC has not mixed it with its neighbors.
-                let (x, y) = (bit % MARKS * MARK, bit / MARKS * MARK);
-                let at = start + (y + MARK / 2) * stride + (x + MARK / 2) * PIXEL;
-                match [bytes[at], bytes[at + 1], bytes[at + 2]].map(|it| it > 127) {
-                    [false, true, false] => Some(1 << bit),
-                    [true, false, true] => Some(0),
-                    _ => None,
-                }
-            });
-            if let Some(number) = bits.sum() {
+        let corners = self.corners.iter_mut().zip(Screen::corners(size));
+        let marks = self.marks.iter_mut().zip(Screen::marks(video));
+        for (mark, place) in corners.chain(marks) {
+            if let Some(number) = read(place, area, bytes, stride) {
                 *mark = number;
             }
         }
@@ -383,6 +357,69 @@ impl Seen {
 
     /// The newest picture that is there from top to bottom.
     pub fn number(&self) -> u32 {
-        self.first.min(self.last)
+        self.corners[0].min(self.corners[1])
+    }
+}
+
+/// The number that [`Screen::mark`] has drawn at this place, if `area` has all of it. `bytes` starts there.
+fn read((x, y): (usize, usize), area: &Rect, bytes: &[u8], stride: usize) -> Option<u32> {
+    let inside = area.x <= x
+        && area.y <= y
+        && x + TILE <= area.x + area.width
+        && y + TILE <= area.y + area.height;
+    if !inside {
+        return None;
+    }
+    let start = (y - area.y) * stride + (x - area.x) * PIXEL;
+    let bits = (0..MARKS * MARKS).map(|bit| {
+        // In the middle of the square, where HEVC has not mixed it with its neighbors.
+        let (x, y) = (bit % MARKS * MARK, bit / MARKS * MARK);
+        let at = start + (y + MARK / 2) * stride + (x + MARK / 2) * PIXEL;
+        match [bytes[at], bytes[at + 1], bytes[at + 2]].map(|it| it > 127) {
+            [false, true, false] => Some(1 << bit),
+            [true, false, true] => Some(0),
+            _ => None,
+        }
+    });
+    bits.sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a video makes of a picture at best: no alpha, and one color for each two by two pixels.
+    fn as_a_video(pixels: &[u8], width: usize) -> Vec<u8> {
+        let mut shown = pixels.to_vec();
+        for (at, byte) in shown.iter_mut().enumerate() {
+            let (x, y) = (at / PIXEL % width / 2 * 2, at / PIXEL / width / 2 * 2);
+            let of = |x, y| u32::from(pixels[(y * width + x) * PIXEL + at % PIXEL]);
+            let sum = of(x, y) + of(x + 1, y) + of(x, y + 1) + of(x + 1, y + 1);
+            *byte = if at % PIXEL == 3 {
+                255
+            } else {
+                (sum / 4) as u8
+            };
+        }
+        shown
+    }
+
+    #[test]
+    fn a_picture_keeps_its_number_in_a_video() {
+        let size = (1280, 800);
+        let mut screen = Screen::new(Size::new(1280, 800).unwrap());
+        let mut seen = Seen::default();
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: size.0,
+            height: size.1,
+        };
+        for change in [Change::Switch, Change::Scroll, Change::Letter] {
+            let number = screen.change(change);
+            let shown = as_a_video(screen.pixels(), size.0);
+            seen.look(size, &whole, &shown, size.0 * PIXEL);
+            assert_eq!(seen.number(), number, "after {change:?}");
+        }
     }
 }
