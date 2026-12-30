@@ -317,6 +317,9 @@ of 2560x1600, at 1500 pixels a second, with 60 or 120 steps a second, for 10 s e
 
   With the older viewer the bit rate was at its limit of 98 Mbit/s for 1.8 s once in the ten, as its viewer counts the speed in the old way. That
   was the picture that came 1549 ms late. All pictures at rest were exact.
+- **After these measurements** the rule for when the viewer has fallen behind was corrected, as it also made an encoder when changes only came
+  more slowly. Compared with `-- --drawn`: in the first second of a drag 9.9 to 10.9 pictures/s arrive (three runs) instead of 11.0 to 12.1 (five
+  runs), with a p95 of 308 to 380 ms instead of 320 to 387 ms. Afterwards, and after a drop to 10 Mbit/s, no difference stood out from the noise.
 - **Tried and left out:** the host taking an answer for late from when its picture was sent, not from the last answer. Against a viewer that
   says too much, it helped neither in a test (1.5 s late instead of 1.6) nor in the simulation. An older viewer can still say too much for a
   while; the limit of the bit rate holds for it as well.
