@@ -1,8 +1,10 @@
 //! A whole session in one program: the agent's pipeline, the daemon, QUIC, and the viewer up to Metal, all as in the product.
 //! Only the ends are ours: a screen that draws itself instead of macOS's capture, and a listener instead of the window.
 
+mod drag;
 mod road;
 mod screen;
+mod window;
 
 use std::{
     cell::Cell,
@@ -20,8 +22,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clipboard::{Clipboard, Connection, Progress};
-use engine::Rect;
+use engine::{Dirty, Frame, Rect};
 use mac_sys::{
+    capture::{Capture, Captured, Content, Event as Capturing},
     clipboard::{Clipboard as Board, wait},
     cursor::Image,
     heap::Counted,
@@ -33,7 +36,7 @@ use proto::{
     Clipboard as Message, Cursor, FromAgent, FromViewer, Input, Secret, Size, ToAgent, ToViewer,
 };
 use quinn::Endpoint;
-use rd_agent::{Outgoing, Pipeline, Report};
+use rd_agent::{Outgoing, Picture, Pipeline, Report};
 use rd_viewer::{Canvas, Listener, Streams};
 use rustix::time::{ClockId, clock_gettime};
 use tokio::{
@@ -45,19 +48,23 @@ use tokio::{
 
 use crate::road::Speed;
 use crate::screen::{Screen, Seen, Shot};
-pub use crate::{road::Road, screen::Change};
+pub use crate::{drag::Drag, road::Road, screen::Change};
 
 #[global_allocator]
 static HEAP: Counted = Counted::new();
 
 /// Anything that takes longer than this has failed.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// While a window is dragged, the agent logs its own figures this often, in seconds.
+const REPORT: u64 = 5;
 
 /// What has happened, all on the clock of [`mac_sys::now`].
 #[derive(Default)]
 struct Log {
     seen: Mutex<Events>,
     changed: Condvar,
+    /// All of what the viewer shows, if a window is dragged.
+    whole: Mutex<Vec<u8>>,
     /// Seconds that drawing the screen took, which macOS and the apps do in the product.
     drawing: Mutex<f64>,
 }
@@ -82,11 +89,19 @@ struct Events {
     files: Vec<f64>,
     /// How many bytes of pictures per second reach the viewer, as the host was told last.
     speed: u64,
+    /// When a dragged window appeared on the host's screen after so many steps, and when the viewer showed that.
+    dragged: [Vec<(f64, u32)>; 2],
+    /// When the last picture from macOS appeared on the host's screen.
+    captured: f64,
 }
 
 impl Log {
     fn events(&self) -> MutexGuard<'_, Events> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn whole(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.whole.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn add(&self, change: impl FnOnce(&mut Events)) {
@@ -128,12 +143,17 @@ struct Watching {
     painter: Option<Painter>,
     size: (usize, usize),
     seen: Seen,
+    /// Where the window was, if one is dragged.
+    path: Option<drag::Path>,
     log: Arc<Log>,
 }
 
 impl Canvas for Watching {
     fn start(&mut self, width: usize, height: usize) -> Result<()> {
         self.size = (width, height);
+        if self.path.is_some() {
+            self.log.whole().resize(width * height * 4, 0);
+        }
         self.painter
             .as_mut()
             .map_or(Ok(()), |painter| painter.start(width, height))
@@ -152,7 +172,15 @@ impl Canvas for Watching {
             width,
             height,
         };
-        self.seen.look(self.size, &area, bytes, stride);
+        if self.path.is_some() {
+            let mut whole = self.log.whole();
+            let rows = whole.chunks_mut(self.size.0 * 4).skip(y).take(height);
+            for (to, from) in rows.zip(bytes.chunks(stride)) {
+                to[x * 4..][..width * 4].copy_from_slice(&from[..width * 4]);
+            }
+        } else {
+            self.seen.look(self.size, &area, bytes, stride);
+        }
         self.painter.as_mut().map_or(Ok(()), |painter| {
             painter.upload((x, y), (width, height), bytes, stride)
         })
@@ -162,7 +190,10 @@ impl Canvas for Watching {
         let presented = self.painter.as_mut().map_or(Ok(true), Painter::present)?;
         let shown = (mac_sys::now(), self.seen.number());
         let video = (shown.0, self.seen.video());
+        let path = self.path.as_ref();
+        let dragged = path.and_then(|path| path.find(&self.log.whole(), self.size.0 * 4));
         self.log.add(|events| {
+            events.dragged[1].extend(dragged.map(|step| (shown.0, step as u32)));
             events.shown.push(shown);
             events.videos.push(video);
         });
@@ -193,10 +224,77 @@ impl Listener for Ears {
     }
 }
 
+/// What the host's screen shows.
+enum Shown {
+    /// Drawn by [`Screen`].
+    Drawn(Shot),
+    /// From macOS.
+    Real(Captured),
+}
+
+impl Picture for Shown {
+    fn displayed(&self) -> f64 {
+        match self {
+            Self::Drawn(shot) => shot.displayed(),
+            Self::Real(captured) => Picture::displayed(captured),
+        }
+    }
+
+    fn dirty(&self) -> Dirty {
+        match self {
+            Self::Drawn(shot) => shot.dirty(),
+            Self::Real(captured) => Picture::dirty(captured),
+        }
+    }
+
+    fn read<T>(&self, look: impl FnOnce(&Frame<'_>) -> T) -> Result<T> {
+        match self {
+            Self::Drawn(shot) => shot.read(look),
+            Self::Real(captured) => Picture::read(captured, look),
+        }
+    }
+}
+
+/// Shows the pipeline what macOS captures of the display with the dragged window.
+fn capture(
+    (display, path): (u32, drag::Path),
+    pipeline: &Arc<Pipeline<Shown>>,
+    log: &Arc<Log>,
+) -> Result<Capture> {
+    let (pipeline, log) = (pipeline.clone(), log.clone());
+    Capture::start(display, Content::AllExcept(&[]), move |event| match event {
+        Capturing::Frame(captured) => {
+            let step = captured.read(|pixels| path.find(pixels.bytes, pixels.stride));
+            log.add(|events| {
+                events.captured = captured.displayed;
+                if let Ok(Some(step)) = step {
+                    events.dragged[0].push((captured.displayed, step as u32));
+                }
+            });
+            pipeline.show(Shown::Real(captured));
+        }
+        Capturing::Stopped(e) => pipeline.end(Err(e)),
+    })
+}
+
+/// Where two pictures differ: rows, and bytes in them. The rows of `a` have nothing behind their pixels.
+fn different(a: &[u8], row: usize, b: &[u8], stride: usize) -> Vec<(usize, usize)> {
+    let rows = a.chunks(row).zip(b.chunks(stride)).enumerate();
+    let different = rows.flat_map(|(row, (a, b))| {
+        let bytes = a.iter().zip(b).enumerate();
+        bytes.filter_map(move |(at, (a, b))| (a != b).then_some((row, at)))
+    });
+    different.collect()
+}
+
 /// What the host's apps do.
 enum Act {
     Key,
     Change(Change),
+    /// The drawn window goes there, which is so many steps of its path.
+    Drag((usize, usize), usize),
+    /// Somebody wants to know the length of a row and all pixels.
+    Look(blocking::Sender<(usize, Vec<u8>)>),
 }
 
 /// How a session is measured.
@@ -208,6 +306,44 @@ pub struct Setup {
     pub paints: bool,
     /// Between the viewer and the host, or this Mac's own network at full speed.
     pub road: Option<Road>,
+}
+
+/// How a drag went.
+pub struct Dragged {
+    /// Pictures per second that macOS showed and captured.
+    pub captured: f64,
+    /// Pictures per second that the viewer showed whole.
+    pub shown: f64,
+    /// Seconds from each captured picture until the viewer showed that or something newer.
+    pub delays: Vec<f64>,
+    /// Seconds from each picture that the viewer showed to the next one.
+    pub gaps: Vec<f64>,
+}
+
+/// When macOS and the viewer first showed the dragged window after so many steps.
+struct Steps {
+    captured: Vec<(f64, u32)>,
+    shown: Vec<(f64, u32)>,
+    from: f64,
+    to: f64,
+}
+
+impl Steps {
+    /// How it went from one time to another.
+    fn between(&self, from: f64, to: f64) -> Dragged {
+        let within = |steps: &[(f64, u32)]| {
+            let within = steps.iter().filter(|(at, _)| (from..=to).contains(at));
+            within.copied().collect::<Vec<_>>()
+        };
+        let (captured, shown) = (within(&self.captured), within(&self.shown));
+        let delay = |(at, step): &(f64, u32)| Some(first(&self.shown, *step)? - at);
+        Dragged {
+            captured: captured.len() as f64 / (to - from),
+            shown: shown.len() as f64 / (to - from),
+            delays: captured.iter().filter_map(delay).collect(),
+            gaps: shown.windows(2).map(|it| it[1].0 - it[0].0).collect(),
+        }
+    }
 }
 
 /// A session that runs.
@@ -256,19 +392,32 @@ impl Drop for Session {
 }
 
 /// Draws what the apps do, and shows it to the capture.
-fn draw(size: Size, acts: &blocking::Receiver<Act>, pipeline: &Pipeline<Shot>, log: &Log) {
+fn draw(size: Size, acts: &blocking::Receiver<Act>, pipeline: &Pipeline<Shown>, log: &Log) {
     let mut screen = Screen::new(size);
     while let Ok(act) = acts.recv() {
         let arrived = mac_sys::now();
-        let change = match act {
-            Act::Key => Change::Letter,
-            Act::Change(change) => change,
+        let number = match act {
+            Act::Key => screen.change(Change::Letter),
+            Act::Change(change) => screen.change(change),
+            Act::Drag(to, step) => {
+                screen.drag(to);
+                step as u32
+            }
+            Act::Look(whoever) => {
+                // Nobody waits for it any more if this fails.
+                let _ = whoever.send((size.width() * 4, screen.pixels().to_vec()));
+                continue;
+            }
         };
-        let number = screen.change(change);
         // Only if the pipeline keeps more pictures than macOS has.
         let shot = screen.shot().expect("a free picture");
-        let displayed = rd_agent::Picture::displayed(&shot);
+        let displayed = shot.displayed();
         log.add(|events| {
+            if matches!(act, Act::Drag(..)) {
+                events.captured = displayed;
+                events.dragged[0].push((displayed, number));
+                return;
+            }
             events.displayed.push(displayed);
             if matches!(act, Act::Key) {
                 events.keys.push((arrived, number));
@@ -277,7 +426,7 @@ fn draw(size: Size, acts: &blocking::Receiver<Act>, pipeline: &Pipeline<Shot>, l
         let time = clock_gettime(ClockId::ThreadCPUTime);
         *log.drawing.lock().unwrap_or_else(PoisonError::into_inner) =
             time.tv_sec as f64 + time.tv_nsec as f64 / 1e9;
-        pipeline.show(shot);
+        pipeline.show(Shown::Drawn(shot));
     }
     pipeline.end(Ok(()));
 }
@@ -289,6 +438,7 @@ async fn host(
     (acts, todo): (blocking::Sender<Act>, blocking::Receiver<Act>),
     outgoing: impl FnOnce(mpsc::UnboundedReceiver<FromAgent>) -> Outgoing,
     clipboard: Arc<Connection>,
+    dragged: Option<(Option<u32>, drag::Path)>,
 ) -> Result<()> {
     let socket = UnixStream::connect(socket).await?;
     mux::widen(&socket)?;
@@ -298,20 +448,29 @@ async fn host(
         bail!("no start");
     };
     to_daemon.write(&FromAgent::Started { size }).await?;
-    let pipeline = Arc::new(Pipeline::new(size, Report::new(0)));
+    let pipeline = Arc::new(Pipeline::new(
+        size,
+        Report::new(if dragged.is_some() { REPORT } else { 0 }),
+    ));
     let (send, updates) = mpsc::unbounded_channel();
     let worker = spawn_blocking({
         let pipeline = pipeline.clone();
         move || pipeline.run(size, &send)
     });
-    thread::spawn({
+    let capture = if let Some((Some(display), path)) = dragged {
         let (pipeline, log) = (pipeline.clone(), log.clone());
-        move || {
-            // As the thread on which macOS delivers pictures.
-            mux::hurry();
-            draw(size, &todo, &pipeline, &log)
-        }
-    });
+        Some(spawn_blocking(move || capture((display, path), &pipeline, &log)).await??)
+    } else {
+        thread::spawn({
+            let (pipeline, log) = (pipeline.clone(), log.clone());
+            move || {
+                // As the thread on which macOS delivers pictures.
+                mux::hurry();
+                draw(size, &todo, &pipeline, &log)
+            }
+        });
+        None
+    };
     let incoming = async {
         loop {
             match mux::read(&mut from_daemon).await? {
@@ -348,6 +507,9 @@ async fn host(
         result = outgoing(updates).send(&mut to_daemon, &visible, &ready) => result.map(drop),
         result = incoming => result,
     };
+    if let Some(capture) = capture {
+        spawn_blocking(move || capture.stop()).await??;
+    }
     pipeline.end(Ok(()));
     worker.await?.and(result)
 }
@@ -398,6 +560,23 @@ impl Session {
     /// Starts a session, and waits until the viewer shows the first picture. Only on the main thread, which macOS's clipboard
     /// needs.
     pub fn start(setup: Setup) -> Result<Self> {
+        let session = Self::begin(setup, None)?;
+        session.change(Change::Switch)?;
+        Ok(session)
+    }
+
+    /// The same, but shows the window that `drag` moves.
+    pub fn watch(setup: Setup, drag: &Drag) -> Result<Self> {
+        let session = Self::begin(setup, Some((drag.display(), drag.path.clone())))?;
+        if drag.display().is_none() {
+            let (at, step) = drag.place();
+            session.act(Act::Drag(at, step))?;
+        }
+        session.wait("the first picture", |events| events.shown.first().copied())?;
+        Ok(session)
+    }
+
+    fn begin(setup: Setup, dragged: Option<(Option<u32>, drag::Path)>) -> Result<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = env::temp_dir().join(format!("porthole-bench-{}-{number}", process::id()));
@@ -456,7 +635,7 @@ impl Session {
         let (stop, stopped) = watch::channel(());
         let host = {
             let (socket, log, acts) = (folder.join("agent.sock"), log.clone(), acts.clone());
-            let clipboard = there_clipboard.clone();
+            let (clipboard, dragged) = (there_clipboard.clone(), dragged.clone());
             let (done, handle, mut stopped) =
                 (end("the host"), there.handle().clone(), stopped.clone());
             // Its future stays on one thread, as in the product.
@@ -464,7 +643,7 @@ impl Session {
                 mux::hurry();
                 handle.block_on(async {
                     tokio::select! {
-                        result = host(socket, log, (acts, todo), outgoing, clipboard) => done(result),
+                        result = host(socket, log, (acts, todo), outgoing, clipboard, dragged) => done(result),
                         _ = stopped.changed() => {}
                     }
                 });
@@ -475,6 +654,7 @@ impl Session {
             painter: setup.paints.then(Painter::new).transpose()?,
             size: (0, 0),
             seen: Seen::default(),
+            path: dragged.map(|(_, path)| path),
             log: log.clone(),
         };
         let board = Board::named(&name("viewer"));
@@ -535,7 +715,6 @@ impl Session {
         };
         // Before macOS 27 the clipboards need the main thread to open, which whoever measures holds from now on.
         wait(|| session.clipboards.iter().all(|it| it.is_settled()))?;
-        session.change(Change::Switch)?;
         Ok(session)
     }
 
@@ -582,6 +761,133 @@ impl Session {
         let delay =
             |number: usize| Some(shown(&events, number as u32 + 1)? - events.displayed[number]);
         numbers.map(|it| delay(it).context("never shown")).collect()
+    }
+
+    /// Drags the window of `drag` for so many `seconds`, `hertz` steps per second.
+    pub fn drag(&self, drag: &mut Drag, seconds: f64, hertz: f64) -> Result<Dragged> {
+        let steps = self.steps(drag, seconds, hertz, |_| {})?;
+        Ok(steps.between(steps.from, steps.to))
+    }
+
+    /// The same. Returns how the first second went, and the rest.
+    pub fn drag_begins(&self, drag: &mut Drag, seconds: f64, hertz: f64) -> Result<[Dragged; 2]> {
+        let steps = self.steps(drag, seconds, hertz, |_| {})?;
+        let then = steps.from + 1.0;
+        Ok([
+            steps.between(steps.from, then),
+            steps.between(then, steps.to),
+        ])
+    }
+
+    /// The same as [`Session::drag`], but halfway the road gets another speed, in bytes per second. Returns how it went before that, in the first second after
+    /// it, and then.
+    pub fn drag_on_another_road(
+        &self,
+        drag: &mut Drag,
+        seconds: f64,
+        hertz: f64,
+        speed: f64,
+    ) -> Result<[Dragged; 3]> {
+        let road = self.speed.as_ref().context("no road")?;
+        let half = (seconds * hertz / 2.0) as usize;
+        let changed = Mutex::new(0.0);
+        let steps = self.steps(drag, seconds, hertz, |step| {
+            if step == half {
+                road.set(speed);
+                *changed.lock().unwrap_or_else(PoisonError::into_inner) = mac_sys::now();
+            }
+        })?;
+        let changed = changed.into_inner().unwrap_or_else(PoisonError::into_inner);
+        Ok([
+            steps.between(steps.from, changed),
+            steps.between(changed, changed + 1.0),
+            steps.between(changed + 1.0, steps.to),
+        ])
+    }
+
+    fn steps(
+        &self,
+        drag: &mut Drag,
+        seconds: f64,
+        hertz: f64,
+        each: impl Fn(usize),
+    ) -> Result<Steps> {
+        let before = drag.path.len() as u32;
+        let from = mac_sys::now();
+        drag.drag(seconds, hertz, each, |at, step| {
+            self.act(Act::Drag(at, step))
+        })?;
+        let to = mac_sys::now();
+        let last = self.wait("the captured window", |events| {
+            events.dragged[0].last().map(|(_, step)| *step)
+        })?;
+        self.wait("the window", |events| first(&events.dragged[1], last))?;
+        let events = self.log.events();
+        // Each step only once, when it was there first.
+        let [captured, shown] = [0, 1].map(|side| {
+            let mut newest = before;
+            let steps = events.dragged[side].iter();
+            let new = steps.filter(|(_, step)| {
+                let is_new = *step > newest;
+                newest = newest.max(*step);
+                is_new
+            });
+            new.copied().collect()
+        });
+        Ok(Steps {
+            captured,
+            shown,
+            from,
+            to,
+        })
+    }
+
+    /// Waits until the viewer shows nothing new for a second, now that the window rests, and the picture is exact. Returns how many seconds
+    /// after the drag the last picture came, and how many bytes still differ from the host's screen: none, unless it never becomes exact.
+    pub fn rests(&self, drag: &Drag) -> Result<(f64, usize)> {
+        let started = Instant::now();
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            let events = self.log.events();
+            let last = events.shown.last().context("nothing was shown")?.0;
+            let late = started.elapsed() > PATIENCE;
+            if mac_sys::now() - last.max(events.captured) < 1.0 {
+                ensure!(!late, "the picture does not rest");
+                continue;
+            }
+            // On a slow connection the next piece may take longer than that second.
+            let different = self.differs(drag)?;
+            if different.is_empty() || late {
+                if let (Some(first), Some(last)) = (different.first(), different.last()) {
+                    eprintln!("not exact from {first:?} to {last:?} (row, byte)");
+                }
+                return Ok((last - drag.ended, different.len()));
+            }
+        }
+    }
+
+    /// Where the viewer's picture is not the host's screen: rows, and bytes in them.
+    fn differs(&self, drag: &Drag) -> Result<Vec<(usize, usize)>> {
+        let Some(display) = drag.display() else {
+            let (send, pixels) = blocking::channel();
+            self.act(Act::Look(send))?;
+            let (row, pixels) = pixels.recv_timeout(PATIENCE)?;
+            return Ok(different(&self.log.whole(), row, &pixels, row));
+        };
+        let (send, pictures) = blocking::channel();
+        let capture = Capture::start(display, Content::AllExcept(&[]), move |event| {
+            // Only the first one counts.
+            let _ = send.send(event);
+        })?;
+        let different = match pictures.recv_timeout(PATIENCE)? {
+            Capturing::Frame(captured) => captured.read(|pixels| {
+                let whole = self.log.whole();
+                different(&whole, pixels.width * 4, pixels.bytes, pixels.stride)
+            })?,
+            Capturing::Stopped(e) => return Err(e),
+        };
+        capture.stop()?;
+        Ok(different)
     }
 
     fn press(&self) -> Result<(f64, usize)> {

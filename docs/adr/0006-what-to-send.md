@@ -20,6 +20,9 @@
    soon as it arrives. In the first real sessions 4.1 MB went out as one change, and the window stood still for 5.8 s.
    The price is that a big change appears from top to bottom instead of all at once. How many tiles fit is estimated from the last
    piece. If a piece still becomes more than twice too large, as when a photo replaces text, it is made again with fewer tiles.
+   How much 50 ms are is the highest speed of the last 10 s. Until 2026-12-29 a video made that 1.5 to 5 times too high, because bytes that
+   were on the way before an update counted for it, and so did answers that came at once after a lost datagram. Now the host counts from the last
+   answer before the update was sent, and never more than it sent in that time.
 7. **The mouse pointer is not part of the picture** (added 2026-12-14). The viewer draws it, so it follows the hand at once. The
    host sends its shape whenever that changes, such as at the edge of a window, but not before the user has logged in. Asking
    macOS whether it has changed takes 1 µs, so the host does that every 20 ms. Reading the shape (about 1 ms) uses
@@ -116,17 +119,39 @@ So point 4 above becomes: `ConstantBitRate`, `RealTime` off, no reordering.
 The video has to say which YCbCr matrix it uses (`YCbCrMatrix`, BT.709). Without it the encoder takes BT.709 and the decoder
 BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). With it, colors come back within 1.
 
-1. **When.** Exact pixels stay the rule. The rectangle around the largest group of tiles that changed at least 5 times in the last 300 ms
-   becomes a video if changes have been left over for 200 ms, and if it would take more than the whole connection exactly. So on a fast
-   network video never starts. One at a time, at least 256x256. It ends when exact pixels would take less than half of the connection, or
-   when nothing in it has changed for 250 ms. The encoder is made on another thread as soon as an area qualifies, before the 200 ms are
-   over, and exact pieces go on until it is there.
+1. **When** (changed 2026-12-28). Exact pixels stay the rule, and what counts is what the viewer shows. Up to 0.1.12 a video began when exact
+   pixels would have taken more than the whole connection, and ended below half of it. So a dragged window stayed exact at 13 to 40 pictures a
+   second on fast connections, where making and unpacking each picture is what takes long, and on slow ones the video came and went.
+   - **It moves:** the rectangle around the largest group of tiles that changed at least 5 times in the last 300 ms, at least 256x256.
+   - **It begins** when the viewer has shown complete exact pictures for less than 75% of the changes there, for 150 ms. The viewer confirms
+     once for each picture that it presents, and only confirmations of an update with nothing left over count. More than 60 changes a second
+     count as 60. Those of the last 50 ms and of the way there and back don't count yet, so distance alone starts no video. Once behind, 90%
+     are needed to count as keeping up. The encoder is made on another thread as soon as exact pixels are behind, and they go on until it is there.
+   - **It ends** when nothing in it has changed for 250 ms, or nothing large has moved for as long, even if a text cursor blinks there. How well
+     exact pixels would do doesn't matter then, so it can't come and go during a drag. Within 3 s after that the next one needs no 150 ms.
+   - **It grows** as soon as something moves out of it: the area around both, and a quarter more in the direction of the movement. An encoder has
+     one size, so that takes a new one. The old video goes on until it is ready, and what lies outside is exact until then. The first picture
+     of the new one is complete, holds everything that the old one had, and is from the newest capture. So there is no gap, and nothing older
+     comes back. That picture has no more room than others and may be softer for a moment (not measured).
+   - **On a slow connection it takes the whole screen as soon as it grows** (added 2026-12-29), so it begins anew once at most
+     during a drag. Until then it did so one to three times in the first 0.6 s at 50 Mbit/s, and each time the exact pixels around it take up
+     the connection. Slow means that the video would get less than the limit in point 2 for the whole screen: below 123 Mbit/s for 2560x1600.
+     The price: all of the screen may be softer during the drag, not only the window.
+   - **It shrinks** after 1 s in which less than a quarter of it was needed. The rest then becomes exact in pieces, from the newest picture.
+     On a slow connection what still moves also has to stay in its place, or a small window would make it shrink and grow again and again.
+     Below about 200 pixels a second that can still happen.
+
+   The rules are functions of times and areas in `engine`, tested without an encoder. They take 34 µs for each captured picture of 2560x1600 on an
+   M1 Max. What they do for a real drag is [below](#a-dragged-window).
 2. **Bit rate:** 80% of the connection's speed, which **the viewer measures and says with each confirmation** (built, version 8 of the
    messages): the size of a picture by the time from its first byte to its last, the middle one of the last five. The speed that `Flow`
    measures won't do. It counts the way there and back as time to send, so 30 small pictures a second would get 20% of the connection at a
    delay of 20 ms, and nothing at 27 (calculated). Measured in the benchmark with 20 ms, 0.2% loss and pictures of about 240 KB: 48 to
    50 Mbit/s where the link has 50, and 9.8 where it has 10, within a second of the change. Back at 50 it says 30 after 1 s and 37 after 2,
    because QUIC itself speeds up that slowly.
+   **Pictures that waited count together** (added 2026-12-29): when a datagram is lost, its picture is held up, and those behind it are then
+   read at once, in as little as 0.1 ms. Three such in five made the connection seem far faster than it is. So whatever comes faster than
+   usual right after a picture that was slower counts together with that one, until both together are as fast as usual.
    The area is copied once, into a buffer of the encoder. VideoToolbox would copy it anyway, for twice the processor time, and might
    read the captured picture after macOS has it back.
    **At most 0.4 bits per pixel at 60 pictures a second** (added 2026-12-28), so 98 Mbit/s for 2560x1600, whatever the connection could take.
@@ -139,7 +164,12 @@ BT.601: gray stays right, but pure red (255, 0, 0) comes back as (234, 0, 2). Wi
    the viewer says when each picture has left, and sends the next one right after. Each confirmation corrects that. If one is over 50 ms
    late, the host waits for it.
    The encoder pads its output to keep its speed. After a pause of 59 s that was a picture of 59 MB, and after longer ones it did not
-   answer. So it is told of steps of 1/120 to 1/24 s only, and the padding ("filler data", units of kind 38) is not sent.
+   answer. So it is told of steps of 1/120 to 1/60 s only, and the padding ("filler data", units of kind 38) is not sent.
+   Until 2026-12-29 the longest step was 1/24 s. A picture that came late was then larger, took longer to send, and made the next one late too.
+   **Not built: making the next picture while the last one still leaves** (tried 2026-12-29). The connection is idle for the 14 ms that a picture
+   takes to make. Starting up to 20 ms early gave 57 pictures a second instead of 49 to 50 at 400 Mbit/s and 120 steps, but took 14 to 15 % of a
+   processor core more, and p95 was no better. At 50 Mbit/s there was hardly any gain. When the connection fell from 50 to 10 Mbit/s, the delay in
+   the next second was 347 ms (p50) instead of 153 (one run each): all that is on the way has to wait then, and one more picture makes it longer.
 4. **On the way:** a new message with sequence number, area and the HEVC data. Same lane and numbers as updates, so order, confirmation and
    `Flow` stay as they are, and the daemon passes it on unopened. It needs version 8 of the messages. Only a viewer that knows video says how
    fast pictures arrive, and without that the agent sends none, so with a peer that speaks 7 everything stays exact.
@@ -192,6 +222,109 @@ A video after its first second, by loss and by the time there and back, one run 
 
 The median is better everywhere, so the host has no rule that turns video off when packets are lost. Far away and with loss, a video
 still stalls for up to a second, as exact pixels do.
+
+### A dragged window
+
+Measured on 2026-12-29 with `cargo bench -p bench -- drag`: macOS drags a window of 1600x1000 over a detailed background on a virtual display
+of 2560x1600, at 1500 pixels a second, with 60 or 120 steps a second, for 10 s each, on an M1 Max.
+
+- **0.1.10** has no video. One run.
+- **0.1.12** is as published, with one more line in its log. One run.
+- **New rules** has the rules above for when a video begins and ends, which no release has yet. The median of three runs, as for the next two. The order of these three changed.
+- **Speed** also counts the speed of the connection as in point 6 of the decisions.
+- **Speed + steps** also has the shorter steps of point 3 above.
+- **Whole screen** also counts pictures that waited together as one, and takes the whole screen on a slow connection. One run, on 2026-12-30.
+
+| Connection, steps a second | Program | Pictures shown a second | Delay, p50 / p95 / worst | From one picture to the next, p95 | Processor, % of a core |
+|---|---|---|---|---|---|
+| This Mac, 60 | 0.1.10 | 36 | 40 / 56 / 77 ms | 32 ms | 150 |
+| | 0.1.12 | 32 | 42 / 57 / 86 ms | 33 ms | 144 |
+| | New rules | 52 | 29 / 47 / 75 ms | 37 ms | 61 |
+| | Speed | 51 | 30 / 46 / 65 ms | 35 ms | 61 |
+| | Speed + steps | 52 | 29 / 45 / 73 ms | 36 ms | 58 |
+| | **Whole screen** | **52** | 28 / 45 / 63 ms | 38 ms | 57 |
+| This Mac, 120 | 0.1.10 | 66 | 34 / 42 / 57 ms | 17 ms | 279 |
+| | 0.1.12 | 32 | 42 / 56 / 155 ms | 32 ms | 146 |
+| | New rules | 55 | 31 / 47 / 75 ms | 28 ms | 63 |
+| | Speed | 54 | 30 / 47 / 82 ms | 27 ms | 62 |
+| | Speed + steps | 56 | 28 / 45 / 97 ms | 27 ms | 59 |
+| | **Whole screen** | **58** | 29 / 44 / 81 ms | 25 ms | 58 |
+| 400 Mbit/s, 4 ms, 60 | 0.1.10 | 32 | 70 / 91 / 145 ms | 52 ms | 196 |
+| | 0.1.12 | 19 | 66 / 93 / 143 ms | 54 ms | 120 |
+| | New rules | 43 | 40 / 61 / 86 ms | 36 ms | 75 |
+| | Speed | 43 | 40 / 61 / 88 ms | 37 ms | 74 |
+| | Speed + steps | 46 | 36 / 59 / 93 ms | 37 ms | 67 |
+| | **Whole screen** | **47** | 36 / 57 / 93 ms | 36 ms | 65 |
+| 400 Mbit/s, 4 ms, 120 | 0.1.10 | 50 | 80 / 93 / 113 ms | 22 ms | 319 |
+| | 0.1.12 | 42 | 55 / 71 / 123 ms | 30 ms | 232 |
+| | New rules | 44 | 41 / 62 / 100 ms | 34 ms | 75 |
+| | Speed | 44 | 39 / 61 / 94 ms | 34 ms | 75 |
+| | Speed + steps | 49 | 36 / 56 / 94 ms | 30 ms | 69 |
+| | **Whole screen** | **49** | 36 / 57 / 102 ms | 31 ms | 69 |
+| 50 Mbit/s, 20 ms, 0.2% loss, 60 | 0.1.10 | 1 | 1593 / 3360 / 3710 ms | 3311 ms | 25 |
+| | 0.1.12 | 5 | 279 / 713 / 910 ms | 648 ms | 40 |
+| | New rules | 17 | 105 / 269 / 469 ms | 103 ms | 41 |
+| | Speed | 18 | 100 / 195 / 425 ms | 98 ms | 45 |
+| | Speed + steps | 26 | 71 / 178 / 380 ms | 78 ms | 39 |
+| | **Whole screen** | **26** | 70 / 180 / 427 ms | 79 ms | 38 |
+| 50 Mbit/s, 20 ms, 0.2% loss, 120 | 0.1.10 | 1 | 1162 / 2874 / 3374 ms | 3169 ms | 24 |
+| | 0.1.12 | 5 | 351 / 574 / 757 ms | 394 ms | 42 |
+| | New rules | 18 | 97 / 224 / 403 ms | 98 ms | 40 |
+| | Speed | 17 | 99 / 176 / 265 ms | 103 ms | 40 |
+| | Speed + steps | 28 | 66 / 176 / 296 ms | 69 ms | 38 |
+| | **Whole screen** | **30** | 62 / 127 / 225 ms | 69 ms | 37 |
+
+- **The goal at 50 Mbit/s is met only with 120 steps, in one run:** at least 30 pictures a second and p95 under 150 ms. With 60 steps we have
+  26 and 180 ms.
+- After all 72 drags of the table the viewer's picture was the same as the host's, byte for byte.
+- **The price:** on this Mac with 120 steps, exact pictures alone show 66 a second and the video 58, for about a fifth of the processor time.
+  With shorter steps a picture has less room when they come slower than 60 a second, so it may be softer during the drag (not measured).
+- **When it is exact after a drag:** mostly 0.35 to 0.45 s, or 0.6 to 0.85 s at 50 Mbit/s. In the 54 drags of New rules, Speed and Speed + steps the last
+  picture came later than 1.5 s in 10: 1 of 18 with New rules, 5 with Speed (two of them after 3.6 and 4.8 s), and 4 with Speed + steps. Most
+  took about 1.6 s. The cause is not known, nor whether the difference between the programs is chance.
+- **When the connection falls from 50 to 10 Mbit/s** (`-- slower-drag`, the median of three runs), the delay in the next second is
+  560 / 860 ms (p50 / p95) with New rules, 493 / 816 with Speed, and 264 / 536 with Speed + steps. In one of the three runs of Speed the viewer
+  measured far too high a speed right after the change, so the video was set to its limit of 98 Mbit/s for 4.8 s, and pictures came up to
+  4 s late. An earlier run of New rules was set to 98 Mbit/s for 4.6 s in the same way. The viewer of 0.1.12
+  counts the speed in the same way.
+- **Why, and what was done** (2026-12-29): pictures that waited behind a lost datagram were counted one by one, see "Bit rate" above. Simulated
+  over real QUIC with the same change of speed and 0.2% loss, but without screen and encoder, 16 connections each: before, the viewer said
+  up to 132 Mbit/s after the change, and now at most 48, which is the speed before it. The latest picture came 1180 ms late, now 694. The middle
+  p95 of the 7 s after the change went only from 276 to 231 ms, as the viewer still needs about a second to notice. The simulation
+  never showed the 4.8 s of the real drag.
+- **The real drag again, on 2026-12-30** (`-- slower-drags`): 10 changes from 50 to 10 Mbit/s, one run each of 0.1.12 as published and Whole
+  screen. The middle of the ten p50 and p95 in the next second is 1235 / 1567 ms with 0.1.12 and 136 / 272 ms with Whole screen, and the latest
+  picture came 2944 and 553 ms late. After that second it is 960 / 1629 and 66 / 100 ms, with 1.5 and 28 pictures a second. The rate never went
+  over 60 Mbit/s after a change with either. The 4.8 s came in 1 of 3 changes before, so ten without it make it likely, not certain, that it is gone.
+- **How a drag begins** (`-- drag-begins`): 8 drags of 2.5 s at 50 Mbit/s with 20 ms and 0.2% loss, after a pause. Two runs of each, both shown.
+  "Without it" has the new counting, but not the whole screen.
+
+  | Program | First second: pictures, p95 | Then: pictures a second, p95 | Begins anew, per drag |
+  |---|---|---|---|
+  | 0.1.12 | 3.0 and 3.6, 576 and 736 ms | 4.5 and 4.4, 675 and 737 ms | not logged |
+  | Without it | 10.5 and 9.8, 298 and 331 ms | 23.5 and 22.1, 193 and 208 ms | 2 to 3 times |
+  | **Whole screen** | 10.8 and 11.4, 281 and 324 ms | 28.6 and 28.8, 143 and 106 ms | once |
+
+  So the whole screen helps after the first second and hardly within it. All pictures at rest were exact. Other work ran on the Mac at times.
+- **A new host and an older viewer** (2026-12-30, `-- --drawn slower-drags`): the same 10 changes from 50 to 10 Mbit/s, one run each, with a
+  window that the benchmark draws itself. The older viewer has the engine of 0.1.12, which is all that differs.
+
+  | Host and viewer | Next second, middle p50 / p95 | Latest picture in it | After it, middle p50 / p95 |
+  |---|---|---|---|
+  | Both 0.1.12 | 1250 / 1853 ms | 3155 ms | 1228 / 1824 ms |
+  | New host, viewer 0.1.12 | 250 / 409 ms | 1549 ms | 67 / 110 ms |
+  | Both new | 111 / 313 ms | 567 ms | 69 / 104 ms |
+
+  With the older viewer the bit rate was at its limit of 98 Mbit/s for 1.8 s once in the ten, as its viewer counts the speed in the old way. That
+  was the picture that came 1549 ms late. All pictures at rest were exact.
+- **After these measurements** the rule for when the viewer has fallen behind was corrected, as it also made an encoder when changes only came
+  more slowly. Compared with `-- --drawn`: in the first second of a drag 9.9 to 10.9 pictures/s arrive (three runs) instead of 11.0 to 12.1 (five
+  runs), with a p95 of 308 to 380 ms instead of 320 to 387 ms. Afterwards, and after a drop to 10 Mbit/s, no difference stood out from the noise.
+- **Tried and left out:** the host taking an answer for late from when its picture was sent, not from the last answer. Against a viewer that
+  says too much, it helped neither in a test (1.5 s late instead of 1.6) nor in the simulation. An older viewer can still say too much for a
+  while; the limit of the bit rate holds for it as well.
+- **Limits of these figures:** macOS itself delivered 58 to 60 pictures a second at 60 steps, and 90 to 119 at 120. The processor time is that
+  of the host and the viewer together, without the encoder's hardware. It is one Mac with drawn windows, and the slower connections are simulated.
 
 ## Not tested
 

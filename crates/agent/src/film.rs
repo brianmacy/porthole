@@ -1,4 +1,5 @@
-//! Shows an area as a video for as long as it changes faster than the connection can take it exactly. See ADR 0006.
+//! Shows an area as a video while something large moves there, if the viewer does not get to see that exactly. [`Motion`] has the rules. See
+//! ADR 0006.
 
 use std::{
     sync::mpsc::{Receiver, TryRecvError, channel},
@@ -6,23 +7,22 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use engine::{Frame, Motion, Rect};
-use mac_sys::{capture::Pixels, video::Encoder};
+use engine::{Frame, Motion, Rect, Wanted};
+use mac_sys::{
+    capture::Pixels,
+    video::{self, Encoder},
+};
 use tracing::{info, warn};
 
-/// A video ends when nothing in it has changed for so many seconds.
-pub const REST: f64 = 0.25;
 /// How much of the connection a video takes.
 const SHARE: f64 = 0.8;
-/// It also ends when exact pixels would take less than this share. They have to take more than all of it before it begins.
-const EASY: f64 = 0.5;
 /// The bit rate follows the connection in steps of at least this much.
 const STEP: f64 = 0.05;
 /// The first time that the encoder fails, everything is exact for so many seconds. Each time after that it is twice as long, up to the
 /// second number, until it has made a picture again.
 const PAUSE: (f64, f64) = (2.0, 300.0);
-/// Another area only takes over after so many seconds, so that it does not go back and forth.
-const STAY: f64 = 1.0;
+/// If something moves again within so many seconds after a video, the next one begins without waiting to be certain.
+const AGAIN: f64 = 3.0;
 
 /// What the pipeline knows about the newest picture.
 pub struct Now {
@@ -72,6 +72,8 @@ pub struct Film {
     over: Vec<(Option<Running>, Option<Starting>)>,
     /// Since the encoder has failed: until when there is no video, and for how many seconds that was.
     pause: Option<(f64, f64)>,
+    /// When the last video ended because everything rested.
+    rested: Option<f64>,
 }
 
 impl Film {
@@ -80,65 +82,71 @@ impl Film {
         self.running.as_ref().map(|it| it.area)
     }
 
-    /// Begins or ends the video if it is time. `exactly` is how many bytes an area takes without one. Never waits for an encoder,
-    /// so this may hold up others.
-    pub fn direct(&mut self, now: &Now, motion: &Motion, exactly: impl Fn(&Rect) -> usize) {
+    /// Begins or ends the video if it is time, or gives it another area. Never waits for an encoder, so this may hold up others.
+    pub fn direct(&mut self, now: &Now, motion: &Motion) {
         if now.speed == 0 {
             self.end();
             return;
         }
-        // Which share of the connection an area would take without a video.
-        let load = |area: &Rect| {
-            let each_second = motion.changes(area, REST, now.time) as f64 / REST;
-            exactly(area) as f64 * each_second / now.speed as f64
-        };
-        if let Some(running) = &self.running {
-            let area = &running.area;
-            let easy = load(area) < EASY;
-            if motion.rests(area, REST, now.time) || easy {
-                info!(easy, seconds = now.time - running.since, "the video ends");
-                self.end();
-            }
+        if let Some(running) = &self.running
+            && motion.ends(&running.area, now.time)
+        {
+            info!(seconds = now.time - running.since, "the video ends");
+            self.end();
+            self.rested = Some(now.time);
         }
-        if let Err(e) = self.start(now, motion, load) {
+        if let Err(e) = self.start(now, motion) {
             self.fail(&e, now.time);
         }
     }
 
-    /// Makes an encoder if there should be a video soon or elsewhere, and begins with it once it is ready and certain.
-    fn start(&mut self, now: &Now, motion: &Motion, load: impl Fn(&Rect) -> f64) -> Result<()> {
-        if self.pause.is_some_and(|(until, _)| now.time < until) {
+    /// Makes an encoder if there should be a video soon or elsewhere, and begins with it once it is ready and certain. Until then the
+    /// video before goes on.
+    fn start(&mut self, now: &Now, motion: &Motion) -> Result<()> {
+        if self.is_paused(now.time) {
             return Ok(());
         }
         let wanted = match &self.running {
-            None => motion.soon(now.time).filter(|area| load(area) > 1.0),
-            Some(running) if now.time - running.since > STAY => {
-                let busiest = motion.busiest(now.time);
-                busiest.filter(|area| is_elsewhere(area, &running.area))
+            None => {
+                let again = self.rested.is_some_and(|at| now.time - at < AGAIN);
+                motion.starts(again, now.time)
             }
-            Some(_) => None,
+            Some(running) => {
+                let screen = motion.screen();
+                // It cannot take a video of the whole screen at its best.
+                let slow =
+                    bits(now.speed as f64 * SHARE) < video::most(screen.width, screen.height);
+                let area = motion.elsewhere(&running.area, running.since, slow, now.time);
+                area.map(|area| Wanted {
+                    area,
+                    certain: true,
+                })
+            }
         };
         let Some(wanted) = wanted else {
             let starting = self.starting.take();
             self.over.push((None, starting));
             return Ok(());
         };
-        let old = |it: &mut Starting| is_elsewhere(&wanted, &it.area);
-        let old = self.starting.take_if(old);
+        // What moves reaches further by the time that an encoder is ready. Then the video begins nevertheless, and grows next.
+        let running = self.area();
+        let shrinks = |area: &Rect| running.is_some_and(|it| it.contains(area));
+        let fits =
+            |area: &Rect| area.is_near(&wanted.area, 0) && shrinks(area) == shrinks(&wanted.area);
+        let old = self.starting.take_if(|it| !fits(&it.area));
         self.over.push((None, old));
         let Some(starting) = self.starting.take() else {
-            self.starting = Some(Starting::new(wanted, now.speed)?);
+            self.starting = Some(Starting::new(wanted.area, now.speed)?);
             return Ok(());
         };
-        let certain = self.running.is_some() || motion.area(now.time).is_some();
-        let made = certain.then(|| starting.encoder.try_recv());
+        let made = wanted.certain.then(|| starting.encoder.try_recv());
         match made {
             None | Some(Err(TryRecvError::Empty)) => self.starting = Some(starting),
             Some(Err(TryRecvError::Disconnected)) => bail!("making a video encoder has crashed"),
             Some(Ok(encoder)) => {
                 let encoder = encoder?;
                 let area = starting.area;
-                info!(?area, speed_kb = now.speed / 1000, "a video begins");
+                info!(?area, before = ?running, speed_kb = now.speed / 1000, "a video begins");
                 let new = Running {
                     area,
                     encoder,
@@ -151,6 +159,11 @@ impl Film {
             }
         }
         Ok(())
+    }
+
+    /// The encoder has failed a moment ago.
+    fn is_paused(&self, now: f64) -> bool {
+        self.pause.is_some_and(|(until, _)| now < until)
     }
 
     /// Everything is exact for a while.
@@ -227,15 +240,6 @@ fn bits(bytes_per_second: f64) -> u64 {
     (bytes_per_second * 8.0) as u64
 }
 
-/// Whether `new` reaches out of `old`, or needs less than half of it.
-fn is_elsewhere(new: &Rect, old: &Rect) -> bool {
-    let inside = new.x >= old.x
-        && new.y >= old.y
-        && new.x + new.width <= old.x + old.width
-        && new.y + new.height <= old.y + old.height;
-    !inside || new.width * new.height * 2 < old.width * old.height
-}
-
 #[cfg(test)]
 mod tests {
     use engine::Dirty;
@@ -250,14 +254,13 @@ mod tests {
         height: 512,
     };
 
-    /// Something moves in [`AREA`] until it should be a video. Returns when that is.
+    /// Something moves in [`AREA`] until it should be a video, because the viewer shows nothing of it. Returns when that is.
     fn moving(motion: &mut Motion) -> f64 {
         let mut time = 0.0;
-        while motion.area(time).is_none() {
+        while !motion.starts(false, time).is_some_and(|it| it.certain) {
             time += 1.0 / 30.0;
             assert!(time < 1.0, "no area for a video");
-            motion.changed(&Dirty::In(vec![AREA]), time);
-            motion.sent(true, time);
+            motion.changed(&Dirty::In(vec![AREA]), 0.0, time);
         }
         time
     }
@@ -278,15 +281,14 @@ mod tests {
             });
             film.pause = film.pause.map(|(_, seconds)| (time, seconds));
             for _ in 0..2 {
-                film.direct(&Now { time, speed }, &motion, |_| 1_000_000);
+                film.direct(&Now { time, speed }, &motion);
                 assert_eq!(film.pause, Some((time + seconds, seconds)));
                 assert!(film.starting.is_none() && film.area().is_none());
             }
         }
-        // Then it tries again.
-        film.pause = Some((time, 4.0));
-        film.direct(&Now { time, speed }, &motion, |_| 1_000_000);
-        assert!(film.starting.is_some());
+        // Then it may try again.
+        assert!(film.is_paused(time + 3.9));
+        assert!(!film.is_paused(time + 4.0));
     }
 
     /// The viewer may say any speed. `Encoder` keeps to what a video needs.

@@ -39,8 +39,13 @@ impl Rect {
             && near(self.y, self.height, other.y, other.height)
     }
 
+    /// Whether all of `other` lies in it.
+    pub fn contains(&self, other: &Self) -> bool {
+        self.around(other) == *self
+    }
+
     /// The smallest area with both in it.
-    fn around(&self, other: &Self) -> Self {
+    pub(crate) fn around(&self, other: &Self) -> Self {
         let (x, y) = (self.x.min(other.x), self.y.min(other.y));
         let right = (self.x + self.width).max(other.x + other.width);
         let bottom = (self.y + self.height).max(other.y + other.height);
@@ -237,6 +242,16 @@ impl Grid {
             }
         }
         areas
+    }
+
+    /// The whole picture.
+    pub fn all(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        }
     }
 
     /// Marks the tiles that `area` touches.

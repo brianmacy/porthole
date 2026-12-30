@@ -7,6 +7,8 @@ use engine::{Dirty, Frame, Rect};
 use proto::Size;
 use rd_agent::Picture;
 
+use crate::window::{self, WINDOW};
+
 const PIXEL: usize = 4;
 const BACKGROUND: [u8; PIXEL] = [30, 30, 30, 255];
 /// A letter, in pixels.
@@ -110,6 +112,15 @@ pub struct Screen {
     shots: Vec<Arc<Vec<u8>>>,
     /// Changed since the last of them.
     dirty: Dirty,
+    /// Shown instead of the text once it is dragged.
+    desk: Option<Desk>,
+}
+
+/// A window over a background.
+struct Desk {
+    behind: Vec<u8>,
+    window: Vec<u8>,
+    at: (usize, usize),
 }
 
 impl Screen {
@@ -126,6 +137,7 @@ impl Screen {
             number: 0,
             shots: (0..6).map(|_| Arc::new(vec![0; bytes])).collect(),
             dirty: Dirty::Anywhere,
+            desk: None,
         };
         screen.draw(EDGE..size.height() - EDGE);
         screen
@@ -231,6 +243,43 @@ impl Screen {
         let last = self.pixels.len() - PIXEL;
         self.pixels[last..].copy_from_slice(&number);
         self.number
+    }
+
+    /// The window goes to this place.
+    pub fn drag(&mut self, to: (usize, usize)) {
+        let size = (self.size.width(), self.size.height());
+        let desk = self.desk.get_or_insert_with(|| {
+            let behind = window::picture(size, 0, false);
+            self.pixels.copy_from_slice(&behind);
+            self.dirty = Dirty::Anywhere;
+            Desk {
+                behind,
+                window: window::picture(WINDOW, 5_000, true),
+                at: to,
+            }
+        });
+        let area = |(x, y)| Rect {
+            x,
+            y,
+            width: WINDOW.0,
+            height: WINDOW.1,
+        };
+        let (row, wide) = (size.0 * PIXEL, WINDOW.0 * PIXEL);
+        let start = |(x, y): (usize, usize), line: usize| (y + line) * row + x * PIXEL;
+        for line in 0..WINDOW.1 {
+            let old = start(desk.at, line)..start(desk.at, line) + wide;
+            self.pixels[old.clone()].copy_from_slice(&desk.behind[old]);
+        }
+        for (line, pixels) in desk.window.chunks(wide).enumerate() {
+            self.pixels[start(to, line)..][..wide].copy_from_slice(pixels);
+        }
+        let from = std::mem::replace(&mut desk.at, to);
+        self.dirty.add(Dirty::In(vec![area(from), area(to)]));
+    }
+
+    /// All of it, row by row.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
     }
 
     /// Where a video of this size shows its number: in its first tile and its last whole one.

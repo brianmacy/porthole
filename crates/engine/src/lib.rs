@@ -10,7 +10,7 @@ mod pointer;
 mod update;
 
 pub use flow::{Arrivals, Flow};
-pub use motion::Motion;
+pub use motion::{Motion, Wanted};
 pub use picture::{Dirty, Frame, Picture, Rect};
 pub use pointer::{pack, unpack};
 pub use update::{Error, Receiver, Sender, Sent};
