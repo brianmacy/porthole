@@ -39,12 +39,13 @@ impl Batch {
         }
     }
 
+    #[cfg(test)]
     fn datagrams(&self) -> impl Iterator<Item = &[u8]> {
         self.contents.chunks(self.each.max(1))
     }
 }
 
-/// How many datagrams quinn may hand over at once. It never does with more than this.
+/// How many datagrams quinn may hand over at once, which is never more than this, and how many the node may.
 const AT_ONCE: usize = 10;
 
 /// How many datagrams of one address wait while it is looked up. The first flight of a QUIC connection has fewer.
@@ -89,6 +90,8 @@ impl Door {
                 admitted
             }
             Known::No => {
+                // It may wait for long, and would keep the memory of all that came with it.
+                let datagram = (datagram.0, Bytes::copy_from_slice(&datagram.1));
                 self.look_up(ip, Some(datagram));
                 return true;
             }
@@ -142,23 +145,24 @@ impl TailnetSocket {
         let sender = socket.clone();
         tokio::spawn(async move {
             while let Some(batch) = to_send.recv().await {
-                for datagram in batch.datagrams() {
-                    match sender.send_to(batch.to, datagram).await {
-                        Ok(()) => {}
-                        // Only this one cannot be sent. The others can.
-                        Err(e @ Error::BadRequest(_)) => warn!(to = %batch.to, "not sent: {e}"),
-                        Err(e) => return error!(%address, "sending failed: {e}"),
-                    }
+                let Batch { to, contents, each } = batch;
+                match sender.send_many(to, contents, each).await {
+                    Ok(()) => {}
+                    // Only this one cannot be sent. The others can.
+                    Err(e @ Error::BadRequest(_)) => warn!(%to, "not sent: {e}"),
+                    Err(e) => return error!(%address, "sending failed: {e}"),
                 }
             }
         });
         let door = Door::new(gate, received);
         tokio::spawn(async move {
             loop {
-                match socket.recv_from_bytes().await {
-                    Ok(datagram) => {
-                        if !door.pass(datagram).await {
-                            return;
+                match socket.recv_many(AT_ONCE).await {
+                    Ok(datagrams) => {
+                        for datagram in datagrams {
+                            if !door.pass(datagram).await {
+                                return;
+                            }
                         }
                     }
                     Err(e) => return error!(%address, "receiving failed: {e}"),
@@ -349,6 +353,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_waits_keeps_no_other_memory() {
+        let (door, _incoming) = door(Arc::new(Notify::new()));
+        let whole = Bytes::from(vec![7; 100]);
+        assert!(door.pass((from(1), whole.slice(..10))).await);
+        assert_eq!(door.held()[&from(1).ip()].len(), 1);
+        assert!(whole.is_unique());
+    }
+
+    #[tokio::test]
     async fn what_cannot_be_answered_is_not_heard() {
         let (door, mut incoming) = door(Arc::new(Notify::new()));
         door.gate.look_up(from(2).ip()).await;
@@ -411,7 +424,13 @@ mod tests {
 
     /// Our socket at [`HOST`] on a real network stack, and what is at the other end of that.
     async fn on_a_stack() -> (TailnetSocket, WakingPipe) {
-        let (mut stack, network) = piped(netcore::Config::default());
+        // As in config/daemon.yaml.
+        let config = netcore::Config {
+            udp_buffer_size: 1 << 20,
+            udp_message_count: 1024,
+            ..netcore::Config::default()
+        };
+        let (mut stack, network) = piped(config);
         let channel = stack.command_channel();
         tokio::spawn(async move { stack.run_tokio().await });
         channel.set_ips([HOST.ip()]).await.unwrap();
@@ -449,6 +468,59 @@ mod tests {
             socket.try_send(&transmit).unwrap();
         }
         assert!(hears(&mut network, 4500).await);
+    }
+
+    /// More than the node's buffer has room for at a time, and each batch ends with a shorter one.
+    #[tokio::test]
+    async fn batches_pass_the_node_whole_and_in_order() {
+        const BATCHES: u8 = 200;
+        let (socket, network) = on_a_stack().await;
+        let WakingPipe { mut rx, tx } = network;
+        let send = async {
+            for number in 0..BATCHES {
+                let transmit = Transmit {
+                    destination: from(2),
+                    ecn: None,
+                    contents: &[number; 1000 * (AT_ONCE - 1) + 10],
+                    segment_size: Some(1000),
+                    src_ip: None,
+                };
+                while let Err(e) = socket.try_send(&transmit) {
+                    assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let hear = async {
+            for number in 0..BATCHES {
+                for place in 1..=AT_ONCE {
+                    let packet = timeout(SOON, rx.recv_async()).await.unwrap().unwrap();
+                    let length = if place == AT_ONCE { 10 } else { 1000 };
+                    assert_eq!(packet.as_ref()[28..], vec![number; length]);
+                }
+            }
+        };
+        tokio::join!(send, hear);
+        // The other way.
+        let mut buffer = [0; 2000];
+        let mut next = async || {
+            let mut meta = [RecvMeta::default()];
+            let next = std::future::poll_fn(|cx| {
+                socket.poll_recv(cx, &mut [IoSliceMut::new(&mut buffer)], &mut meta)
+            });
+            assert_eq!(timeout(SOON, next).await.unwrap().unwrap(), 1);
+            assert_eq!(meta[0].addr, from(2));
+            buffer[..meta[0].len].to_vec()
+        };
+        // Few wait until it is known who may be heard.
+        tx.send_async(&packet(from(2), b"hello")).await;
+        assert_eq!(next().await, b"hello");
+        for number in 0..BATCHES {
+            tx.send_async(&packet(from(2), &[number; 1000])).await;
+        }
+        for number in 0..BATCHES {
+            assert_eq!(next().await, [number; 1000]);
+        }
     }
 
     /// The same from outside, with QUIC, which answers whoever speaks another version of it.
