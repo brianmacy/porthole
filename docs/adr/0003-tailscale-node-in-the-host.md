@@ -141,8 +141,13 @@ through, and splits what is larger in two before it encrypts it. Porthole's QUIC
 becomes two. A path that loses packets of 1280 bytes too is left for DERP, as long as DERP delivers. The fork's tests for this use links that they make up. A test
 with real routers runs only on Linux.
 
-This helps only what the host sends. The viewer's Mac uses Tailscale's own app, which does not look for such paths. By the fork's notes, large packets from it that
-are not TCP are still lost there, and the viewer's QUIC packets can be such. So Porthole may still not work on a path like that. Not tried.
+Each side does this only for what it sends itself, so it depends on what the viewer's Mac uses:
+
+- **Taillight 0.1.10 or later** has the same version of the fork. It treats every packet of the Mac like this, QUIC's as well as TCP's, so both directions fit.
+- **Tailscale's own app** does not look for such paths. By the fork's notes, large packets from it that are not TCP are still lost there, and the viewer's QUIC
+  packets can be such. So Porthole may still not work on a path like that.
+
+This is from the fork's code. Its tests split single UDP packets and put them together again, but send no large ones over such a path. Porthole was not tried on one.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:
