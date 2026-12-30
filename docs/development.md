@@ -125,6 +125,7 @@ settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.ya
 ```bash
 cargo bench -p bench                  # everything, best with nothing else running
 cargo bench -p bench -- busy lossy    # only some parts: here, busy, away, lossy, texts, files, losses, slower
+cargo bench -p bench --bench update   # only finding and compressing what has changed, for several kinds of changes
 cargo test -p bench --test limits     # what a session may cost, also in CI
 ```
 

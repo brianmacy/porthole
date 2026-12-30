@@ -47,11 +47,20 @@ use tokio::{
 };
 
 use crate::road::Speed;
-use crate::screen::{Screen, Seen, Shot};
-pub use crate::{drag::Drag, road::Road, screen::Change};
+use crate::screen::{Seen, Shot};
+pub use crate::{
+    drag::Drag,
+    road::Road,
+    screen::{Change, Screen},
+};
 
 #[global_allocator]
 static HEAP: Counted = Counted::new();
+
+/// How many blocks of memory this program has asked for until now, and how many bytes.
+pub fn memory() -> (u64, u64) {
+    HEAP.handed_out()
+}
 
 /// Anything that takes longer than this has failed.
 const PATIENCE: Duration = Duration::from_secs(20);

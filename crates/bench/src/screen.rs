@@ -245,6 +245,26 @@ impl Screen {
         self.number
     }
 
+    /// Every pixel is another one, as in a photo with much detail.
+    pub fn noise(&mut self) {
+        self.number += 1;
+        let start = self.number as usize * self.pixels.len();
+        for (index, pixel) in self
+            .pixels
+            .as_chunks_mut::<PIXEL>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let [red, green, blue, ..] = scramble(start + index).to_le_bytes();
+            // The lower bits of a camera are noise, the upper ones a picture.
+            let shade = (index / 4096) as u8;
+            let color = [red, green, blue].map(|it| shade.wrapping_add(it % 32));
+            pixel[..3].copy_from_slice(&color);
+        }
+        self.dirty = Dirty::Anywhere;
+    }
+
     /// The window goes to this place.
     pub fn drag(&mut self, to: (usize, usize)) {
         let size = (self.size.width(), self.size.height());
