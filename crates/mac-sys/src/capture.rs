@@ -131,11 +131,16 @@ impl Captured {
     }
 }
 
-/// Lets `use_pixels` look at `buffer`, which has 4 bytes for each pixel, without copying it.
+/// Lets `use_pixels` look at `buffer` without copying it. Fails unless it is as [`Pixels`] says: a decoded one may not be.
 pub(crate) fn read<T>(
     buffer: &cv::CVPixelBuffer,
     use_pixels: impl FnOnce(Pixels<'_>) -> T,
 ) -> Result<T> {
+    let format = cv::CVPixelBufferGetPixelFormatType(buffer);
+    ensure!(
+        format == cv::kCVPixelFormatType_32BGRA && cv::CVPixelBufferGetPlaneCount(buffer) == 0,
+        "a picture has another format: {format:#x}"
+    );
     let flags = cv::CVPixelBufferLockFlags::ReadOnly;
     // SAFETY: `buffer` is a valid pixel buffer; the matching unlock is below.
     let locked = unsafe { cv::CVPixelBufferLockBaseAddress(buffer, flags) };
@@ -146,10 +151,11 @@ pub(crate) fn read<T>(
     let base: *mut c_void = cv::CVPixelBufferGetBaseAddress(buffer);
     let result = NonNull::new(base.cast::<u8>())
         .filter(|_| stride >= width * 4)
+        .filter(|_| cv::CVPixelBufferGetDataSize(buffer) >= stride * height)
         .context("the picture has no readable pixels")
         .map(|base| {
-            // SAFETY: a locked, single-plane buffer spans `stride * height` readable bytes, and nothing
-            // writes to it while we hold the read lock.
+            // SAFETY: a locked buffer without planes spans its data size, at least `stride * height` readable bytes, and
+            // nothing writes to it while we hold the read lock.
             let bytes = unsafe { slice::from_raw_parts(base.as_ptr(), stride * height) };
             use_pixels(Pixels {
                 bytes,

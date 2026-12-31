@@ -701,6 +701,45 @@ mod tests {
         sum.unwrap() as f64 / sent.len() as f64
     }
 
+    /// An empty picture, made as the decoder makes its own.
+    fn empty(format: u32, (width, height): (usize, usize)) -> Decoded {
+        let mut buffer = ptr::null_mut();
+        // SAFETY: an immutable constant and arguments of the declared types.
+        unsafe {
+            let attributes = dictionary(&[(cv::kCVPixelBufferMetalCompatibilityKey, yes())]);
+            let status = cv::CVPixelBufferCreate(
+                None,
+                width,
+                height,
+                format,
+                Some(&attributes),
+                NonNull::from(&mut buffer),
+            );
+            assert_eq!(status, 0, "make a picture");
+            Decoded(owned(buffer).unwrap())
+        }
+    }
+
+    /// The format follows from what the other side sends, so it may be wrong although we have asked for this one.
+    #[test]
+    fn only_pictures_in_our_format_are_read() {
+        for size in [SIZE, (642, 402), (1280, 768), (2560, 1600), (5120, 2880)] {
+            let picture = empty(cv::kCVPixelFormatType_32BGRA, size);
+            let read = picture.read(|it| (it.width, it.height, it.bytes.len() / it.stride));
+            assert_eq!(read.unwrap(), (size.0, size.1, size.1));
+        }
+        for format in [
+            cv::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            // These have at least as many bytes for each pixel as ours.
+            cv::kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
+            cv::kCVPixelFormatType_64ARGB,
+            cv::kCVPixelFormatType_32ARGB,
+        ] {
+            let read = empty(format, SIZE).read(|_| ());
+            assert!(read.is_err(), "{format:#x} was read");
+        }
+    }
+
     /// Not every Mac that tests has the hardware.
     fn encoder(speed: u64) -> Option<Encoder> {
         Encoder::new(SIZE.0, SIZE.1, speed)
