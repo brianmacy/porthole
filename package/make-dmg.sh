@@ -17,7 +17,8 @@ FOLDER=$(mktemp -d)
 trap 'rm -rf "$FOLDER"' EXIT
 # ditto keeps the signature and the stapled ticket as they are. dmgbuild copies with ditto too.
 ditto "$APP" "$FOLDER/$VIEWER_NAME.app"
-cargo run --release -q --manifest-path "$HERE/../Cargo.toml" -p mac-sys --example disk-image-background -- "$SETTINGS" "$FOLDER"
+# Built by build.sh. Not here, where a release has its certificate at hand.
+"$HERE/../target/release/examples/disk-image-background" "$SETTINGS" "$FOLDER"
 rm -f "$DMG"
 # What disk-image.json names, dmgbuild looks for in the folder it runs in.
 (cd "$FOLDER" && "${DMGBUILD:-dmgbuild}" -s "$SETTINGS" "$VIEWER_NAME" "$DMG")

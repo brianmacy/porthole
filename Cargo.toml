@@ -6,7 +6,7 @@ exclude = ["forks", "fuzz"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.14"
+version = "0.1.15"
 publish = false
 license = "Apache-2.0"
 
@@ -65,11 +65,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.0.0"
 serde_json = "1.0"
-tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.39" }
+tailscale = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.40" }
 # Parts of it, at the same tag. Named only for tests and for a feature of ours.
-ts_control = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.39" }
-ts_netstack_smoltcp = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.39" }
-ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.39" }
+ts_control = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.40" }
+ts_netstack_smoltcp = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.40" }
+ts_runtime = { version = "0.8.0", git = "https://github.com/brianmacy/tailscale-rs", tag = "0.8.0+brianmacy.40" }
 tokio = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

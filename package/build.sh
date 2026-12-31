@@ -26,6 +26,8 @@ fi
 
 # Without `bench`, whose feature of the daemon would be on here too.
 cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
+# These draw the app's icon and what make-dmg.sh shows.
+cargo build --release -p mac-sys --example icon --example disk-image-background --locked
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
@@ -50,7 +52,7 @@ cp config/viewer.yaml "$VIEWER/Contents/Resources/"
 ICONS=target/Porthole.iconset
 rm -rf "$ICONS"
 mkdir "$ICONS"
-cargo run --release -q -p mac-sys --example icon -- "$ICONS"
+target/release/examples/icon "$ICONS"
 iconutil --convert icns --output "$VIEWER/Contents/Resources/Porthole.icns" "$ICONS"
 # The blue of buttons and switches, unless the user has chosen a color in System Settings.
 package/compile-assets.sh "$VIEWER/Contents/Resources"
