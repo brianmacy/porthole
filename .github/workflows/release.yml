@@ -63,7 +63,7 @@ jobs:
       - name: Build
         run: |
           cargo build --release --workspace --exclude bench --locked --features "$FEATURES"
-          cargo build --release -p mac-sys --example icon --locked
+          cargo build --release -p mac-sys --example icon --example disk-image-background --locked
 
       # Also before the certificate: only these exact files, and nothing that is built here.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
