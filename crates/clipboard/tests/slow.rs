@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, KNOWN};
+use clipboard::{Clipboard, Connection, KNOWN};
 use dispatch2::run_on_main;
 use mac_sys::{app, clipboard::Clipboard as Board};
 use proto::{Clipboard as Message, Contents, Secret};
@@ -27,7 +27,10 @@ fn main() -> Result<()> {
             .and_then(|runtime| {
                 runtime.block_on(async {
                     test(|it| it).await.context("on this macOS")?;
-                    test(Board::that_cannot_tell).await.context("on macOS 26")
+                    test(Board::that_cannot_tell).await.context("on macOS 26")?;
+                    closed_while_it_opens()
+                        .await
+                        .context("closed while it opens")
                 })
             });
         if let Err(e) = &result {
@@ -169,5 +172,37 @@ async fn test(on: fn(Board) -> Board) -> Result<()> {
     let pasted = paste.join().expect("pasting has crashed")?;
     ensure!(*pasted == "the last", "something else was pasted");
     println!("nothing waits but a paste");
+    Ok(())
+}
+
+/// Nobody opens it again after that, so it has to stay closed. On macOS 26, where even its number comes from the main thread.
+async fn closed_while_it_opens() -> Result<()> {
+    let name = format!("porthole-test-{}-closed", process::id());
+    let board = Board::named(&name).that_cannot_tell();
+    let clipboard = Clipboard::new(Board::named(&name).that_cannot_tell(), false);
+    let (connection, mut messages, _bulk) = clipboard.connect();
+    board.copy("mine", false)?;
+    hold_up(BUSY);
+    connection.open(true);
+    // By then it waits for the main thread.
+    tokio::time::sleep(BUSY / 4).await;
+    ensure!(!connection.is_settled(), "it did not wait");
+    connection.close();
+    let done = async |connection: &Connection| {
+        while !connection.is_settled() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    done(&connection).await;
+    connection.poll(true);
+    done(&connection).await;
+    let told = messages.try_recv();
+    ensure!(told.is_err(), "the other side was told: {told:?}");
+    // It would have been, if it were open.
+    connection.open(true);
+    connection.look();
+    done(&connection).await;
+    let told = messages.try_recv();
+    ensure!(matches!(told, Ok(Message::Offer { .. })), "{told:?}");
     Ok(())
 }

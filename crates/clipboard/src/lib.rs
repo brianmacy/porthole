@@ -1212,10 +1212,15 @@ impl Connection {
 
     /// From now on both sides may use each other's clipboard. With `current`, that includes what is on ours already.
     pub fn open(&self, current: bool) {
+        let era = self.0.state().era;
         self.later(Kind::Other, move |clipboard| {
             let _turn = clipboard.turn();
             let number = clipboard.board.number()?;
             let mut state = clipboard.state();
+            // Closed while this waited. Nobody would close it again.
+            if state.era != era {
+                return Ok(());
+            }
             state.seen = (!current).then_some((number, None));
             state.offered = None;
             state.open = true;
