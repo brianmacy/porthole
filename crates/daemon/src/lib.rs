@@ -100,12 +100,15 @@ async fn obey() -> Result<()> {
 }
 
 /// The Tailscale node runs in tasks of its own. If one of them fails, the others go on without it, and nobody can connect
-/// any more. Ending the program is better, because launchd starts it again.
+/// any more. Ending the program is better, because launchd starts it again. Only the node's network stack is started again by the node
+/// itself, a few times, so that a visitor stays connected.
 fn end_with_any_panic() {
     let report = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         report(info);
-        process::exit(1);
+        if !tailnet::node_survives_panic() {
+            process::exit(1);
+        }
     }));
 }
 
@@ -258,8 +261,17 @@ async fn serve_screen(config: &Config, tailnet: &Tailnet, visits: Visits) -> Res
 mod tests {
     use std::{
         cell::Cell,
+        fmt::Debug,
         io::{BufRead, BufReader},
         path::Path,
+    };
+
+    use tailscale::{Device, testing::TestControl};
+    use tokio::time::timeout;
+    use tracing::{
+        Event, Metadata, Subscriber,
+        field::{Field, Visit},
+        span,
     };
 
     use super::*;
@@ -321,6 +333,17 @@ mod tests {
         assert_eq!(status.code(), Some(1));
     }
 
+    /// The node starts a new network stack three times, and the program goes on. The fourth crash ends it.
+    #[test]
+    fn only_the_last_crash_of_the_network_stack_ends_the_program() {
+        let mut command = own_process("tests::crashes_in_the_network_stack");
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let said = String::from_utf8(output.stdout).unwrap();
+        let survived = said.lines().filter(|line| line.contains("goes on"));
+        assert_eq!(survived.count(), 3, "{said}");
+    }
+
     #[test]
     fn launchd_ends_the_program_in_an_orderly_way() {
         let mut command = own_process("tests::runs_until_launchd_ends_it");
@@ -362,5 +385,71 @@ mod tests {
     async fn crashes_in_a_task() {
         end_with_any_panic();
         let _ = tokio::spawn(async { panic!("on purpose") }).await;
+    }
+
+    /// The network stack panics when it is asked for this port.
+    const PANICS: u16 = 4242;
+
+    /// Panics in the middle of the network stack's own code, where that tells which command it handles.
+    struct PanicInStack;
+
+    impl Subscriber for PanicInStack {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target().starts_with("ts_netstack_smoltcp")
+        }
+
+        fn new_span(&self, span: &span::Attributes<'_>) -> span::Id {
+            struct Port;
+            impl Visit for Port {
+                fn record_debug(&mut self, _: &Field, value: &dyn Debug) {
+                    let port = format!(":{PANICS}");
+                    assert!(!format!("{value:?}").contains(&port), "on purpose");
+                }
+            }
+            span.record(&mut Port);
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, _: &Event<'_>) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "ends the whole program, and is started by the test above"]
+    async fn crashes_in_the_network_stack() {
+        const SOON: Duration = Duration::from_secs(10);
+        tracing::subscriber::set_global_default(PanicInStack).unwrap();
+        end_with_any_panic();
+        let control = TestControl::start().await;
+        let settings = tailscale::Config {
+            control_server_url: control.url.clone(),
+            ..tailscale::Config::default()
+        };
+        let device = Device::new(&settings, None).await.unwrap();
+        let connected = control.wait_for(|requests| requests.streams == 1);
+        timeout(SOON, connected).await.unwrap();
+        let keys = tailscale::keys::NodeState::from(&settings.key_state);
+        let addresses = ["100.64.0.1/32"];
+        control.send(&serde_json::json!({"Node": {
+            "ID": 1,
+            "StableID": "n1",
+            "Name": "mini.example.ts.net.",
+            "User": 1,
+            "Key": keys.node_keys.public,
+            "Addresses": addresses,
+            "AllowedIPs": addresses,
+        }}));
+        let ip = timeout(SOON, device.ipv4_addr()).await.unwrap().unwrap();
+        for _ in 0..4 {
+            let crash = timeout(SOON, device.udp_bind((ip, PANICS).into())).await;
+            assert!(crash.unwrap().is_err());
+            // One that still reaches the old stack fails with it.
+            let next = async { while device.udp_bind((ip, 4500).into()).await.is_err() {} };
+            timeout(SOON, next).await.unwrap();
+            println!("the program goes on");
+        }
     }
 }

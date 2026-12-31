@@ -580,7 +580,9 @@ dependencies = [
  "proto",
  "quinn",
  "serde",
+ "serde_json",
  "tailnet",
+ "tailscale",
  "tokio",
  "tracing",
 ]

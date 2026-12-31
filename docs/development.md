@@ -182,11 +182,12 @@ Taillight's extension.
 | `cargo test -p viewer -- --ignored --nocapture` (`tailnet::tests::lists_the_tailnet`) | the Tailscale app on this Mac, signed in | not run: a runner has no tailnet |
 | Porthole built with `FEATURES=viewer/taillight package/build.sh`, opened | Taillight on this Mac, connected, and Tailscale's own app stopped or missing: the list shows the Macs | not run: a runner has no tailnet |
 | `PORTHOLE_DMG=Porthole-VERSION.dmg cargo test -p viewer -- --ignored a_real_release` | a published disk image of Porthole, downloaded. It finds it through `package/test-update-feed.sh`, checks it as a release and installs it in a temporary folder | not run: it would download the release on every run |
-| `crashes_in_a_task` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
+| `crashes_in_a_task`, `crashes_in_the_network_stack` and `runs_until_launchd_ends_it` in `daemon` | nothing; they end the whole program, so other tests start them | run by those tests |
+| `crashes_while_somebody_visits` in `tailnet` | nothing; it needs a process of its own, so another test starts it | run by that test |
 | `crates/clipboard/tests/two_macs.rs` | a login session of a Mac, because it uses macOS's clipboards (named ones that no other program knows) | run, and passes on GitHub's macOS 26 runner, which has a login session. Without one it would fail, not be skipped |
 | `crates/clipboard/tests/universal_clipboard.rs` | a login session too. It runs macOS's own clipboard service inside the test, with Apple's functions for that, and does not touch your clipboard | does nothing there, and prints `NOT TESTED: checked on macOS 27 only`: those functions may differ on GitHub's macOS 26 runner. There `two_macs.rs` checks how Porthole gets along with Universal Clipboard, in the old way only, as macOS 26.7.3 has no `CFPasteboardGetIsGenerationLocalOnly`. If a newer macOS lacks those functions, the test passes and prints `NOT TESTED` too. If it lacks what Porthole's quick way needs, the test checks the old way only, and prints `THE QUICK WAY IS NOT TESTED` with the reason |
 
-Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: the three that are ignored are marked
+Nothing else needs a logged-in user, the clipboard or Tailscale. No test is skipped silently: those that are ignored are marked
 with their reason in the code, and the table above is the list.
 
 ## Checks on GitHub

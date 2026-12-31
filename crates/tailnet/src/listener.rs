@@ -3,21 +3,32 @@
 use std::{future::pending, net::SocketAddr, pin::Pin};
 
 use anyhow::Result;
-use tailscale::netstack::{TcpListener, TcpStream};
-use tracing::warn;
+use tailscale::netstack::{Error, TcpListener, TcpStream};
+use tracing::{error, warn};
 
-use crate::gate::Gate;
+use crate::{gate::Gate, is_gone};
 
 /// Accepts connections from allowed users only, on the node's IPv4 address and, once it has one, its IPv6 address. A Mac that
 /// looks up the node's name gets both, and may try IPv6 first.
 pub struct TailnetListener {
     ipv4: TcpListener,
     ipv6: Ipv6,
+    listen: Listen,
     gate: Gate,
 }
 
 /// Listens, or tells why not.
 pub(crate) type Listening = Pin<Box<dyn Future<Output = Result<TcpListener>> + Send>>;
+
+/// Listens on the node's address of this family.
+pub(crate) type Listen = Box<dyn Fn(Family) -> Listening + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Family {
+    Ipv4,
+    /// Waits until the node has such an address, if need be forever.
+    Ipv6,
+}
 
 /// The node may never have such an address, and IPv4 does not wait for it.
 enum Ipv6 {
@@ -28,7 +39,7 @@ enum Ipv6 {
 
 impl Ipv6 {
     /// Like the listener's own, but waits forever without one. Loses nothing if it is dropped.
-    async fn accept(&mut self) -> Result<TcpStream> {
+    async fn accept(&mut self) -> Result<TcpStream, Error> {
         if let Self::Waiting(listening) = self {
             *self = match listening.await {
                 Ok(listener) => Self::Listening(listener),
@@ -39,24 +50,40 @@ impl Ipv6 {
             };
         }
         match self {
-            Self::Listening(listener) => Ok(listener.accept().await?),
+            Self::Listening(listener) => listener.accept().await,
             _ => pending().await,
         }
     }
 }
 
 impl TailnetListener {
-    pub(crate) fn new(ipv4: TcpListener, ipv6: Listening, gate: Gate) -> Self {
-        let ipv6 = Ipv6::Waiting(ipv6);
-        Self { ipv4, ipv6, gate }
+    /// Fails if it cannot listen over IPv4.
+    pub(crate) async fn new(listen: Listen, gate: Gate) -> Result<Self> {
+        Ok(Self {
+            ipv4: listen(Family::Ipv4).await?,
+            ipv6: Ipv6::Waiting(listen(Family::Ipv6)),
+            listen,
+            gate,
+        })
     }
 
-    /// Waits for the next connection. Closes those from anybody else.
+    /// Waits for the next connection. Closes those from anybody else. If the node's network stack ends, and all connections with
+    /// it, this listens on the new one.
     pub async fn accept(&mut self) -> Result<(TcpStream, SocketAddr)> {
         loop {
             let stream = tokio::select! {
-                stream = self.ipv4.accept() => stream?,
-                stream = self.ipv6.accept() => stream?,
+                stream = self.ipv4.accept() => stream,
+                stream = self.ipv6.accept() => stream,
+            };
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(e) if is_gone(&e) => {
+                    error!("the node's network stack has ended; listening on a new one");
+                    self.ipv4 = (self.listen)(Family::Ipv4).await?;
+                    self.ipv6 = Ipv6::Waiting((self.listen)(Family::Ipv6));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
             };
             let from = stream.remote_addr();
             if self.gate.look_up(from.ip()).await {
@@ -154,12 +181,20 @@ mod tests {
         let channel = stack.command_channel();
         let stack = tokio::spawn(async move { stack.run_tokio().await });
         channel.set_ips([HOST.into()]).await.unwrap();
-        let ipv4 = channel.tcp_listen((HOST, SSH).into()).await.unwrap();
+        let listen: Listen = Box::new(move |family| {
+            let channel = channel.clone();
+            Box::pin(async move {
+                match family {
+                    Family::Ipv4 => Ok(channel.tcp_listen((HOST, SSH).into()).await?),
+                    Family::Ipv6 => pending().await,
+                }
+            })
+        });
         let gate = Gate::new(
             Box::new(|_| Box::pin(async { Ok(Some("alice@example.com".to_owned())) })),
             vec!["alice@example.com".to_owned()],
         );
-        let mut listener = TailnetListener::new(ipv4, Box::pin(pending()), gate);
+        let mut listener = TailnetListener::new(listen, gate).await.unwrap();
         let serve = async {
             let next = connect(&mut network, 5000).await;
             let _first = listener.accept().await.unwrap();

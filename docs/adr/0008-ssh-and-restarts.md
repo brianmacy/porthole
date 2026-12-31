@@ -19,7 +19,8 @@
 6. **Automatic updates of macOS stay on** (the owner, 2026-12-14). The service has to cope with them.
 7. **SSH is the last thing to fail.** It needs only `choices.yaml`, `daemon.yaml` and the node's own key. If anything that the screen
    needs fails, the service reports it and tries again every 10 s. If the node itself crashes, the service ends, and launchd starts it
-   again.
+   again. If only the node's network stack crashes, the service listens again on a new one, up to three times
+   ([ADR 0003](0003-tailscale-node-in-the-host.md#when-the-network-stack-crashes)).
 8. **If there is no room, a new connection closes the one that has been silent the longest, even another device's** (decided
    2026-12-27, issues 74 and 87). It must have been silent for 3 minutes. [Below](#why-a-new-connection-may-close-a-silent-one) is why.
 
