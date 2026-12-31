@@ -12,13 +12,24 @@ IDENTITY=${3:-Developer ID Application}
 TIMESTAMP=(--timestamp=none)
 [[ -z ${SECURE_TIMESTAMP:-} ]] || TIMESTAMP=(--timestamp)
 SETTINGS=$HERE/disk-image.json
+# Built by build.sh. Not here, where a release has its certificate at hand.
+MAC_SYS=$HERE/../crates/mac-sys
+DRAW=$HERE/../target/release/examples/disk-image-background
+if [[ ! -x $DRAW ]]; then
+    echo "$DRAW is missing. Run package/build.sh first." >&2
+    exit 1
+fi
+NEWER=$(find "$MAC_SYS/Cargo.toml" "$MAC_SYS/src" "$MAC_SYS/examples/disk-image-background.rs" -type f -newer "$DRAW")
+if [[ -n $NEWER ]]; then
+    printf '%s is older than its source. Run package/build.sh first. Newer:\n%s\n' "$DRAW" "$NEWER" >&2
+    exit 1
+fi
 
 FOLDER=$(mktemp -d)
 trap 'rm -rf "$FOLDER"' EXIT
 # ditto keeps the signature and the stapled ticket as they are. dmgbuild copies with ditto too.
 ditto "$APP" "$FOLDER/$VIEWER_NAME.app"
-# Built by build.sh. Not here, where a release has its certificate at hand.
-"$HERE/../target/release/examples/disk-image-background" "$SETTINGS" "$FOLDER"
+"$DRAW" "$SETTINGS" "$FOLDER"
 rm -f "$DMG"
 # What disk-image.json names, dmgbuild looks for in the folder it runs in.
 (cd "$FOLDER" && "${DMGBUILD:-dmgbuild}" -s "$SETTINGS" "$VIEWER_NAME" "$DMG")
