@@ -134,7 +134,20 @@ Most of these come from a review of `0.8.0+brianmacy.1` that the user had made o
 it. On the mini, the official client made 2112 connections in four minutes without a failure, and its direct path was never given up
 by mistake. Not tried with real devices: a path that dies, an expired device, and a path with small packets. The fork's tests for the
 first two pass on a Mac (`0.8.0+brianmacy.37`, 2026-12-30): a dead path is given up, a lost one is replaced at once, a short loss changes nothing, and an expired
-device is left out, also if Tailscale's server does not tell. That version has no test for a path with small packets.
+device is left out, also if Tailscale's server does not tell.
+
+Since `0.8.0+brianmacy.39` the node notices within seconds when a path loses full packets without a word. It keeps the path as long as packets of 1280 bytes get
+through, and splits what is larger in two before it encrypts it. Porthole's QUIC packets are always 1252 bytes, which makes full packets, so on such a path each
+becomes two. A path that loses packets of 1280 bytes too is left for DERP, as long as DERP delivers. The fork's tests for this use links that they make up. A test
+with real routers runs only on Linux.
+
+Each side does this only for what it sends itself, so it depends on what the viewer's Mac uses:
+
+- **Taillight 0.1.10 or later** has the same version of the fork. It treats every packet of the Mac like this, QUIC's as well as TCP's, so both directions fit.
+- **Tailscale's own app** does not look for such paths. By the fork's notes, large packets from it that are not TCP are still lost there, and the viewer's QUIC
+  packets can be such. So Porthole may still not work on a path like that.
+
+This is from the fork's code. Its tests split single UDP packets and put them together again, but send no large ones over such a path. Porthole was not tried on one.
 
 The fork notices a flood by its rate, above 128 handshakes per second. wireguard-go looks at the length of its queue, which the fork
 does not have. Measured on the mini, with a program on the same network that sends handshakes of unknown devices for 5 s:

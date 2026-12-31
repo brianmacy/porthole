@@ -314,6 +314,8 @@ mod tests {
             settings.tailnet_lock_dir.as_deref(),
             Some(Path::new("state/tailnet-lock"))
         );
+        // With one, a device that was removed from the tailnet could still connect for up to a day.
+        assert_eq!(settings.kept_netmap_file, None);
         assert_eq!(settings.requested_hostname.as_deref(), Some("mini"));
 
         // What the node really sends, which viewers must understand.

@@ -357,8 +357,8 @@ encrypted packets.
   router had no public address, so nothing was mapped. The use of both lines of the home network was not looked at.
 - Why the first connections after that start failed for 75 s. The bug with restarted peers, fixed in the fork's `0.8.0+brianmacy.15`, fits, but nobody recorded which it was.
 - That the hang on the mini was the one in our replay, and why Tailscale's server did not answer that first update.
-- Registering with Tailscale's server still has no time limit (`0.8.0+brianmacy.38`). If it kept a connection open and never answered, the node would wait.
-  All other requests that the node makes by itself are given up after 30 s.
+- Registering has the same time limit of 30 s as the node's other requests since `0.8.0+brianmacy.39`. After that the node connects again. Before, it would
+  have waited forever for a server that kept the connection open and never answered. The fork's test has such a server. We have not seen it with Tailscale's own.
 - The measurements at home come from the viewer's Mac, not from the mini.
 - Whether the router's rule also looks at the port that a packet comes from. No test could show it, because the inner router had changed that port.
 - The second socket on the same port between two Macs in the fork itself, and over IPv6 with public addresses, which the home does not have.
