@@ -212,22 +212,6 @@ It never happens by itself there, because it cuts off whoever is connected for a
 while you are connected: the window connects again by itself. macOS keeps the service's permissions as long as the new version is
 signed the same way.
 
-### Giving the two permissions again
-
-This is worth doing once on each Mac that others connect to and that was set up with Porthole 0.1.16 or older. macOS may then still
-let a **Porthole Host** from before 0.1.10 see the screen and type, if another program on that Mac starts such an old copy. Permissions
-given after the update are only for 0.1.10 and newer. Everything works without this step too.
-
-1. Update Porthole on that Mac, its service too.
-2. Sit at that Mac, or use Apple's Screen Sharing. Without the two permissions Porthole shows nothing and types nothing, so you
-   cannot finish this through Porthole. On a Mac without a screen, make sure that you have another way in first.
-3. In **System Settings → Privacy & Security → Screen & System Audio Recording**, select **Porthole Host** and remove it with **–**.
-   Turning it off and on is not enough.
-4. Do the same under **Accessibility**.
-5. Turn on **Porthole Host** in both places. If it is not listed, add it with **+**: it is in the folder `/Library/RemoteDesktop`,
-   which **Command-Shift-G** opens in that window.
-6. Connect from another Mac, to see that the picture and typing work.
-
 Porthole 0.1.7 forgets devices that Porthole 0.1.5 or older remembered. They need a code from that Mac again, so on a Mac without
 a screen, make sure you can get one before it updates: over SSH, or from a device that connected with 0.1.6.
 
@@ -254,6 +238,22 @@ app's. Settings then shows the switch dimmed, with **Set by your organization**.
 
 Only Porthole from its published releases updates itself. A copy that you built yourself, or one that runs from the disk image,
 says so under **Settings → Updates**. Move the app to Applications first.
+
+### Giving the two permissions again
+
+This is worth doing once on each Mac that others connect to and that was set up with Porthole 0.1.16 or older. macOS may then still
+let a **Porthole Host** from before 0.1.10 see the screen and type, if another program on that Mac starts such an old copy. Permissions
+given after the update are only for 0.1.10 and newer. Everything works without this step too.
+
+1. Update Porthole on that Mac, its service too.
+2. Sit at that Mac, or use Apple's Screen Sharing. Without the two permissions Porthole shows nothing and types nothing, so you
+   cannot finish this through Porthole. On a Mac without a screen, make sure that you have another way in first.
+3. In **System Settings → Privacy & Security → Screen & System Audio Recording**, select **Porthole Host** and remove it with **–**.
+   Turning it off and on is not enough.
+4. Do the same under **Accessibility**.
+5. Turn on **Porthole Host** in both places. If it is not listed, add it with **+**: it is in the folder `/Library/RemoteDesktop`,
+   which **Command-Shift-G** opens in that window.
+6. Connect from another Mac, to see that the picture and typing work.
 
 ## Security
 
