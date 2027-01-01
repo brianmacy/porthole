@@ -96,7 +96,7 @@ pub struct Row {
 /// How something is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
-    /// It works: a yellow light.
+    /// It works: a green light.
     Good,
     /// It is not there yet, or the user has to do something: a light that is off.
     Waiting,

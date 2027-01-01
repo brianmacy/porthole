@@ -34,9 +34,11 @@ const BLUE: u32 = 0x00_57_b7;
 const BLUE_ON_DARK: u32 = 0x43_89_dd;
 const YELLOW: u32 = 0xff_d7_00;
 const YELLOW_ON_DARK: u32 = 0xfb_de_4a;
-/// The edge of a small yellow thing.
-const YELLOW_LINE: u32 = 0xb3_86_00;
-const YELLOW_LINE_ON_DARK: u32 = 0xbf_92_00;
+/// A light that is on, in macOS's own green, and its edge.
+const GREEN: u32 = 0x34_c7_59;
+const GREEN_ON_DARK: u32 = 0x30_d1_58;
+const GREEN_LINE: u32 = 0x1f_8a_3b;
+const GREEN_LINE_ON_DARK: u32 = 0x24_9a_43;
 const ALERT: u32 = 0xbf_2a_22;
 const ALERT_ON_DARK: u32 = 0xff_6b_5e;
 const INK: u32 = 0x1d_1d_1f;
@@ -184,8 +186,9 @@ fn draw(view: View, dark: bool, phase: f64) {
 pub(crate) enum Tint {
     Ink,
     Blue,
-    Yellow,
-    YellowLine,
+    /// It works. Never for anything that waits or is wrong.
+    Green,
+    GreenLine,
     /// Something is wrong. Always with a sign and words.
     Alert,
 }
@@ -197,10 +200,10 @@ impl Tint {
             (Tint::Ink, true) => INK_ON_DARK,
             (Tint::Blue, false) => BLUE,
             (Tint::Blue, true) => BLUE_ON_DARK,
-            (Tint::Yellow, false) => YELLOW,
-            (Tint::Yellow, true) => YELLOW_ON_DARK,
-            (Tint::YellowLine, false) => YELLOW_LINE,
-            (Tint::YellowLine, true) => YELLOW_LINE_ON_DARK,
+            (Tint::Green, false) => GREEN,
+            (Tint::Green, true) => GREEN_ON_DARK,
+            (Tint::GreenLine, false) => GREEN_LINE,
+            (Tint::GreenLine, true) => GREEN_LINE_ON_DARK,
             (Tint::Alert, false) => ALERT,
             (Tint::Alert, true) => ALERT_ON_DARK,
         })
@@ -219,15 +222,16 @@ impl Tint {
     }
 }
 
-/// A light `side` points wide, such as beside "Ready". Only a ring if it is not `lit`.
+/// A light `side` points wide, such as beside "Ready": green if it is `lit`, as yellow would say that something is wrong,
+/// and only a ring if not.
 pub(crate) fn lamp(side: f64, lit: bool) -> Retained<NSImage> {
     let handler = RcBlock::new(move |_: CGRect| {
         let dark = is_dark();
         let lamp = circle(side / 2.0, side / 2.0, side / 2.0 - 0.75);
         if lit {
-            Tint::Yellow.color(dark).setFill();
+            Tint::Green.color(dark).setFill();
             lamp.fill();
-            Tint::YellowLine.color(dark).setStroke();
+            Tint::GreenLine.color(dark).setStroke();
             lamp.setLineWidth(1.0);
         } else {
             NSColor::secondaryLabelColor().setStroke();
@@ -529,6 +533,27 @@ mod tests {
         assert!(has(&icon, 1.0, at(CENTER, 95.0), DAY.near), "the water");
         assert!(has(&icon, 1.0, (120.0, 512.0), BLUE), "the tile");
         Ok(())
+    }
+
+    #[test]
+    fn a_light_is_green_when_lit_and_empty_when_not() {
+        // SAFETY: immutable constants.
+        let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
+        for (name, green) in names.into_iter().zip([GREEN, GREEN_ON_DARK]) {
+            let appearance = NSAppearance::appearanceNamed(name).expect("one of macOS's own");
+            appearance.performAsCurrentDrawingAppearance(&RcBlock::new(move || {
+                let picture = |lit| {
+                    let data = lamp(9.0, lit).TIFFRepresentation().expect("a picture");
+                    NSBitmapImageRep::imageRepWithData(&data).expect("a picture")
+                };
+                let (on, off) = (picture(true), picture(false));
+                let scale = on.pixelsWide() as f64 / 9.0;
+                assert!(has(&on, scale, (4.5, 4.5), green), "lit");
+                let middle = (4.5 * scale) as isize;
+                let inside = off.colorAtX_y(middle, middle).expect("a pixel");
+                assert!(inside.alphaComponent() < 0.01, "only a ring");
+            }));
+        }
     }
 
     #[test]
