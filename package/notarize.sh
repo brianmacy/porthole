@@ -1,13 +1,16 @@
 #!/bin/bash
 # Send an app or a disk image to Apple's notary, wait for the answer and staple the ticket to it. Usage: notarize.sh FILE
-# The environment has the App Store Connect API key: NOTARY_KEY_PATH (the file), NOTARY_KEY_ID and NOTARY_ISSUER_ID.
+# The environment has the App Store Connect API key: NOTARY_KEY (its text), NOTARY_KEY_ID and NOTARY_ISSUER_ID.
 set -euo pipefail
 FILE=$1
-: "${NOTARY_KEY_PATH:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
-notary() { xcrun notarytool "$@" --key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"; }
+: "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER_ID:?}"
+notary() { xcrun notarytool "$@" --key "$WORK/key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID"; }
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+# notarytool reads it only from a file. Only this user can enter the folder, and it is gone when this ends.
+printf '%s' "$NOTARY_KEY" > "$WORK/key.p8"
+unset NOTARY_KEY
 SEND=$FILE
 if [[ -d $FILE ]]; then
     # The notary takes a disk image, a zip or an installer, not a folder.

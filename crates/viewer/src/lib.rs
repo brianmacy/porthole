@@ -13,14 +13,14 @@ mod tailnet;
 mod this_mac;
 mod updates;
 
-use std::{env, path::PathBuf, process, thread};
+use std::{env, ffi::OsString, path::PathBuf, process, thread};
 
 use anyhow::{Context, Result};
-use mac_sys::app;
+use mac_sys::{app, signature};
 use mux::Transport;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use tokio::sync::mpsc;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::desk::Event;
 // For the benchmark.
@@ -63,14 +63,34 @@ impl From<WindowSize> for (f64, f64) {
     }
 }
 
+/// Reads the name of a developer's team or of an app, which becomes part of a rule about who signed something.
+fn plain<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let text = String::deserialize(from)?;
+    if signature::is_plain(&text) {
+        Ok(text)
+    } else {
+        Err(D::Error::custom(format!("a strange name: {text:?}")))
+    }
+}
+
+/// Which settings to use. Whoever chooses them chooses what Porthole asks an administrator's password for, and where its updates come
+/// from. So they are always the app's own, except in a development build. Nothing can switch this at run time.
+fn settings(argument: Option<OsString>, development: bool) -> Option<PathBuf> {
+    argument.filter(|_| development).map(PathBuf::from)
+}
+
 /// Runs the program.
 pub fn main() -> Result<()> {
-    let path = env::args_os()
-        .nth(1)
-        .map_or_else(bundled, |path| Ok(path.into()))?;
+    let argument = env::args_os().nth(1);
+    let given = settings(argument.clone(), cfg!(debug_assertions));
+    let is_ignored = argument.is_some() && given.is_none();
+    let path = given.map_or_else(bundled, Ok)?;
     let config: Config = mux::load(&path)?;
     let home = env::home_dir().context("no home folder")?;
     log::start(&config.log, &home)?;
+    if is_ignored {
+        warn!("only development builds take other settings than the app's own");
+    }
     let data = home.join(&config.data);
     let runtime = mux::runtime()?;
     let (send, events) = mpsc::unbounded_channel();
@@ -110,5 +130,25 @@ mod tests {
     fn the_bundled_config_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/viewer.yaml");
         mux::load::<Config>(&path).unwrap();
+    }
+
+    #[test]
+    fn only_a_development_build_takes_other_settings() {
+        let other = || Some("other.yaml".into());
+        assert_eq!(settings(other(), true), Some("other.yaml".into()));
+        assert_eq!(settings(other(), false), None);
+        assert_eq!(settings(None, true), None);
+    }
+
+    #[test]
+    fn a_name_cannot_change_the_rule_that_it_is_part_of() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/viewer.yaml");
+        let text = std::fs::read_to_string(path).unwrap();
+        for name in ["YRJ3RU94RD", "io.github.brianmacy.porthole"] {
+            assert!(text.contains(name));
+            let evil = text.replace(name, "'x\" or anchor apple or identifier \"y'");
+            let error = mux::from_text::<Config>(&evil).unwrap_err();
+            assert!(format!("{error:#}").contains("a strange name"), "{error:#}");
+        }
     }
 }

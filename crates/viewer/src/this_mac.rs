@@ -14,7 +14,10 @@ use mux::Code;
 use serde::Deserialize;
 use tokio::process::Command;
 
-use crate::admin::{as_root, output, quoted};
+use crate::{
+    admin::{as_root, output, quoted},
+    updates::{self, Version},
+};
 
 pub const ON: Id = 10;
 pub const USERS: Id = 11;
@@ -660,24 +663,32 @@ impl Change {
 
     /// Asks for an administrator's password and makes the change. Returns whether the user wanted to go on.
     pub async fn make(self) -> Result<bool> {
-        let command = self.root_command(&app()?).await?;
+        let command = self.root_command(&app()?, updates::running()).await?;
         Ok(as_root(&command, self.prompt()).await?.is_some())
     }
 
-    /// What makes the change as root with the scripts in `app`, which must have the same signature as this program.
-    pub async fn root_command(&self, app: &Path) -> Result<String> {
+    /// What makes the change as root with the scripts in `app`, which must have the same signature as this program, and version
+    /// `oldest` or a newer one.
+    pub async fn root_command(&self, app: &Path, oldest: Version) -> Result<String> {
         let requirement = requirement(&format!("+{}", process::id())).await?;
-        self.command(app, &requirement, PRIVATE)
+        self.command(app, (&requirement, oldest), PRIVATE)
     }
 
     /// What has to run as root. It works with a copy that nobody can change after the check, which covers everything in the
     /// app, nested code included.
-    fn command(&self, app: &Path, requirement: &str, private: &str) -> Result<String> {
+    fn command(
+        &self,
+        app: &Path,
+        (requirement, oldest): (&str, Version),
+        private: &str,
+    ) -> Result<String> {
         let app = quoted(
             app.to_str()
                 .context("the app’s folder has a strange name")?,
         );
-        let requirement = quoted(&format!("={requirement}"));
+        let requirement = quoted(&format!(
+            "=({requirement}) and info[CFBundleShortVersionString] >= \"{oldest}\""
+        ));
         let private = quoted(&format!("{private}/porthole.XXXXXX"));
         let script = "\"$new/Porthole.app/Contents/Resources/host\"";
         let run = match self {
@@ -990,7 +1001,8 @@ mod tests {
         fs::create_dir_all(&private).unwrap();
         fs::copy("/usr/bin/true", app.join("Contents/MacOS/rd-viewer")).unwrap();
         let info = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>rd-viewer</string>\
-                    <key>CFBundleIdentifier</key><string>test</string></dict></plist>";
+                    <key>CFBundleIdentifier</key><string>test</string>\
+                    <key>CFBundleShortVersionString</key><string>1.2.10</string></dict></plist>";
         fs::write(app.join("Contents/Info.plist"), info).unwrap();
         let script = |name: &str, text: &str| {
             let file = package.join(name);
@@ -1026,11 +1038,13 @@ mod tests {
                 .unwrap();
         }
         let requirement = requirement(path).await.unwrap();
-        let run = async |change: Change| {
-            let private = private.to_str().unwrap();
-            let command = change.command(&app, &requirement, private).unwrap();
+        let run_from = async |change: Change, oldest: &str| {
+            let (rule, private) = (requirement.as_str(), private.to_str().unwrap());
+            let rule = (rule, oldest.parse().unwrap());
+            let command = change.command(&app, rule, private).unwrap();
             output("/bin/sh", &["-c", &command]).await
         };
+        let run = async |change| run_from(change, "1.2.9").await;
 
         let mut nasty = choices();
         nasty.name = "it's $(touch x) \\ \"mini\" `id`".into();
@@ -1041,6 +1055,14 @@ mod tests {
         assert_eq!(Choices::load(&copy).unwrap(), nasty);
         run(Change::Off).await.unwrap();
         assert_eq!(fs::read_to_string(&log).unwrap(), "stopped\n");
+
+        // Somebody puts an older version there, which is signed like the new one.
+        fs::remove_file(&log).unwrap();
+        for newer in ["1.2.11", "2.0.0"] {
+            assert!(run_from(Change::Off, newer).await.is_err());
+            assert!(!log.exists());
+        }
+        run_from(Change::Off, "1.2.10").await.unwrap();
 
         // Somebody changes the nested code itself, but not its signature.
         fs::remove_file(&log).unwrap();

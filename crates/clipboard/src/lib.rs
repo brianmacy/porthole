@@ -590,8 +590,11 @@ impl Clipboard {
     fn brought(self: &Arc<Self>, number: i64, twice: Option<Promised>) -> Result<()> {
         if let Some(promised) = twice {
             debug!("Universal Clipboard has brought it too");
-            let here = self.state().here;
-            return self.fulfil(promised, Some(Over { number, here }));
+            let (here, era) = {
+                let state = self.state();
+                (state.here, state.era)
+            };
+            return self.fulfil(era, promised, Some(Over { number, here }));
         }
         // Not offered. It may be the other side's own, which would then replace itself and be gone.
         if let Some(now) = &mut self.state().now {
@@ -600,7 +603,12 @@ impl Clipboard {
         Ok(())
     }
 
-    fn promise(self: &Arc<Self>, number: u64, private: bool, contents: Contents) -> Result<()> {
+    /// `era` is the one in which it was offered.
+    fn promise(
+        self: &Arc<Self>,
+        era: u64,
+        (number, private, contents): (u64, bool, Contents),
+    ) -> Result<()> {
         let promise = unique();
         {
             let _turn = self.turn();
@@ -611,7 +619,7 @@ impl Clipboard {
                 contents,
                 since: Instant::now(),
             };
-            self.fulfil(promised, None)?;
+            self.fulfil(era, promised, None)?;
         }
         // One thread at a time, or many offers in a row would each have one.
         if !mem::replace(&mut self.state().keeping, true) {
@@ -652,7 +660,7 @@ impl Clipboard {
     }
 
     /// Promises it to the apps on this Mac, for the first time or once more, `over` what Universal Clipboard has brought.
-    fn fulfil(self: &Arc<Self>, promised: Promised, over: Option<Over>) -> Result<()> {
+    fn fulfil(self: &Arc<Self>, era: u64, promised: Promised, over: Option<Over>) -> Result<()> {
         let Promised {
             promise,
             number,
@@ -668,9 +676,17 @@ impl Clipboard {
             private,
             elsewhere: false,
         };
+        // The connection may have closed while the main thread was busy, and then nobody could ever paste it.
+        let is_open = {
+            let clipboard = self.clone();
+            move || {
+                let state = clipboard.state();
+                state.open && state.era == era
+            }
+        };
         let own = self
             .board
-            .promise(offered, over, move |wanted| match wanted {
+            .promise(offered, over, is_open, move |wanted| match wanted {
                 Wanted::Text => clipboard
                     .fetch(number)
                     .map(|text| Pasted::Text(text.into())),
@@ -902,9 +918,6 @@ impl Clipboard {
         let Some(peer) = state.peer.clone() else {
             return;
         };
-        if let Some((_, before)) = state.sending.replace((transfer, credit.clone())) {
-            before.stop();
-        }
         let dragged = if what == Large::Dragged {
             let dragged = state.dragged.clone().filter(|(it, _)| *it == number);
             let dragged = dragged.filter(|_| state.open).map(|(_, paths)| paths);
@@ -921,6 +934,10 @@ impl Clipboard {
             }
             None
         };
+        // Only now, so that asking for what they may not have stops nothing.
+        if let Some((_, before)) = state.sending.replace((transfer, credit.clone())) {
+            before.stop();
+        }
         // The one before may still have waited, and is then forgotten.
         state.dropping = dragged.is_some().then_some(transfer);
         let give = Give {
@@ -1340,12 +1357,15 @@ impl Connection {
                 number,
                 private,
                 contents,
-            } => self.later(Kind::Offer, move |clipboard| {
-                if !clipboard.state().open {
-                    return Ok(());
-                }
-                clipboard.promise(number, private, contents)
-            }),
+            } => {
+                let era = clipboard.state().era;
+                self.later(Kind::Offer, move |clipboard| {
+                    if !clipboard.state().open {
+                        return Ok(());
+                    }
+                    clipboard.promise(era, (number, private, contents))
+                });
+            }
             Message::Fetch { number } => clipboard.ask(number),
             Message::Text { number, text } => {
                 let mut state = clipboard.state();

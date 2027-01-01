@@ -88,6 +88,23 @@ async fn test(on: fn(Board) -> Board) -> Result<()> {
     connection.settled().await;
     let waited = started.elapsed();
     ensure!(waited < BUSY / 2, "a paste waits for {waited:?}");
+    // Nor is what had begun to wait for macOS when the connection closed: it could never be pasted.
+    run_on_main(|_| ());
+    while !connection.is_settled() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let before = board.number()?;
+    hold_up(BUSY / 2);
+    connection.receive(offer(3));
+    tokio::time::sleep(AT_ONCE).await;
+    connection.close();
+    run_on_main(|_| ());
+    while !connection.is_settled() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    ensure!(board.number()? == before, "an offer came after the end");
+    connection.open(false);
+    connection.settled().await;
     // What was there when the connection closed is not done any more.
     connection.receive(offer(3));
     connection.close();

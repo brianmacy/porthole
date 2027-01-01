@@ -40,6 +40,9 @@ pub enum State {
     Locked,
     /// Somebody's desktop.
     Unlocked,
+    /// macOS's answer doesn't say whether it is locked. Nothing but the lock screen may be shown then, as if it were, and nothing
+    /// may be typed, as if it were not.
+    Unclear,
 }
 
 /// The state of the session that this program runs in.
@@ -48,24 +51,20 @@ pub fn state() -> Result<State> {
     state_of(is_root, kind, || {
         let session =
             cg::CGSessionCopyCurrentDictionary().context("macOS does not know our session")?;
-        Ok(is_locked(&session))
+        Ok(lock_state(&session))
     })
 }
 
 fn state_of(
     is_root: bool,
     kind: impl Fn() -> Result<String>,
-    is_locked: impl Fn() -> Result<bool>,
+    lock_state: impl Fn() -> Result<State>,
 ) -> Result<State> {
     // The login page's agents run as root, and so do those of root's own desktop.
     if is_root && kind()? != DESKTOP {
         return Ok(State::LoginPage);
     }
-    Ok(if is_locked()? {
-        State::Locked
-    } else {
-        State::Unlocked
-    })
+    lock_state()
 }
 
 /// What launchd calls this kind of session. It stays the same for as long as a program runs, so macOS is asked only once.
@@ -84,22 +83,27 @@ fn kind() -> Result<String> {
     Ok(KIND.get_or_init(|| kind).clone())
 }
 
-fn is_locked(session: &CFDictionary) -> bool {
+fn lock_state(session: &CFDictionary) -> State {
     // SAFETY: CFDictionary and NSDictionary are toll-free bridged, and Apple documents string keys for this one.
     let session: &NSDictionary<NSString, AnyObject> =
         unsafe { &*std::ptr::from_ref(session).cast() };
     // Undocumented, as the other one, and only there while the screen is locked. A description of the session that lacks what is
-    // always there says nothing, and then it counts as locked.
+    // always there says nothing.
     if session
         .objectForKey(&NSString::from_str("kCGSSessionOnConsoleKey"))
         .is_none()
     {
-        return true;
+        return State::Unclear;
     }
-    // Not there means unlocked. Anything there but a number says nothing, and counts as locked.
-    session
-        .objectForKey(&NSString::from_str("CGSSessionScreenIsLocked"))
-        .is_some_and(|value| value.downcast_ref::<NSNumber>().is_none_or(|n| n.as_bool()))
+    // Not there means unlocked. Anything there but a number says nothing.
+    let Some(value) = session.objectForKey(&NSString::from_str("CGSSessionScreenIsLocked")) else {
+        return State::Unlocked;
+    };
+    match value.downcast_ref::<NSNumber>().map(NSNumber::as_bool) {
+        Some(true) => State::Locked,
+        Some(false) => State::Unlocked,
+        None => State::Unclear,
+    }
 }
 
 /// Locks the screen unless it is locked already or shows the login page. `ours` says whether the screen still belongs to this
@@ -275,15 +279,17 @@ mod tests {
 
     #[test]
     fn root_has_a_desktop_too() {
-        let root = |kind: &str, locked| state_of(true, || Ok(kind.to_owned()), || Ok(locked));
-        assert_eq!(root("Aqua", false).unwrap(), State::Unlocked);
-        assert_eq!(root("Aqua", true).unwrap(), State::Locked);
+        let root = |kind: &str, lock| state_of(true, || Ok(kind.to_owned()), || Ok(lock));
+        let all = [State::Unlocked, State::Locked, State::Unclear];
+        for lock in all {
+            assert_eq!(root("Aqua", lock).unwrap(), lock);
+        }
         // The login page, where nothing may be locked, whatever macOS says about the session.
-        for locked in [false, true] {
-            assert_eq!(root("LoginWindow", locked).unwrap(), State::LoginPage);
+        for lock in all {
+            assert_eq!(root("LoginWindow", lock).unwrap(), State::LoginPage);
         }
         // Not knowing is not a reason to show anything.
-        state_of(true, || bail!("no answer"), || Ok(false)).unwrap_err();
+        state_of(true, || bail!("no answer"), || Ok(State::Unlocked)).unwrap_err();
     }
 
     /// Tests run in the session of whoever is logged in, or in none, as over SSH.
@@ -293,13 +299,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_without_a_description_counts_as_locked() {
+    fn a_session_without_a_description_is_neither_locked_nor_unlocked() {
         let empty = CFDictionary::<CFString, CFType>::empty();
-        assert!(is_locked(empty.as_opaque()));
+        assert_eq!(lock_state(empty.as_opaque()), State::Unclear);
     }
 
     #[test]
-    fn only_a_clear_answer_counts_as_unlocked() {
+    fn only_a_clear_answer_counts() {
         let on_console = CFString::from_static_str("kCGSSessionOnConsoleKey");
         let locked = CFString::from_static_str("CGSSessionScreenIsLocked");
         let yes = CFBoolean::new(true);
@@ -310,16 +316,13 @@ mod tests {
                 keys.push(&locked);
                 values.push(value);
             }
-            CFDictionary::<CFString, CFType>::from_slices(&keys, &values)
+            lock_state(CFDictionary::<CFString, CFType>::from_slices(&keys, &values).as_opaque())
         };
-        assert!(!is_locked(session(None).as_opaque()));
-        assert!(!is_locked(
-            session(Some(CFBoolean::new(false).as_ref())).as_opaque()
-        ));
-        assert!(is_locked(
-            session(Some(CFBoolean::new(true).as_ref())).as_opaque()
-        ));
+        assert_eq!(session(None), State::Unlocked);
+        let no = CFBoolean::new(false);
+        assert_eq!(session(Some(no.as_ref())), State::Unlocked);
+        assert_eq!(session(Some(yes.as_ref())), State::Locked);
         let nonsense = CFString::from_static_str("yes");
-        assert!(is_locked(session(Some(nonsense.as_ref())).as_opaque()));
+        assert_eq!(session(Some(nonsense.as_ref())), State::Unclear);
     }
 }

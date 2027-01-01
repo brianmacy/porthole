@@ -1386,7 +1386,7 @@ async fn install(
     service: Option<Change>,
 ) -> Result<bool> {
     let service = match service {
-        Some(change) => Some(change.root_command(staged).await?),
+        Some(change) => Some(change.root_command(staged, version).await?),
         None => None,
     };
     let prompt = if service.is_some() {

@@ -439,14 +439,19 @@ impl Clipboard {
 
     /// Puts `contents` there, which `source` finds only when somebody pastes them. It runs on the main thread, where the app
     /// that pastes hangs for as long, at most [`Clipboard::PATIENCE`]. Returns the new number, or `None` if it was to go only
-    /// `over` something, and the user has copied something else since.
+    /// `over` something, and the user has copied something else since, or if it is not `wanted` any more by the time that the main
+    /// thread is free.
     pub fn promise(
         &self,
         contents: Contents,
         over: Option<Over>,
+        wanted: impl Fn() -> bool + Send,
         source: impl Fn(Wanted) -> Option<Found> + Send + 'static,
     ) -> Result<Option<i64>> {
         self.with(move |main, board| {
+            if !wanted() {
+                return Ok(None);
+            }
             if let Some(Over { number, here }) = over {
                 let stands = match (&self.service, here) {
                     (Ok(service), Some(here)) => service.is_there(here) == Some(true),

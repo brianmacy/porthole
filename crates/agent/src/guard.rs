@@ -79,7 +79,7 @@ async fn is_locked_by(mut state: impl FnMut() -> Result<State>) -> Result<bool> 
         if answer > 0 {
             sleep(POLL).await;
         }
-        if state()? == State::Locked {
+        if matches!(state()?, State::Locked | State::Unclear) {
             return Ok(true);
         }
     }
@@ -161,6 +161,8 @@ mod tests {
     async fn one_answer_is_not_enough_to_count_as_unlocked() {
         assert!(answers(&[State::Locked]).await);
         assert!(answers(&[State::Unlocked, State::Locked]).await);
+        assert!(answers(&[State::Unclear]).await);
+        assert!(answers(&[State::Unlocked, State::Unclear]).await);
         assert!(!answers(&[State::Unlocked, State::Unlocked]).await);
         assert!(!answers(&[State::LoginPage, State::LoginPage]).await);
         assert!(is_locked_by(|| anyhow::bail!("looked")).await.is_err());

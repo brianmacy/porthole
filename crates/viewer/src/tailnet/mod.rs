@@ -70,6 +70,7 @@ pub enum App {
 #[serde(deny_unknown_fields)]
 pub struct TaillightConfig {
     /// The Developer ID team that signs Taillight. Its extension answers only apps of the same team.
+    #[serde(deserialize_with = "crate::plain")]
     pub team: String,
     /// How long to wait for Taillight's answer.
     pub timeout_ms: NonZeroU64,

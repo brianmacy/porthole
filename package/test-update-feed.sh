@@ -1,12 +1,12 @@
 #!/bin/bash
-# Make a local copy of a release, for trying the whole update while the repository is private: checking, downloading, checking
-# the signatures, replacing the app and starting it again. Nothing listens anywhere: the app reads the files with curl.
+# Make a local copy of a release, for the test a_real_release_is_found_checked_and_installed. Nothing listens anywhere: the app
+# reads the files with curl.
 # Usage: test-update-feed.sh APP DMG FOLDER
-#   APP     the installed Porthole.app that shall update itself, a release older than the one in DMG
+#   APP     a Porthole.app, for its settings
 #   DMG     a published Porthole-VERSION.dmg, as the release workflow makes it
 #   FOLDER  a new folder for the copy, and for a viewer.yaml that names it
-# Then start the app with that settings file:  open -n APP --args FOLDER/viewer.yaml
-# It finds the copy as GitHub's latest release, and offers Update and Relaunch… under Settings → Updates.
+# With that settings file the copy is GitHub's latest release. Releases up to 0.1.16 take its path as an argument, and newer ones
+# only their own settings. A development build takes it, but never installs an update itself.
 set -euo pipefail
 APP=$1
 DMG=$2
@@ -43,4 +43,4 @@ sed -e "s|^\(  latest: \)[^ ]*|\1file://$FOLDER/latest.json|" \
     -e "s|^\(  downloads: \)[^ ]*|\1file://$FOLDER/|" \
     "$APP/Contents/Resources/viewer.yaml" > "$FOLDER/viewer.yaml"
 grep -q "file://$FOLDER/latest.json" "$FOLDER/viewer.yaml" || { echo "$APP has no updates in its settings" >&2; exit 1; }
-echo "Made $FOLDER for version $VERSION. Start: open -n '$APP' --args '$FOLDER/viewer.yaml'"
+echo "Made $FOLDER for version $VERSION, with settings in $FOLDER/viewer.yaml"

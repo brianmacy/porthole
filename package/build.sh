@@ -3,6 +3,8 @@
 # Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
 # without Apple's timestamp, which needs the internet. FEATURES, if set, are Cargo features to build with, such as
 # viewer/taillight,viewer/private-udp,daemon/private-udp.
+# With BUILT=1 it builds no programs, and packages those that are in target/release. A release does that, because dependencies run
+# their own code while they are built, and the certificate is there by then.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh
@@ -24,10 +26,12 @@ if [[ -z ${SECURE_TIMESTAMP:-} ]]; then
     BUNDLE_VERSION=$VERSION.$PORTHOLE_TEST_BUILD
 fi
 
-# Without `bench`, whose feature of the daemon would be on here too.
-cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
-# These draw the app's icon and what make-dmg.sh shows.
-cargo build --release -p mac-sys --example icon --example disk-image-background --locked
+if [[ -z ${BUILT:-} ]]; then
+    # Without `bench`, whose feature of the daemon would be on here too.
+    cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
+    # These draw the app's icon and what make-dmg.sh shows.
+    cargo build --release -p mac-sys --example icon --example disk-image-background --locked
+fi
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
@@ -64,7 +68,17 @@ TIMESTAMP=(--timestamp=none)
 [[ -z ${SECURE_TIMESTAMP:-} ]] || TIMESTAMP=(--timestamp)
 sign() { codesign --force --options runtime "${TIMESTAMP[@]}" --sign "$IDENTITY" "$@"; }
 # From the inside out, because the app's signature covers the rest.
-sign "$APP"
+if [[ $IDENTITY == - ]]; then
+    sign "$APP"
+else
+    # macOS keeps the agent's rule with what the user allows it. The usual rule takes every version, so also those from before
+    # 0.1.10, which obey whoever starts them. The service refuses the same ones.
+    OLDEST=$(sed -En 's/^  oldest: ([0-9.]+).*/\1/p' config/daemon.yaml)
+    codesign --force --timestamp=none --sign "$IDENTITY" "$APP"
+    RULE=$(codesign --display --requirements - "$APP" 2>/dev/null | sed -En 's/^(# )?designated => //p')
+    sign --requirements "=designated => ($RULE) and info[CFBundleVersion] >= \"$OLDEST\"" "$APP"
+    package/check-agent-requirement.sh "$APP" "$OLDEST"
+fi
 sign --identifier "$DAEMON_ID" "$HOST/rdd"
 sign --identifier "$SSH_ID" "$HOST/rd-ssh"
 # Differs if anything of the host's part does.
