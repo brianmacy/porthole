@@ -699,7 +699,7 @@ pub(crate) fn alert(main: MainThreadMarker, question: &Question<'_>) -> Retained
     alert.setMessageText(&NSString::from_str(question.title));
     alert.setInformativeText(&NSString::from_str(question.text));
     if question.wrong {
-        // Not macOS's own critical style, whose yellow sign would look like a light that is on.
+        // Not macOS's own critical style: its sign is yellow, and Porthole's is red.
         if let Some(icon) = NSApplication::sharedApplication(main).applicationIconImage() {
             // SAFETY: an image may be set at any time.
             unsafe { alert.setIcon(Some(&porthole::with_warning(icon))) };
