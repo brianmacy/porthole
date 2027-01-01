@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use clipboard::{Clipboard, Connection, KNOWN};
+use clipboard::{Clipboard, Connection, KNOWN, Progress};
 use mac_sys::{
     app,
     clipboard::{Clipboard as Board, pretend::use_old_way},
@@ -100,7 +100,10 @@ fn dragged_files_arrive() -> Result<()> {
 fn drag() -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     thread::spawn(move || {
-        let result = runtime.block_on(drag_both_ways());
+        let result = runtime.block_on(async {
+            drag_both_ways().await?;
+            a_full_disk_is_told().await
+        });
         if let Err(e) = &result {
             eprintln!("{e:#}");
         }
@@ -196,6 +199,48 @@ async fn drag_both_ways() -> Result<()> {
         () = tokio::time::sleep(PATIENCE) => Err(anyhow::anyhow!("it takes too long")),
     };
     fs::remove_dir_all(&folder)?;
+    result
+}
+
+/// A file that is larger than any disk is dropped. The one here takes no room, because nothing was written to it.
+async fn a_full_disk_is_told() -> Result<()> {
+    let name = |side| format!("porthole-test-{}-{side}", process::id());
+    let here = Clipboard::new(Board::named(&name("c")), true);
+    let there = Clipboard::new(Board::named(&name("d")), false);
+    let (a, mut from_a, mut bulk_a) = here.connect();
+    let (b, mut from_b, _bulk_b) = there.connect();
+    a.open(false);
+    b.open(false);
+    a.settled().await;
+    b.settled().await;
+    let path = env::temp_dir().join(name("huge"));
+    fs::File::create(&path)?.set_len(1 << 50)?;
+    a.drag(vec![path.clone()]).await;
+    let Some(Message::Drag { number, items }) = from_a.recv().await else {
+        anyhow::bail!("no drag");
+    };
+    let pass_on = async {
+        loop {
+            tokio::select! {
+                Some(message) = from_a.recv() => b.receive(message),
+                Some(message) = from_b.recv() => a.receive(message),
+                Some(bulk) = bulk_a.recv() => b.receive_bulk(bulk),
+            }
+        }
+    };
+    let test = async {
+        let dragged = b.receive_drag(number, &items)?;
+        ensure!(!b.fetch(&dragged).await, "it arrived");
+        let told = *there.progress().borrow();
+        ensure!(told == Some(Progress::NoSpace), "the user hears {told:?}");
+        anyhow::Ok(())
+    };
+    let result = tokio::select! {
+        result = test => result,
+        () = pass_on => unreachable!(),
+        () = tokio::time::sleep(PATIENCE) => Err(anyhow::anyhow!("it takes too long")),
+    };
+    fs::remove_file(&path)?;
     result
 }
 

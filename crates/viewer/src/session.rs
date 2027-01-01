@@ -1031,7 +1031,8 @@ async fn tell(
             _ = progress.changed() => {
                 let now = *progress.borrow_and_update();
                 copying = now.and_then(describe);
-                forget_failure = (now == Some(Progress::Failed)).then(|| Instant::now() + TELL_FAILURE);
+                let failed = matches!(now, Some(Progress::Failed | Progress::NoSpace));
+                forget_failure = failed.then(|| Instant::now() + TELL_FAILURE);
             }
             _ = way.changed() => {}
             () = sleep_until(forget_failure.unwrap_or_else(Instant::now).into()), if forget_failure.is_some() => {
@@ -1076,6 +1077,7 @@ fn describe(progress: Progress) -> Option<String> {
             }
         }
         Progress::Ready => "copied, now paste again".to_owned(),
+        Progress::NoSpace => "not enough space on this Mac".to_owned(),
         Progress::Failed => "copying failed".to_owned(),
     })
 }
@@ -1585,6 +1587,13 @@ mod tests {
 
         send_way.send_replace(Some(Way::Direct));
         assert_eq!(shown.recv().await.unwrap(), "attic");
+
+        send_progress.send_replace(Some(Progress::NoSpace));
+        let full = "attic: not enough space on this Mac";
+        assert_eq!(shown.recv().await.unwrap(), full);
+        // So is this.
+        let after = timeout(TELL_FAILURE * 2, shown.recv()).await;
+        assert_eq!(after.unwrap().unwrap(), "attic");
     }
 
     #[test]
