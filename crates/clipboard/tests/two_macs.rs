@@ -652,6 +652,9 @@ fn nobody_gets_more_than_they_ask_for() -> Result<()> {
     take(&mut peer, 100_000)?;
     peer.set_read_timeout(Some(QUIET))?;
     ensure!(peer.read(&mut [0]).is_err(), "more than we asked for");
+    // Asking for something that they may not have doesn't end it.
+    let other = get(&mut peer, number + 1, Large::Image, 1)?;
+    ensure!(receive(&mut peer)? == refused(other), "it got out");
     let credit = 300_000;
     send(&mut peer, Message::More { transfer, credit })?;
     take(&mut peer, 300_000)?;

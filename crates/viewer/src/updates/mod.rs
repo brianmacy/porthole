@@ -39,8 +39,10 @@ pub struct Config {
     /// Where the release's files are. They have to be there.
     downloads: String,
     /// The Developer ID's team, which signs releases.
+    #[serde(deserialize_with = "crate::plain")]
     team: String,
     /// The app's bundle identifier.
+    #[serde(deserialize_with = "crate::plain")]
     pub identifier: String,
     /// The app's name, as in `NAME.app` and `NAME-1.2.3.dmg`.
     name: String,

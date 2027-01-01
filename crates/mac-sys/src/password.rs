@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{AnyThread, class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::{CFData, CFRetained, CFString, CFType};
 use objc2_foundation::{NSError, NSString};
 use zeroize::Zeroizing;
@@ -177,11 +177,33 @@ pub fn verify(user: u32, password: &str) -> Result<bool> {
             error: &raw mut error
         ];
         let record = record.with_context(|| failed("could not find the user", error))?;
-        let password = NSString::from_str(password);
         error = ptr::null_mut();
-        let right: bool = msg_send![&*record, verifyPassword: &*password, error: &raw mut error];
+        let right = with_text(
+            password,
+            |password| msg_send![&*record, verifyPassword: password, error: &raw mut error],
+        );
         Ok(right)
     }
+}
+
+/// Lets `use_text` have `text` as macOS wants it, and wipes that afterwards. What macOS itself copies stays out of reach.
+fn with_text<T>(text: &str, use_text: impl FnOnce(&NSString) -> T) -> T {
+    // All of the room at once, so that it is never moved.
+    let mut units = Zeroizing::new(Vec::with_capacity(text.len()));
+    units.extend(text.encode_utf16());
+    let Some(start) = NonNull::new(units.as_mut_ptr()) else {
+        unreachable!("a vector's pointer is never null");
+    };
+    // SAFETY: the characters stay where they are, and unchanged, for as long as the string is there. It doesn't free them.
+    let string = unsafe {
+        NSString::initWithCharactersNoCopy_length_freeWhenDone(
+            NSString::alloc(),
+            start,
+            units.len(),
+            false,
+        )
+    };
+    use_text(&string)
 }
 
 /// Whether `password` is the password of the user that this program runs as.
@@ -248,6 +270,22 @@ mod tests {
         // On U.S. and many other layouts, Option-E begins an accent.
         if typing.key(E, OPTION).unwrap().is_empty() {
             assert_eq!(typing.key(E, 0).unwrap().as_str(), "é");
+        }
+    }
+
+    #[test]
+    fn a_password_is_not_copied_on_its_way_to_macos() {
+        for text in ["", "short", "a longer one, with spaces", "ü 🎉 é"] {
+            with_text(text, |string| {
+                assert_eq!(string.to_string(), text);
+                // SAFETY: NSString and CFString are toll-free bridged.
+                let string: &CFString = unsafe { &*ptr::from_ref(string).cast() };
+                // Its characters are ours. Anything else would be a copy that nobody wipes.
+                assert!(
+                    text.is_empty() || !string.characters_ptr().is_null(),
+                    "{text}"
+                );
+            });
         }
     }
 

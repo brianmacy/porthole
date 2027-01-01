@@ -21,7 +21,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # As in package/build.sh, so that it finds everything built already.
+  # As in package/build.sh.
   MACOSX_DEPLOYMENT_TARGET: "26.0"
   # For package/build.sh too.
   FEATURES: viewer/taillight,viewer/private-udp,daemon/private-udp
@@ -93,6 +93,8 @@ jobs:
           security unlock-keychain -p "$PASSWORD" "$KEYCHAIN"
           printf '%s' "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/application.p12"
           security import "$RUNNER_TEMP/application.p12" -P "$CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign -k "$KEYCHAIN"
+          # The keychain has it now, and nothing that runs from here on needs the file.
+          rm "$RUNNER_TEMP/application.p12"
           # Lets codesign use the key without a question that nobody can answer here.
           security set-key-partition-list -S apple-tool:,apple: -s -k "$PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
@@ -104,21 +106,17 @@ jobs:
       - name: Package and sign
         env:
           SECURE_TIMESTAMP: "1"
+          # By the step above, without the certificate.
+          BUILT: "1"
         run: |
           package/build.sh "$IDENTITY"
           package/verify.sh signed target/package/Porthole.app
-
-      - name: Apple's key
-        env:
-          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
-        run: |
-          echo "NOTARY_KEY_PATH=$RUNNER_TEMP/notary-key.p8" >> "$GITHUB_ENV"
-          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
 
       # The app first, so that its own ticket is stapled to it. Without it, a Mac that is offline at the first start cannot
       # check it.
       - name: Notarize the app
         env:
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: |
@@ -134,6 +132,7 @@ jobs:
 
       - name: Notarize the disk image
         env:
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: |
@@ -179,10 +178,10 @@ jobs:
           esac
 
       # Also after a failure or a cancelled run. The runner is thrown away afterwards, but this does not rely on that.
-      - name: Remove the keychain and the keys
+      - name: Remove the keychain and the certificate
         if: always()
         run: |
           if [[ -n ${KEYCHAIN:-} && -e $KEYCHAIN ]]; then
             security delete-keychain "$KEYCHAIN"
           fi
-          rm -f "${P12:-}" "${NOTARY_KEY_PATH:-}"
+          rm -f "${P12:-}"

@@ -596,6 +596,9 @@ mod tests {
         assert!(gate.is_open_at(ours, unknown).is_err());
         assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
         let gate = Gate::new(&seat, true, &visible);
+        assert!(!gate.is_open_at(ours, at(State::Unclear)).unwrap());
+        assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
+        let gate = Gate::new(&seat, true, &visible);
         assert!(!gate.is_open_at(ours, at(State::LoginPage)).unwrap());
     }
 

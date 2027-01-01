@@ -142,4 +142,5 @@ from YAML, because management software can only send macOS preferences.
     first (0.1.2) in Applications, make a copy of the second (0.1.3) with the script, start 0.1.2 with that `viewer.yaml`, and see it
     update itself and start again as 0.1.3. The owner makes the repository public only after that has worked. **It worked on 2026-12-15,** and the
     repository has been public since.
+  - Releases after 0.1.16 take no other settings file, so this way ends there. The ignored test stays.
   - Once it is public, the next release shows the part that differs: GitHub serving the same files.

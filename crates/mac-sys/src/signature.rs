@@ -82,8 +82,8 @@ impl Requirement {
     }
 }
 
-/// Whether something can be part of a rule.
-fn is_plain(text: &str) -> bool {
+/// Whether something can be part of a rule, and adds nothing else to it.
+pub fn is_plain(text: &str) -> bool {
     text.chars()
         .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
 }

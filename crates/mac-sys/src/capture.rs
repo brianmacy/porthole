@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    thread,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -30,6 +31,7 @@ use objc2_screen_capture_kit::{
     SCStreamDelegate, SCStreamFrameInfoDirtyRects, SCStreamFrameInfoDisplayTime,
     SCStreamFrameInfoStatus, SCStreamOutput, SCStreamOutputType, SCWindow,
 };
+use tracing::info;
 
 use crate::{REPLY_TIMEOUT, display, failure, raw_failure, wait_for};
 
@@ -271,16 +273,46 @@ define_class!(
     }
 );
 
-/// A running capture. Dropping it stops the capture.
-pub struct Capture {
+/// A running capture. Dropping it stops the capture, a moment later.
+pub struct Capture(Option<Running>);
+
+struct Running {
     stream: Retained<SCStream>,
     // SCStream does not retain these.
     _receiver: Retained<Receiver>,
-    _queue: DispatchRetained<DispatchQueue>,
+    queue: DispatchRetained<DispatchQueue>,
 }
 
 // SAFETY: ScreenCaptureKit accepts calls from any thread, the handler is Send and Sync, and the queue is only released.
-unsafe impl Send for Capture {}
+unsafe impl Send for Running {}
+
+impl Running {
+    /// Returns once there are no more pictures, so that nothing calls the receiver any more when it goes.
+    fn stop(self) -> Result<()> {
+        let stopped = wait_for("stop capture", |done| {
+            // SAFETY: as for start.
+            unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) }
+        });
+        // One may still be on its way.
+        self.queue.exec_sync(|| ());
+        stopped
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let Some(running) = self.0.take() else {
+            return;
+        };
+        // Whoever drops it may not wait.
+        thread::spawn(move || {
+            if let Err(e) = running.stop() {
+                // As when macOS has stopped it already.
+                info!("{e:#}");
+            }
+        });
+    }
+}
 
 impl Capture {
     /// Captures a whole display at its own size and rate, without the mouse pointer.
@@ -372,19 +404,16 @@ impl Capture {
             // SAFETY: the block matches the declared signature and is copied by the callee.
             unsafe { stream.startCaptureWithCompletionHandler(Some(done)) }
         })?;
-        Ok(Self {
+        Ok(Self(Some(Running {
             stream,
             _receiver: receiver,
-            _queue: queue,
-        })
+            queue,
+        })))
     }
 
     /// Returns once there are no more pictures.
-    pub fn stop(self) -> Result<()> {
-        wait_for("stop capture", |done| {
-            // SAFETY: as for start.
-            unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) }
-        })
+    pub fn stop(mut self) -> Result<()> {
+        self.0.take().map_or(Ok(()), Running::stop)
     }
 }
 

@@ -111,7 +111,8 @@ Built on 2026-12-13, and it worked the first time on the mini: locked after 59 m
 - **Failed locks are tried again more and more slowly** (since 0.1.9): the waits grow from 1 s to 30 s, both when the agent locks by
   itself and when the viewer connects again after the host has said why it shows nothing. The agent never stops trying.
 - macOS has to say twice in a row that the screen is unlocked, also before a session starts without the lock screen (since
-  2026-12-23). An answer without the usual fields, or with a lock state that is not a number, counts as locked.
+  2026-12-23). An answer without the usual fields, or with a lock state that is not a number, counts as locked for
+  what is shown. What the viewer's user types then reaches nothing for the rest of the session: that needs a clear answer.
 - **Nothing reaches a desktop that somebody else has unlocked** (since 2026-12-21). While the desktop is hidden, the agent looks
   just before each key, click or move whether the screen is still locked. Once it is not, or macOS cannot say, it drops everything,
   after letting go of whatever the viewer's user still held, even if the screen is locked again. It lets everything through again

@@ -118,7 +118,7 @@ the design. The windows open and close on your screen for about half a minute. `
 drawn window frame, are the pictures in the README.
 
 To find out whether the viewer shows exactly the host's picture, add `rd_agent=debug` and `rd_viewer=debug` to `log` (the viewer has it as `filter` below `log`) in the
-settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to `rd-viewer`. Both then log a fingerprint of every hundredth picture.
+settings of the agent, and in a copy of [config/viewer.yaml](../config/viewer.yaml) whose path you give to a development build of `rd-viewer`: a release takes only its own settings. Both then log a fingerprint of every hundredth picture.
 
 ### Measuring
 
@@ -266,9 +266,10 @@ The workflow reads five secrets, from an **environment** called `release`. Nothi
 | `NOTARY_API_ISSUER_ID` | your team's issuer ID, a UUID | shown above that list |
 
 Only a Developer ID **Application** certificate is needed, because the download is a disk image.
-The job makes a keychain of its own with a random password, puts the certificate there, and deletes the keychain and the key files
-at its end, also after a failure. It builds the programs before the certificate is there, so that no dependency's build script can
-see it. It uses no cache.
+The job makes a keychain of its own with a random password, puts the certificate there, and deletes the certificate's file at once and
+the keychain at its end, also after a failure. Only `package/notarize.sh` gets Apple's key, in a file that is gone when it ends. The job builds
+the programs before the certificate is there, and `package/build.sh` builds nothing then (`BUILT=1`), so that no dependency's build script
+can see it. It uses no cache.
 
 To check what you made without the workflow: `security find-identity -v -p codesigning` on the Mac that has the certificate should list one
 *Developer ID Application*, and `xcrun notarytool history --key AuthKey_XXXXXXXXXX.p8 --key-id ID --issuer ISSUER` should

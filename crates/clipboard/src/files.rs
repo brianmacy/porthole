@@ -199,8 +199,8 @@ fn add(
     Ok(())
 }
 
-/// Whether a link at `path`, whose folders are no links, leads to something in the same copied folder. After its `..`, every step goes down, and all
-/// links that it may pass stay inside too.
+/// Whether a link at `path`, whose folders are no links, leads to something in the same copied folder. After its `..`, every
+/// step goes down, and all links that it may pass stay inside too.
 fn stays_inside(path: &str, target: &str) -> bool {
     let mut up = path.split('/').count() - 1;
     let mut down = false;
@@ -253,9 +253,14 @@ fn take_text(from: &mut impl Read, length: usize) -> Result<String> {
     String::from_utf8(bytes).context("a name that is not text")
 }
 
-/// Whether a path has only ordinary names, so that it stays in the folder it is added to.
+/// Whether a path has only ordinary names, so that it stays in the folder it is added to. macOS has one that leads to the other part
+/// of a file, its resource fork.
 fn check(path: &str) -> Result<()> {
-    let ordinary = |name: &str| !matches!(name, "" | "." | "..") && !name.contains('\0');
+    let ordinary = |name: &str| {
+        !matches!(name, "" | "." | "..")
+            && !name.contains('\0')
+            && !name.eq_ignore_ascii_case("..namedfork")
+    };
     ensure!(
         path.split('/').all(ordinary),
         "a path that leads elsewhere: {}",
@@ -612,6 +617,9 @@ mod tests {
             &[(FILE, 0, "a\0b", b"x")],
             &[(FOLDER, 0, "a", b""), (FILE, 0, "a/../../evil", b"x")],
             &[(FOLDER, 0, "a", b""), (FILE, 0, "a//evil", b"x")],
+            // macOS's other part of a file.
+            &[(FILE, 0, "a", b"x"), (FILE, 0, "a/..namedfork/rsrc", b"y")],
+            &[(FOLDER, 0, "a", b""), (FILE, 0, "a/..namedfork", b"y")],
             // Links out, also through another one.
             &[(LINK, 0, "a", b"/etc")],
             &[(LINK, 0, "a", b"..")],

@@ -3,6 +3,8 @@
 # Signs with no timestamp, which is enough for this Mac. For a release, set SECURE_TIMESTAMP=1: Apple's notary refuses anything
 # without Apple's timestamp, which needs the internet. FEATURES, if set, are Cargo features to build with, such as
 # viewer/taillight,viewer/private-udp,daemon/private-udp.
+# With BUILT=1 it builds no programs, and packages those that are in target/release. A release does that, because dependencies run
+# their own code while they are built, and the certificate is there by then.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source package/common.sh
@@ -24,10 +26,12 @@ if [[ -z ${SECURE_TIMESTAMP:-} ]]; then
     BUNDLE_VERSION=$VERSION.$PORTHOLE_TEST_BUILD
 fi
 
-# Without `bench`, whose feature of the daemon would be on here too.
-cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
-# These draw the app's icon and what make-dmg.sh shows.
-cargo build --release -p mac-sys --example icon --example disk-image-background --locked
+if [[ -z ${BUILT:-} ]]; then
+    # Without `bench`, whose feature of the daemon would be on here too.
+    cargo build --release --workspace --exclude bench --locked ${FEATURES:+--features "$FEATURES"}
+    # These draw the app's icon and what make-dmg.sh shows.
+    cargo build --release -p mac-sys --example icon --example disk-image-background --locked
+fi
 rm -rf "$OUT"
 mkdir -p {"$APP","$VIEWER"}/Contents/{MacOS,Resources}
 cp target/release/rd-agent "$APP/Contents/MacOS/"
