@@ -61,7 +61,7 @@ give_service_folders() {
     for folder in keys state; do
         # New files get the group of their folder, and the service lets that group read its status.
         group=wheel
-        if [[ $folder == state ]]; then group=admin; fi
+        if [[ $folder == state ]]; then group="admin"; fi
         if [[ $(stat -f %u "$ROOT/$folder") != "$1" ]]; then
             # What belonged to an administrator before the service had a user of its own. The folder itself comes last, so that
             # the next try does the rest if something goes wrong.

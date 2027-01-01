@@ -30,7 +30,7 @@ folder=$(mktemp -d /tmp/porthole.XXXXXX)
 cd "$folder"
 mkdir "$folder"/{keys,state}
 chmod 755 "$folder"
-ROOT=$folder
+export ROOT=$folder
 owner() { stat -f '%Su %Lp' "$folder/$1"; }
 # As before the service had a user of its own.
 echo old | tee keys/old > state/old
