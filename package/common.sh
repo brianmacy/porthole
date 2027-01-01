@@ -54,6 +54,27 @@ write_agent_settings() {
     chmod 644 "$ROOT/agent.yaml"
 }
 
+# Gives the service its two folders, with the user id of the service. Root changes what is in them only while they are not the
+# service's: it can put other names of root's files there (hard links), and would be given those files too.
+give_service_folders() {
+    local folder group
+    for folder in keys state; do
+        # New files get the group of their folder, and the service lets that group read its status.
+        group=wheel
+        if [[ $folder == state ]]; then group=admin; fi
+        if [[ $(stat -f %u "$ROOT/$folder") != "$1" ]]; then
+            # What belonged to an administrator before the service had a user of its own. The folder itself comes last, so that
+            # the next try does the rest if something goes wrong.
+            find "$ROOT/$folder" -depth ! \( -type f -links +1 \) -exec chown -h "$1:$group" {} +
+        fi
+        chown "$1:$group" "$ROOT/$folder"
+    done
+    chmod 700 "$ROOT/keys"
+    # The agents of all users connect to a socket in there. The files are only for their owner, who changes that itself.
+    chmod 711 "$ROOT/state"
+    (cd "$ROOT" && sudo -u "$SERVICE_USER" find state -type f -user "$SERVICE_USER" -exec chmod 600 {} +)
+}
+
 allow_restarts() {
     local setting
     for setting in "${NO_RESTART[@]}"; do
