@@ -48,7 +48,8 @@
    at once. Porthole itself goes on working while it waits.
 3. **Nobody trusts the other side's file names.** The side that pastes unpacks into a new folder that only its user can read. It refuses
    absolute paths, `..`, links that lead out of the copied folder, and anything that would replace a file or write through a link. It
-   makes links last. It refuses more files than were offered, and files that would leave less than 1 GiB of the disk free.
+   makes links last, and makes everything through folders that it has opened with `O_NOFOLLOW_ANY`, so that not even a link can be
+   made through another link. It refuses more files than were offered, and files that would leave less than 1 GiB of the disk free.
 4. **Arrived files are marked as coming from another computer** (`com.apple.quarantine`), so macOS checks a program before it runs for the
    first time.
 5. **Files keep** their name, contents, time of the last change, whether they are programs, and whether only their
