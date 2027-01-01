@@ -233,6 +233,16 @@ async fn a_full_disk_is_told() -> Result<()> {
         ensure!(!b.fetch(&dragged).await, "it arrived");
         let told = *there.progress().borrow();
         ensure!(told == Some(Progress::NoSpace), "the user hears {told:?}");
+        // So does a user who works at the other Mac, and nothing takes it back.
+        let mut progress = here.progress();
+        let told = progress.wait_for(|it| *it == Some(Progress::NoSpaceThere));
+        let told = tokio::time::timeout(PATIENCE / 2, told).await.is_ok();
+        ensure!(told, "the other user hears {:?}", *here.progress().borrow());
+        while a.is_dropping() {
+            tokio::task::yield_now().await;
+        }
+        let told = *here.progress().borrow();
+        ensure!(told == Some(Progress::NoSpaceThere), "and then {told:?}");
         anyhow::Ok(())
     };
     let result = tokio::select! {

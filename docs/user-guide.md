@@ -139,8 +139,9 @@ folders** that you copy in Finder.
   password there.
 - **Large files take a while.** The app where you paste waits, for at most two minutes, and the title of Porthole's window shows how
   far it is. If it takes longer, the title says when to paste again. Do not close or resize the window until then.
-- **Files need room.** Porthole leaves at least 1 GiB of the disk free. If files do not fit on your Mac, nothing is pasted, and the
-  title says for a few seconds that there is not enough space.
+- **Files need room.** Porthole leaves at least 1 GiB of the disk free. If files do not fit on the Mac where you paste them,
+  nothing is pasted, and the title says for a few seconds on which Mac there is not enough space. For the other Mac's disk, both
+  Macs need a version after 0.1.16.
 - Files arrive with their names and dates, but without Finder's tags and comments. macOS treats them like a download, so it checks a
   program before it opens for the first time.
 - Nothing goes to the other Mac before somebody pastes it there, only what kind of thing you have copied, and only while you are

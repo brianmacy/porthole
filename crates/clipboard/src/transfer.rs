@@ -3,7 +3,11 @@
 use std::{
     collections::VecDeque,
     io::{self, Read, Write},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc as blocking},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc as blocking,
+    },
     time::Instant,
 };
 
@@ -141,6 +145,8 @@ impl Pace {
 pub struct Credit {
     /// The bytes that may be sent in all, or `None` if the other side wants nothing any more.
     allowed: Mutex<Option<u64>>,
+    /// It wants nothing any more because its disk is full.
+    full: AtomicBool,
     changed: Condvar,
 }
 
@@ -148,7 +154,7 @@ impl Credit {
     pub fn new(allowed: u64) -> Arc<Self> {
         Arc::new(Self {
             allowed: Mutex::new(Some(allowed)),
-            changed: Condvar::new(),
+            ..Self::default()
         })
     }
 
@@ -167,6 +173,17 @@ impl Credit {
     pub fn stop(&self) {
         *self.allowed() = None;
         self.changed.notify_all();
+    }
+
+    /// Like [`Credit::stop`], because the other side's disk is full.
+    pub fn stop_full(&self) {
+        self.full.store(true, Ordering::Relaxed);
+        self.stop();
+    }
+
+    /// To be asked after [`Credit::is_stopped`].
+    pub fn is_full(&self) -> bool {
+        self.full.load(Ordering::Relaxed)
     }
 
     pub fn is_stopped(&self) -> bool {

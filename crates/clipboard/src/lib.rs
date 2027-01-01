@@ -107,6 +107,8 @@ pub enum Progress {
     Ready,
     /// This Mac's disk has no room for it.
     NoSpace,
+    /// The other Mac's disk has no room for it.
+    NoSpaceThere,
     /// Something else went wrong.
     Failed,
 }
@@ -880,8 +882,10 @@ impl Clipboard {
         });
         let failure = got.as_ref().err().copied();
         download.ended = Some((Instant::now(), got.ok()));
-        if failure.is_some() {
-            state.tell(Message::Stop { transfer });
+        match failure {
+            Some(Progress::NoSpace) => state.tell(Message::Full { transfer }),
+            Some(_) => state.tell(Message::Stop { transfer }),
+            None => {}
         }
         // Whoever drops something waits for as long as it takes.
         let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
@@ -1068,8 +1072,12 @@ impl Clipboard {
             Err(e) => warn!("could not copy: {e:#}"),
         }
         let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
-        let failure = result.as_ref().err().map(|_| Progress::Failed);
-        self.finish(gave_up, failure, stopped);
+        if stopped && credit.is_full() {
+            self.finish(gave_up, Some(Progress::NoSpaceThere), false);
+        } else {
+            let failure = result.as_ref().err().map(|_| Progress::Failed);
+            self.finish(gave_up, failure, stopped);
+        }
         result.is_ok()
     }
 
@@ -1395,6 +1403,16 @@ impl Connection {
                     && *sending == transfer
                 {
                     now.raise(credit);
+                }
+            }
+            Message::Full { transfer } => {
+                let mut state = clipboard.state();
+                if let Some((_, credit)) = state.sending.take_if(|(it, _)| *it == transfer) {
+                    credit.stop_full();
+                    // Everything may have been sent already. Otherwise `send` says it again when it ends.
+                    clipboard
+                        .progress
+                        .send_replace(Some(Progress::NoSpaceThere));
                 }
             }
             Message::Stop { transfer } => {

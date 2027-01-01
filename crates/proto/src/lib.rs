@@ -8,7 +8,7 @@ use std::{fmt, time::Duration};
 use bytes::{Buf, Bytes};
 
 /// The viewer must use this version, or at least [`OLDEST`].
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 /// Viewers that the host still understands, so that it can be updated first.
 pub const OLDEST: u16 = 3;
 /// The first version that has a [`Cursor`].
@@ -22,6 +22,8 @@ pub const WITH_LANES: u16 = 7;
 /// The first version whose viewer knows [`Video`] and says in [`FromViewer::Shown`] how fast pictures arrive. An agent sends no video
 /// before it has heard that.
 pub const WITH_VIDEO: u16 = 8;
+/// The first version that knows [`Clipboard::Full`].
+pub const WITH_FULL: u16 = 9;
 
 /// What a host of this `version` announces to its whole tailnet, so that viewers find it and its `port` without any setup.
 pub fn announcement(version: &str, port: u16) -> String {
@@ -363,6 +365,11 @@ pub enum Clipboard {
         /// From [`Clipboard::Get`].
         transfer: u64,
     },
+    /// Likewise, because the disk has no room for it.
+    Full {
+        /// From [`Clipboard::Get`].
+        transfer: u64,
+    },
     /// The user drags files: from the viewer's Mac over the window, or on the host.
     Drag {
         /// Chosen by the sender, for [`Clipboard::Get`].
@@ -378,7 +385,7 @@ impl Clipboard {
     /// Longest text in bytes.
     pub const MAX_TEXT: usize = 4 << 20;
 
-    /// What a viewer of this `version` understands of it.
+    /// What the other side understands of it, if it has this `version`.
     pub fn for_version(self, version: u16) -> Option<Self> {
         match self {
             Self::Offer {
@@ -391,6 +398,7 @@ impl Clipboard {
                 contents: Contents::TEXT,
             }),
             Self::Drag { .. } | Self::DragEnd if version < WITH_DRAGS => None,
+            Self::Full { transfer } if version < WITH_FULL => Some(Self::Stop { transfer }),
             other => Some(other),
         }
     }
@@ -417,6 +425,7 @@ impl fmt::Debug for Clipboard {
             } => write!(f, "Get({transfer}, {number}, {what:?}, {credit})"),
             Self::More { transfer, credit } => write!(f, "More({transfer}, {credit})"),
             Self::Stop { transfer } => write!(f, "Stop({transfer})"),
+            Self::Full { transfer } => write!(f, "Full({transfer})"),
             Self::Drag { number, items } => write!(f, "Drag({number}, {} files)", items.len()),
             Self::DragEnd => f.write_str("DragEnd"),
         }
@@ -752,6 +761,7 @@ const CODE: u8 = 27;
 const TYPED: u8 = 28;
 const VIDEO: u8 = 29;
 const NO_VIDEO: u8 = 30;
+const CLIPBOARD_FULL: u8 = 31;
 
 const MAX_BUTTON: u8 = 31;
 
@@ -1016,6 +1026,7 @@ impl Clipboard {
             CLIPBOARD_GET => 25,
             CLIPBOARD_MORE => 16,
             CLIPBOARD_STOP => 8,
+            CLIPBOARD_FULL => 8,
             CLIPBOARD_FETCH => 8,
             CLIPBOARD_TEXT => 8 + Self::MAX_TEXT,
             DRAG => 8 + Contents::MAX_FILES as usize * (2 + Item::MAX_NAME),
@@ -1064,6 +1075,9 @@ impl Clipboard {
                 credit: reader.u64()?,
             },
             CLIPBOARD_STOP => Self::Stop {
+                transfer: reader.u64()?,
+            },
+            CLIPBOARD_FULL => Self::Full {
                 transfer: reader.u64()?,
             },
             CLIPBOARD_FETCH => Self::Fetch {
@@ -1135,6 +1149,7 @@ impl Clipboard {
                 .put(&transfer.to_le_bytes())
                 .put(&credit.to_le_bytes()),
             Self::Stop { transfer } => Writer::new(CLIPBOARD_STOP).put(&transfer.to_le_bytes()),
+            Self::Full { transfer } => Writer::new(CLIPBOARD_FULL).put(&transfer.to_le_bytes()),
             Self::Fetch { number } => Writer::new(CLIPBOARD_FETCH).put(&number.to_le_bytes()),
             Self::Drag { number, items } => {
                 let writer = Writer::new(DRAG).put(&number.to_le_bytes());
@@ -1620,6 +1635,7 @@ mod tests {
                 credit: 2,
             },
             Clipboard::Stop { transfer: 1 },
+            Clipboard::Full { transfer: 1 },
             Clipboard::Drag {
                 number: 7,
                 items: vec![
@@ -1744,6 +1760,14 @@ mod tests {
             assert_eq!(offer.clone().for_version(4), expected);
             assert_eq!(offer.clone().for_version(WITH_FILES), Some(offer));
         }
+    }
+
+    #[test]
+    fn older_versions_hear_only_that_it_stopped() {
+        let full = Clipboard::Full { transfer: 7 };
+        let stop = Clipboard::Stop { transfer: 7 };
+        assert_eq!(full.clone().for_version(WITH_FULL - 1), Some(stop));
+        assert_eq!(full.clone().for_version(WITH_FULL), Some(full));
     }
 
     #[test]
