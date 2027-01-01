@@ -62,6 +62,8 @@ administrator who had set it up. Now `install.sh` makes the user `_porthole`, as
 password, a shell or a home folder, not an administrator, and with a number from 450 to 499.
 
 - An update from before gives the keys and the state to the new user. They stay the same, so nobody has to pair or sign in again.
+- Once the two folders are the service's, root changes nothing in them any more. The service could put another name of one of root's
+  files there, and an update would then give it that file.
 - The user is made before the old service stops. If macOS refuses it, nothing has changed and the Mac can still be reached.
 - Turning the service off keeps the user, because the keys belong to it. `uninstall.sh` removes both.
 - `package/test-service-user.sh` makes such a user, checks what it and others can read, and removes it. It needs root, so only CI runs it.

@@ -24,16 +24,19 @@ make_service_user
 ! dscl . -authonly "$SERVICE_USER" "" &>/dev/null || fail "it can log in without a password"
 ! dscl . -authonly "$SERVICE_USER" '*' &>/dev/null || fail "it can log in"
 
-# Who can read the status and the keys, with the same owners and modes as install.sh and rdd give them.
+# Who can read the status and the keys, with the owners and modes that install.sh and rdd give them.
 # Not in $TMPDIR, which only its owner can enter.
 folder=$(mktemp -d /tmp/porthole.XXXXXX)
 cd "$folder"
 mkdir "$folder"/{keys,state}
 chmod 755 "$folder"
-chown "$SERVICE_USER":wheel "$folder/keys"
-chown "$SERVICE_USER":admin "$folder/state"
-chmod 700 "$folder/keys"
-chmod 711 "$folder/state"
+export ROOT=$folder
+owner() { stat -f '%Su %Lp' "$folder/$1"; }
+# As before the service had a user of its own.
+echo old | tee keys/old > state/old
+give_service_folders "$uid"
+[[ $(owner keys/old) == "$SERVICE_USER "* ]] || fail "the service did not get its old keys"
+[[ $(owner state/old) == "$SERVICE_USER 600" ]] || fail "the service did not get its old state"
 sudo -u "$SERVICE_USER" sh -euc 'umask 077; echo link > state/status.yaml; chmod 640 state/status.yaml
     echo secret | tee state/node.json > keys/key'
 admin=${SUDO_USER:?run with sudo}
@@ -42,6 +45,23 @@ for file in state/node.json keys/key; do
     ! sudo -u "$admin" cat "$folder/$file" &>/dev/null || fail "an administrator can read $file without root"
 done
 ! sudo -u nobody cat "$folder/state/status.yaml" &>/dev/null || fail "everyone can read the status"
+
+# The service gives root's file another name in its folders. An update must not give it that file.
+echo system > "$folder/system"
+chmod 644 "$folder/system"
+for name in keys state; do
+    if ! sudo -u "$SERVICE_USER" ln system "$name/planted"; then
+        echo "macOS does not let the service link a file of root in $name" >&2
+        ln system "$name/planted"
+    fi
+done
+give_service_folders "$uid"
+[[ $(owner system) == "root 644" ]] || fail "the service got a file of root: $(owner system)"
+# Also while the folders are not the service's.
+chown root "$folder"/{keys,state}
+give_service_folders "$uid"
+[[ $(owner system) == "root 644" ]] || fail "the service got a file of root with its folders: $(owner system)"
+[[ $(owner keys) == "$SERVICE_USER 700" && $(owner state) == "$SERVICE_USER 711" ]] || fail "the folders are not the service's"
 
 cd /
 clean_up

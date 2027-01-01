@@ -63,17 +63,10 @@ ditto --noqtn "$APP_NAME.app" "$ROOT/$APP_NAME.app"
 ditto --noqtn rdd "$ROOT/rdd"
 cp daemon.yaml common.sh restart.sh new-code.sh "$ROOT/"
 choose
-find "$ROOT" -mindepth 1 -maxdepth 1 -exec chown -R "$OWNER":wheel {} +
+find "$ROOT" -mindepth 1 -maxdepth 1 ! -name keys ! -name state -exec chown -R "$OWNER":wheel {} +
 # After that, because the agent takes its settings only from root.
 write_agent_settings "$SERVICE_UID"
-# Also what belonged to an administrator before the service had a user of its own. New files get the group of their folder, and
-# the service lets that group read its status.
-chown -R "$SERVICE_UID":wheel "$ROOT/keys"
-chown -R "$SERVICE_UID":admin "$ROOT/state"
-chmod 700 "$ROOT/keys"
-# The agents of all users connect to a socket in there. The files are only for their owner.
-chmod 711 "$ROOT/state"
-find "$ROOT/state" -type f -exec chmod 600 {} +
+give_service_folders "$SERVICE_UID"
 touch "$ROOT"/log/{agent,rdd,ssh}.log
 chown root:wheel "$ROOT/log" "$ROOT/log/ssh.log"
 chown "$SERVICE_UID":wheel "$ROOT/log/rdd.log"

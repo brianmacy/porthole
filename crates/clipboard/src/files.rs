@@ -5,9 +5,10 @@
 //! length of its path (2), the path, and then as many bytes as its size says. Numbers are little-endian.
 
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions, Permissions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+    os::fd::OwnedFd,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -16,7 +17,9 @@ use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest;
 use mux::quoted;
 use proto::Item;
-use rustix::fs::{XattrFlags, setxattr, statvfs};
+use rustix::fs::{
+    Mode, OFlags, XattrFlags, fchmod, fsetxattr, fstatvfs, mkdirat, openat, symlinkat,
+};
 use tracing::{info, warn};
 
 /// More files and folders than this are refused.
@@ -28,6 +31,11 @@ const MAX_DEPTH: usize = 100;
 /// So much of the disk stays free.
 const RESERVE: u64 = 1 << 30;
 const BLOCK: usize = 64 << 10;
+
+/// Opens a folder, and nothing that a link leads to.
+const FOLDER_ONLY: OFlags = OFlags::DIRECTORY
+    .union(OFlags::NOFOLLOW_ANY)
+    .union(OFlags::CLOEXEC);
 
 const FOLDER: u8 = 0;
 const FILE: u8 = 1;
@@ -191,7 +199,7 @@ fn add(
     Ok(())
 }
 
-/// Whether a link at `path` leads to something in the same copied folder. After its `..`, every step goes down, and all
+/// Whether a link at `path`, whose folders are no links, leads to something in the same copied folder. After its `..`, every step goes down, and all
 /// links that it may pass stay inside too.
 fn stays_inside(path: &str, target: &str) -> bool {
     let mut up = path.split('/').count() - 1;
@@ -292,7 +300,8 @@ pub fn unpack(
     let mut left = u64::from_le_bytes(take(from)?);
     ensure!(count <= MAX_ENTRIES, "more than {MAX_ENTRIES} files");
     started(left);
-    let disk = statvfs(folder)?;
+    let root = File::open(folder)?;
+    let disk = fstatvfs(&root)?;
     let free = disk.f_bavail.saturating_mul(disk.f_frsize);
     ensure!(
         left.saturating_add(RESERVE) <= free,
@@ -306,7 +315,7 @@ pub fn unpack(
     let mut links = Vec::new();
     if !prepared {
         for top in 0..tops {
-            make_folder(&folder.join(top.to_string()), 0o700)?;
+            mkdirat(&root, top.to_string(), Mode::RWXU)?;
         }
     }
     for _ in 0..count {
@@ -331,32 +340,35 @@ pub fn unpack(
         if name.get_or_insert_with(|| first.to_owned()) != first {
             bail!("more files than were offered");
         }
-        let place = folder.join(top.to_string()).join(&path);
         let about = || quoted(&path);
-        match kind & !PRIVATE {
+        // Also for a link, so that one that goes through another one is refused at once.
+        let (parent, name) = open_parent(&root, top, &path).with_context(about)?;
+        let made = match kind & !PRIVATE {
             FOLDER => {
                 ensure!(size == 0, "a folder with contents of its own");
-                if is_there {
-                    ensure!(
-                        fs::symlink_metadata(&place).with_context(about)?.is_dir(),
-                        "a folder instead of a file"
-                    );
-                    fs::set_permissions(&place, Permissions::from_mode(allowed))?;
-                } else {
-                    make_folder(&place, allowed).with_context(about)?;
+                let mode = Mode::from_raw_mode(allowed);
+                if !is_there {
+                    mkdirat(&parent, name, mode).with_context(about)?;
                 }
+                let made = openat(&parent, name, FOLDER_ONLY, Mode::empty()).with_context(about)?;
+                if is_there {
+                    fchmod(&made, mode)?;
+                }
+                File::from(made)
             }
             kind @ (FILE | PROGRAM) => {
-                let mode = if kind == FILE {
+                let mode = Mode::from_raw_mode(if kind == FILE {
                     allowed & 0o644
                 } else {
                     allowed
-                };
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(!is_there).mode(mode);
-                let mut file = options.open(&place).with_context(about)?;
+                });
+                let mut flags = OFlags::WRONLY | OFlags::NOFOLLOW_ANY | OFlags::CLOEXEC;
+                if !is_there {
+                    flags |= OFlags::CREATE | OFlags::EXCL;
+                }
+                let mut file = File::from(openat(&parent, name, flags, mode).with_context(about)?);
                 if is_there {
-                    file.set_permissions(Permissions::from_mode(mode))?;
+                    fchmod(&file, mode)?;
                 }
                 let hash = copy(from, &mut file, size)?;
                 if let Ok(seconds) = u64::try_from(changed)
@@ -365,6 +377,7 @@ pub fn unpack(
                     file.set_modified(time).with_context(about)?;
                 }
                 info!(direction = "received", name = ?path, bytes = size, hash, "copied a file");
+                file
             }
             LINK => {
                 ensure!(size <= MAX_PATH.into(), "a link that is too long");
@@ -374,28 +387,35 @@ pub fn unpack(
                     "a link that leads elsewhere: {}",
                     quoted(&path)
                 );
-                links.push((target, place));
+                links.push((target, top, path));
                 continue;
             }
             _ => bail!("an unknown kind of file"),
-        }
-        setxattr(
-            &place,
-            QUARANTINE,
-            quarantine.as_bytes(),
-            XattrFlags::empty(),
-        )
-        .with_context(about)?;
+        };
+        let mark = quarantine.as_bytes();
+        fsetxattr(&made, QUARANTINE, mark, XattrFlags::empty()).with_context(about)?;
     }
     ensure!(left == 0, "fewer bytes than announced");
-    for (target, place) in links {
-        symlink(target, place)?;
+    for (target, top, path) in links {
+        let about = || quoted(&path);
+        let (parent, name) = open_parent(&root, top, &path).with_context(about)?;
+        symlinkat(target, &parent, name).with_context(about)?;
     }
     let places = found.into_iter().enumerate().map(|(top, name)| {
         let name = name.context("fewer files than were offered")?;
         Ok(folder.join(top.to_string()).join(name))
     });
     places.collect()
+}
+
+/// Opens the folder that `path` is in, and returns it with the name there. Fails if any part of the way is a link: what is
+/// made in that folder is then where its path says, and a link there as deep as [`stays_inside`] has counted.
+fn open_parent<'a>(root: &File, top: usize, path: &'a str) -> io::Result<(OwnedFd, &'a str)> {
+    let (way, name) = match path.rsplit_once('/') {
+        Some((folders, name)) => (format!("{top}/{folders}"), name),
+        None => (top.to_string(), path),
+    };
+    Ok((openat(root, way, FOLDER_ONLY, Mode::empty())?, name))
 }
 
 /// Fails if there is something already.
@@ -405,6 +425,8 @@ pub fn make_folder(path: &Path, mode: u32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
     use rustix::fs::getxattr;
 
     use super::*;
@@ -551,6 +573,28 @@ mod tests {
         let there = folder.sub("other");
         prepare(&there, &[item("a ü.txt", true), item("Folder", false)]).unwrap();
         assert!(unpack(&mut &bytes[..], &there, 2, true, |_| {}).is_err());
+        // A link took the place of what was prepared.
+        for folder_there in [false, true] {
+            let there = folder.sub(if folder_there {
+                "linked"
+            } else {
+                "linked-file"
+            });
+            let (place, outside) = (there.join("0/x"), here.join("outside"));
+            prepare(&there, &[item("x", false)]).unwrap();
+            fs::remove_file(&place).unwrap();
+            let entry = if folder_there {
+                fs::create_dir(here.join("outside-folder")).unwrap();
+                symlink(here.join("outside-folder"), &place).unwrap();
+                (FOLDER, 0, "x", &b""[..])
+            } else {
+                fs::write(&outside, "mine").unwrap();
+                symlink(&outside, &place).unwrap();
+                (FILE, 0, "x", &b"evil"[..])
+            };
+            assert!(unpack(&mut &stream(&[entry])[..], &there, 1, true, |_| {}).is_err());
+            assert_eq!(fs::read(&outside).unwrap(), b"mine");
+        }
         // Nothing arrives twice.
         let there = folder.sub("twice");
         prepare(&there, &[item("x", false)]).unwrap();
@@ -580,6 +624,33 @@ mod tests {
                 (FOLDER, 0, "a", b""),
                 (LINK, 0, "a/b", b"c"),
                 (FILE, 0, "a/b/evil", b"x"),
+            ],
+            // A link that is made through another one is not as deep as its path looks, so this one gets out.
+            &[
+                (FOLDER, 0, "a", b""),
+                (FOLDER, 0, "a/b", b""),
+                (FOLDER, 0, "a/b/c", b""),
+                (FOLDER, 0, "a/b/c/d", b""),
+                (FOLDER, 0, "a/e", b""),
+                (LINK, 0, "a/b/c/d/l", b"../../../e"),
+                (LINK, 0, "a/b/c/d/l/x", b"../../../.."),
+                (LINK, 0, "a/b/c/d/l/x/evil", b"y"),
+            ],
+            // The same where capital letters do not count.
+            &[
+                (FOLDER, 0, "a", b""),
+                (FOLDER, 0, "a/b", b""),
+                (FOLDER, 0, "a/b/c", b""),
+                (FOLDER, 0, "a/e", b""),
+                (LINK, 0, "a/b/c/l", b"../../e"),
+                (LINK, 0, "a/b/c/L/x", b"../../../y"),
+            ],
+            // Even where it would stay inside.
+            &[
+                (FOLDER, 0, "a", b""),
+                (FOLDER, 0, "a/e", b""),
+                (LINK, 0, "a/l", b"e"),
+                (LINK, 0, "a/l/x", b"y"),
             ],
             // Replacing something, also where capital letters do not count.
             &[(FILE, 0, "a", b"x"), (FILE, 0, "a", b"y")],
