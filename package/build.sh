@@ -68,7 +68,17 @@ TIMESTAMP=(--timestamp=none)
 [[ -z ${SECURE_TIMESTAMP:-} ]] || TIMESTAMP=(--timestamp)
 sign() { codesign --force --options runtime "${TIMESTAMP[@]}" --sign "$IDENTITY" "$@"; }
 # From the inside out, because the app's signature covers the rest.
-sign "$APP"
+if [[ $IDENTITY == - ]]; then
+    sign "$APP"
+else
+    # macOS keeps the agent's rule with what the user allows it. The usual rule takes every version, so also those from before
+    # 0.1.10, which obey whoever starts them. The service refuses the same ones.
+    OLDEST=$(sed -En 's/^  oldest: ([0-9.]+).*/\1/p' config/daemon.yaml)
+    codesign --force --timestamp=none --sign "$IDENTITY" "$APP"
+    RULE=$(codesign --display --requirements - "$APP" 2>/dev/null | sed -En 's/^(# )?designated => //p')
+    sign --requirements "=designated => ($RULE) and info[CFBundleVersion] >= \"$OLDEST\"" "$APP"
+    package/check-agent-requirement.sh "$APP" "$OLDEST"
+fi
 sign --identifier "$DAEMON_ID" "$HOST/rdd"
 sign --identifier "$SSH_ID" "$HOST/rd-ssh"
 # Differs if anything of the host's part does.

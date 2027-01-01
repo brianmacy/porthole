@@ -33,7 +33,9 @@ What comes next for connections from away is in the [connectivity plan](connecti
 `package/build.sh [IDENTITY]` builds and signs `Porthole.app` in `target/package`. `IDENTITY` is a signing identity, by default
 `Developer ID Application`. For trying the app on your own Mac, `package/build.sh -` signs without one. It also checks that `rdd`
 holds the post-quantum handshake of Tailscale's tunnel and not the classical one (`package/check-post-quantum.sh`), and that the
-agent has the marker that lets it type at the login page.
+agent has the marker that lets it type at the login page. With an identity, the agent's designated requirement also names the oldest
+version that may use its permissions, `oldest` in `config/daemon.yaml`, and `package/check-agent-requirement.sh` checks that an older
+version number does not meet it.
 
 The same app is for both sides. Copy it to each Mac.
 

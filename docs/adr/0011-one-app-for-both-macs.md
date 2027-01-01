@@ -43,6 +43,19 @@ programs only if this app brings another build. Otherwise it writes the choices 
 Only launchd uses `run`, for the SSH socket. An update of macOS removed that folder on 2026-12-14, launchd made a new one that belongs
 to root, and the service could not put its own socket there any more. So it does not depend on that folder now.
 
+## The agent's permissions
+
+macOS keeps an app's designated requirement with each permission, and lets every version use it that meets this (Apple's TN3127).
+The usual requirement names only the developer and the identifier, which agents from before 0.1.10 have too, and those take their
+settings from whoever starts them. So since 2027-01-01 the agent's requirement also asks for a version from `oldest` in `daemon.yaml`
+on, as the service does. `package/build.sh` puts it there and checks it.
+
+- It counts for permissions that are given from then on. An older one keeps its old requirement until somebody removes it and gives it
+  again, as the [user guide](../user-guide.md#giving-the-two-permissions-again) says.
+- An agent older than `oldest` would need the permissions again, so going back that far is not possible without them.
+- Not chosen: a new identifier. Every host would lose both permissions with the update, and be out of reach until somebody gives them
+  at the Mac itself.
+
 ## The agent's settings
 
 Since 2026-12-26 the agent takes its settings only from a file that nobody but root can change, because they say which service gets
@@ -89,3 +102,4 @@ Mac.
 | On the mini: an update with macOS's password window | works, also with somebody connected, who is back after about 10 s |
 | An update that gives the service its own user | not tested on the mini yet |
 | Signing in a new node, the permissions of `Porthole Host` | not tested yet |
+| Does an update keep permissions that were given before the agent's requirement named a version, and does an agent from before 0.1.10 get none of the new ones? | not tested: only the requirement itself, on copies with other version numbers that were not run |
