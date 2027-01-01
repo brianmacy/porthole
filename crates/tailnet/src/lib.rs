@@ -3,6 +3,8 @@
 mod gate;
 mod listener;
 mod news;
+#[cfg(test)]
+mod restart;
 mod socket;
 
 use std::{
@@ -10,6 +12,7 @@ use std::{
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::Arc,
     time::Duration,
 };
@@ -17,11 +20,20 @@ use std::{
 use anyhow::{Context, Result};
 use host::Problem;
 use serde::Deserialize;
-use tailscale::{AppInfo, AuthState, Device, ShutdownStatus};
+use tailscale::{
+    AppInfo, AuthState, Device, ShutdownStatus,
+    netstack::{self, UdpSocket},
+};
 use tracing::{info, warn};
 
-use crate::gate::{Gate, LoginOf, is_allowed};
+use crate::{
+    gate::{Gate, LoginOf, is_allowed},
+    listener::{Family, Listening},
+};
 pub use crate::{listener::TailnetListener, socket::TailnetSocket};
+/// For a panic hook that ends the program: whether the node survives this panic. One in its network stack ends only that, a few
+/// times, and the node starts another. The socket and the listener here go on with it.
+pub use tailscale::netstack_restarts_after_panic as node_survives_panic;
 
 /// How long the node may take to end. The router may need a moment to close the port.
 const FAREWELL: Duration = Duration::from_secs(3);
@@ -85,6 +97,8 @@ fn configure(
     settings.ssh_host_keys.clone_from(&identity.ssh_host_keys);
     settings.requested_hostname = Some(identity.name.clone());
     settings.requested_tags.clone_from(&identity.tags);
+    // The node drops everybody else's packets before its network stack sees them. The gate is the second check.
+    settings.allowed_users = Some(identity.allowed_users.clone());
     settings.udp_port = config.udp_port;
     settings.port_mapping = port_mapping;
     settings.udp_buffer_size = config.udp_buffer_bytes;
@@ -178,6 +192,28 @@ fn remove_auth_key(file: &Path) {
     }
 }
 
+/// Whether the node's network stack has ended. All that was open on it fails like this.
+fn is_gone(e: &netstack::Error) -> bool {
+    let closed = netstack::InternalErrorKind::InternalChannelClosed;
+    matches!(e, netstack::Error::Internal(kind) if *kind == closed)
+}
+
+/// Opens something on the node's network stack, or on the next one if that ends meanwhile. The node starts only a few, and then
+/// ends itself.
+async fn open<T, F>(what: impl Fn() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T, tailscale::Error>>,
+{
+    const TRIES: usize = 4;
+    for _ in 1..TRIES {
+        match what().await {
+            Ok(opened) => return Ok(opened),
+            Err(e) => warn!("trying again on the node's network stack: {e}"),
+        }
+    }
+    Ok(what().await?)
+}
+
 impl Tailnet {
     /// Leaves the tailnet for now, and closes the port on the router.
     pub async fn end(&self) {
@@ -196,27 +232,40 @@ impl Tailnet {
     /// For QUIC, on the configured port.
     pub async fn datagrams(&self) -> Result<TailnetSocket> {
         let address = SocketAddr::from((self.address().await?, self.config.port));
-        let socket = self.device.udp_bind(address).await?;
+        let device = self.device.clone();
+        let bind = move || -> Pin<Box<dyn Future<Output = Result<UdpSocket>> + Send>> {
+            let device = device.clone();
+            Box::pin(async move { open(|| device.udp_bind(address)).await })
+        };
+        let socket = bind().await?;
         info!(%address, users = self.allowed_users.len(), "listening");
         let queue = self.config.socket_queue;
-        Ok(TailnetSocket::new(socket, self.gate(), queue))
+        Ok(TailnetSocket::new(
+            socket,
+            Box::new(bind),
+            self.gate(),
+            queue,
+        ))
     }
 
     /// TCP connections to `port`, on both of the node's addresses. Those over IPv6 begin once the node has such an address.
     pub async fn connections(&self, port: u16) -> Result<TailnetListener> {
-        let address = SocketAddr::from((self.address().await?, port));
-        let ipv4 = self.device.tcp_listen(address).await?;
-        info!(%address, "accepting connections");
         let device = self.device.clone();
-        let ipv6 = Box::pin(async move {
-            // Waits for one, if need be forever.
-            let address = SocketAddr::from((device.ipv6_addr().await?, port));
-            let listener = device.tcp_listen(address).await;
-            let listener = listener.with_context(|| address.to_string())?;
-            info!(%address, "accepting connections");
-            Ok(listener)
-        });
-        Ok(TailnetListener::new(ipv4, ipv6, self.gate()))
+        let listen = move |family| -> Listening {
+            let device = device.clone();
+            Box::pin(async move {
+                let ip: IpAddr = match family {
+                    Family::Ipv4 => device.ipv4_addr().await?.into(),
+                    Family::Ipv6 => device.ipv6_addr().await?.into(),
+                };
+                let address = SocketAddr::from((ip, port));
+                let listener = open(|| device.tcp_listen(address)).await;
+                let listener = listener.with_context(|| address.to_string())?;
+                info!(%address, "accepting connections");
+                Ok(listener)
+            })
+        };
+        TailnetListener::new(Box::new(listen), self.gate()).await
     }
 
     fn gate(&self) -> Gate {
@@ -290,7 +339,7 @@ mod tests {
         remove_auth_key(&file);
     }
 
-    fn configured() -> (Config, tailscale::Config) {
+    pub(crate) fn configured() -> (Config, tailscale::Config) {
         let config: Config = serde_saphyr::from_str(
             "state_file: state/node.json\ntailnet_lock_dir: state/tailnet-lock\nport: 4500\nudp_port: 41642\n\
              udp_buffer_bytes: 1048576\nudp_buffer_datagrams: 1024\nsocket_queue: 64\n",
@@ -299,7 +348,7 @@ mod tests {
         let identity = Identity {
             name: "mini".into(),
             tags: vec!["tag:server".into()],
-            allowed_users: Vec::new(),
+            allowed_users: vec!["alice@example.com".into()],
             ssh_host_keys: Vec::new(),
         };
         let mut settings = tailscale::Config::default();
@@ -317,6 +366,9 @@ mod tests {
         // With one, a device that was removed from the tailnet could still connect for up to a day.
         assert_eq!(settings.kept_netmap_file, None);
         assert_eq!(settings.requested_hostname.as_deref(), Some("mini"));
+        // Nobody else's packets come near the network stack.
+        let allowed = settings.allowed_users.as_deref().unwrap();
+        assert_eq!(allowed, ["alice@example.com"]);
 
         // What the node really sends, which viewers must understand.
         let node = ts_control::Config::from(&settings);

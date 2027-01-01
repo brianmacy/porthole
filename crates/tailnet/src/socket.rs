@@ -9,16 +9,23 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use anyhow::Result;
 use bytes::Bytes;
 use quinn::{
     AsyncUdpSocket, UdpPoller,
     udp::{RecvMeta, Transmit},
 };
 use tailscale::netstack::{Error, UdpSocket};
-use tokio::sync::mpsc::{Receiver, Sender, channel, error::TrySendError};
+use tokio::sync::{
+    Mutex as AsyncMutex,
+    mpsc::{Receiver, Sender, channel, error::TrySendError},
+};
 use tracing::{error, warn};
 
-use crate::gate::{Gate, Known};
+use crate::{
+    gate::{Gate, Known},
+    is_gone,
+};
 
 type Datagram = (SocketAddr, Bytes);
 
@@ -129,6 +136,35 @@ impl Door {
     }
 }
 
+/// Opens the socket again on the node's new network stack, or tells why not.
+pub(crate) type Rebind =
+    Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<UdpSocket>> + Send>> + Send + Sync>;
+
+/// Sends until nobody has anything to send any more.
+async fn send_all(socket: &UdpSocket, to_send: &AsyncMutex<Receiver<Batch>>) -> Result<(), Error> {
+    let mut to_send = to_send.lock().await;
+    while let Some(Batch { to, contents, each }) = to_send.recv().await {
+        match socket.send_many(to, contents, each).await {
+            Ok(()) => {}
+            // Only this one cannot be sent. The others can.
+            Err(e @ Error::BadRequest(_)) => warn!(%to, "not sent: {e}"),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Receives until nobody reads any more.
+async fn receive_all(socket: &UdpSocket, door: &Arc<Door>) -> Result<(), Error> {
+    loop {
+        for datagram in socket.recv_many(AT_ONCE).await? {
+            if !door.pass(datagram).await {
+                return Ok(());
+            }
+        }
+    }
+}
+
 /// Two tasks carry datagrams to and from the node, so quinn never waits for it.
 #[derive(Debug)]
 pub struct TailnetSocket {
@@ -138,35 +174,39 @@ pub struct TailnetSocket {
 }
 
 impl TailnetSocket {
-    pub(crate) fn new(socket: UdpSocket, gate: Gate, queue: usize) -> Self {
+    /// If the node's network stack ends, `rebind` opens the socket on the new one. QUIC takes what is lost meanwhile for a loss
+    /// on the way.
+    pub(crate) fn new(mut socket: UdpSocket, rebind: Rebind, gate: Gate, queue: usize) -> Self {
         let address = socket.local_addr();
-        let socket = Arc::new(socket);
-        let (this, mut to_send, received) = Self::with(address, queue);
-        let sender = socket.clone();
-        tokio::spawn(async move {
-            while let Some(batch) = to_send.recv().await {
-                let Batch { to, contents, each } = batch;
-                match sender.send_many(to, contents, each).await {
-                    Ok(()) => {}
-                    // Only this one cannot be sent. The others can.
-                    Err(e @ Error::BadRequest(_)) => warn!(%to, "not sent: {e}"),
-                    Err(e) => return error!(%address, "sending failed: {e}"),
-                }
-            }
-        });
+        let (this, to_send, received) = Self::with(address, queue);
+        let to_send = Arc::new(AsyncMutex::new(to_send));
         let door = Door::new(gate, received);
         tokio::spawn(async move {
             loop {
-                match socket.recv_many(AT_ONCE).await {
-                    Ok(datagrams) => {
-                        for datagram in datagrams {
-                            if !door.pass(datagram).await {
-                                return;
-                            }
-                        }
+                let shared = Arc::new(socket);
+                let (sender, batches) = (shared.clone(), to_send.clone());
+                let mut sending = tokio::spawn(async move { send_all(&sender, &batches).await });
+                let ended = tokio::select! {
+                    ended = receive_all(&shared, &door) => {
+                        sending.abort();
+                        ended
                     }
-                    Err(e) => return error!(%address, "receiving failed: {e}"),
+                    ended = &mut sending => match ended {
+                        Ok(ended) => ended,
+                        Err(e) => return error!(%address, "sending failed: {e}"),
+                    },
+                };
+                match ended {
+                    Ok(()) => return,
+                    Err(e) if is_gone(&e) => {
+                        error!(%address, "the node's network stack has ended; opening the socket on a new one");
+                    }
+                    Err(e) => return error!(%address, "the socket failed: {e}"),
                 }
+                socket = match rebind().await {
+                    Ok(socket) => socket,
+                    Err(e) => return error!(%address, "no new socket: {e:#}"),
+                };
             }
         });
         this
@@ -288,6 +328,7 @@ impl UdpPoller for Room {
 mod tests {
     use std::{net::Ipv4Addr, time::Duration};
 
+    use anyhow::bail;
     use tokio::{sync::Notify, time::timeout};
     use ts_netstack_smoltcp::{
         WakingPipe,
@@ -437,7 +478,8 @@ mod tests {
         let socket = channel.udp_bind(HOST).await.unwrap();
         let door = door(Arc::new(Notify::new())).0;
         let gate = Arc::into_inner(door).unwrap().gate;
-        (TailnetSocket::new(socket, gate, 64), network)
+        let rebind: Rebind = Box::new(|| Box::pin(async { bail!("this stack does not end") }));
+        (TailnetSocket::new(socket, rebind, gate, 64), network)
     }
 
     /// Whether something is sent to `port`.

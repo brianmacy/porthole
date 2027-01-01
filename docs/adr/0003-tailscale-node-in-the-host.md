@@ -13,6 +13,8 @@
 3. The host looks up the caller's Tailscale user from the source address and answers only users on the list. Unknown
    users, tagged devices and failed lookups are refused. The lookup is repeated every 5 s, and made anew for each
    connection, because an address can change hands.
+   Since `0.8.0+brianmacy.41` the node itself is the first check: it gets the same list, and drops the packets of everybody
+   else before its network stack sees them. See [below](#who-reaches-the-network-stack).
 4. We use [our own fork](#our-fork) of tailscale-rs, which follows upstream's `main`.
 
 ## Our fork
@@ -75,6 +77,27 @@ raise the version there, tag it, and change the tag here. To try a change before
 each command without it, such as `cargo fmt`, which puts the tagged version back into `Cargo.lock`. Otherwise Cargo builds that one, with only
 a warning.
 
+### Who reaches the network stack
+
+The node has a network stack of its own, which reads the packets of the tailnet's other devices. The service's check of the
+user comes after that: until `0.8.0+brianmacy.41`, every device that the tailnet's rules let through could send packets to the stack.
+
+- **The node drops what others send** ([porthole#100](https://github.com/brianmacy/porthole/issues/100)): other users, tagged devices, devices whose key has
+  expired, and those whose user Tailscale's server has not told yet. It follows each change of a device or a user. They get no answer at all, not even
+  to `ping`. `tailscale ping` still works, because it does not need the stack.
+- **The service's own check stays** as the second one, and it alone says in the log who was refused and why. Now it hardly ever has to.
+
+### When the network stack crashes
+
+A crash of the stack used to end `rdd`, as any crash does. launchd started it again, but the viewer had to connect again. Since
+`0.8.0+brianmacy.41` the node starts only a new stack, with the same addresses.
+
+- **A viewer stays connected.** The service opens its UDP socket again, and QUIC sends again what was lost.
+- **SSH connections end,** because their TCP state was in the old stack. The service listens again at once.
+- **Three times at most.** The count begins anew after an hour without a crash. The next crash ends `rdd` as before, and so does every crash
+  elsewhere, at any time.
+- **Each crash is in the log** as an error, with the number of the restart.
+
 ### What Tailscale's server says is wrong
 
 Tailscale's server may give a node no addresses, as when the node's OS is another one than at its last connection. Since
@@ -112,7 +135,7 @@ changelog from 1.82 to 1.95, older bulletins, and how the fork reads disco messa
 | Unknown or short messages of a DERP server caused a reconnect or a crash | connections through DERP were interrupted | fixed in `0.8.0+brianmacy.3` |
 | A key that moved to another device caused a crash, and messages from Tailscale's server could take 4 GB of memory | only Tailscale's server could cause it | fixed in `0.8.0+brianmacy.3` |
 | Repeated post-quantum handshakes were not also sent through DERP | no connection over paths with small packets | fixed in `0.8.0+brianmacy.3` |
-| A busy or stopped part of the node made its registry crash ([kameo#307](https://github.com/tqwewe/kameo/issues/307)) | the node was dead while `rdd` went on: no connections until a restart. Happened once, on 2026-12-14 | fixed in `0.8.0+brianmacy.4`. `rdd` also ends with any crash now, and launchd starts it again |
+| A busy or stopped part of the node made its registry crash ([kameo#307](https://github.com/tqwewe/kameo/issues/307)) | the node was dead while `rdd` went on: no connections until a restart. Happened once, on 2026-12-14 | fixed in `0.8.0+brianmacy.4`. `rdd` also ends with any crash now, and launchd starts it again. [The network stack](#when-the-network-stack-crashes) is the exception |
 | Shutting down while the node reconnected caused a crash | only a crash report in the log, because the program was ending anyway | fixed in `0.8.0+brianmacy.5` |
 | A blocked way back to one peer stayed blocked as long as we sent to it, see [below](#through-the-relay-and-switching-networks) | 42 s through DERP after the viewer changed its network, although the direct path was there | fixed in `0.8.0+brianmacy.6` |
 | Pings through DERP were not answered | `tailscale ping` timed out without a direct path. Connections worked | fixed in `0.8.0+brianmacy.6` |
