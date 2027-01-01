@@ -45,8 +45,9 @@ pub const LOGGED_IN: u8 = 3;
 pub const NEEDS_CODE: u8 = 4;
 /// The version of the messages with which each name of TLS began, and the newest version that a viewer may say with it. Both sides
 /// use the first name that both know, so that each can be updated first.
-pub const PROTOCOLS: [(u16, u16, &[u8]); 3] = [
-    (proto::WITH_VIDEO, proto::VERSION, b"rdd/3"),
+pub const PROTOCOLS: [(u16, u16, &[u8]); 4] = [
+    (proto::WITH_FULL, proto::VERSION, b"rdd/4"),
+    (proto::WITH_VIDEO, proto::WITH_FULL - 1, b"rdd/3"),
     (proto::WITH_LANES, proto::WITH_VIDEO - 1, b"rdd/2"),
     (0, proto::WITH_LANES - 1, b"rdd/1"),
 ];
@@ -430,6 +431,31 @@ mod tests {
         let accept = async { host.accept().await.unwrap().await.unwrap() };
         let (viewer, host) = tokio::join!(connecting, accept);
         (viewer.unwrap(), host)
+    }
+
+    #[tokio::test]
+    async fn both_sides_agree_on_what_the_older_one_knows() {
+        let folder = Folder::new("versions");
+        let host = host_config(folder.keys(Side::Host), &TRANSPORT).unwrap();
+        let any = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let host = Endpoint::server(host, any).unwrap();
+        let viewer = Endpoint::client(any).unwrap();
+        let keys = folder.keys(Side::Viewer);
+        for version in [
+            proto::WITH_LANES - 1,
+            proto::WITH_VIDEO - 1,
+            proto::WITH_FULL - 1,
+            proto::VERSION,
+        ] {
+            let config = older_viewer_config(version, &keys, None, &TRANSPORT).unwrap();
+            let to = host.local_addr().unwrap();
+            let connecting = viewer.connect_with(config, to, HOST_NAME).unwrap();
+            let accept = async { host.accept().await.unwrap().await.unwrap() };
+            let (near, far) = tokio::join!(connecting, accept);
+            for side in [near.unwrap(), far] {
+                assert_eq!(crate::version(&side), version);
+            }
+        }
     }
 
     #[tokio::test]

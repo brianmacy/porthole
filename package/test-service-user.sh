@@ -57,9 +57,17 @@ for name in keys state; do
 done
 give_service_folders "$uid"
 [[ $(owner system) == "root 644" ]] || fail "the service got a file of root: $(owner system)"
-# Also while the folders are not the service's.
+# Also while the folders are not the service's. Then the installer says which files it has left alone, and a name that the service
+# has chosen cannot write anything else there.
+ln system $'state/two\nlines \e[2J é'
 chown root "$folder"/{keys,state}
-give_service_folders "$uid"
+give_service_folders "$uid" > "$folder/said"
+cat "$folder/said"
+[[ $(wc -l < "$folder/said") -eq 3 ]] || fail "not one line for each file with more than one link"
+for name in keys/planted state/planted 'two\nlines'; do
+    [[ $(grep -cF "$name" "$folder/said") == 1 ]] || fail "$name was not named once"
+done
+[[ -z $(LC_ALL=C tr -d '\n -~' < "$folder/said") ]] || fail "a name was written as it is"
 [[ $(owner system) == "root 644" ]] || fail "the service got a file of root with its folders: $(owner system)"
 [[ $(owner keys) == "$SERVICE_USER 700" && $(owner state) == "$SERVICE_USER 711" ]] || fail "the folders are not the service's"
 

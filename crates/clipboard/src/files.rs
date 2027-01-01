@@ -17,8 +17,9 @@ use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::digest;
 use mux::quoted;
 use proto::Item;
-use rustix::fs::{
-    Mode, OFlags, XattrFlags, fchmod, fsetxattr, fstatvfs, mkdirat, openat, symlinkat,
+use rustix::{
+    fs::{Mode, OFlags, XattrFlags, fchmod, fsetxattr, fstatvfs, mkdirat, openat, symlinkat},
+    io::Errno,
 };
 use tracing::{info, warn};
 
@@ -308,10 +309,10 @@ pub fn unpack(
     let root = File::open(folder)?;
     let disk = fstatvfs(&root)?;
     let free = disk.f_bavail.saturating_mul(disk.f_frsize);
-    ensure!(
-        left.saturating_add(RESERVE) <= free,
-        "not enough space: {left} bytes, and {free} are free"
-    );
+    if left.saturating_add(RESERVE) > free {
+        let why = format!("not enough space: {left} bytes, and {free} are free");
+        bail!(io::Error::new(io::ErrorKind::StorageFull, why));
+    }
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let quarantine = format!("0081;{now:08x};Porthole;");
@@ -411,6 +412,17 @@ pub fn unpack(
         Ok(folder.join(top.to_string()).join(name))
     });
     places.collect()
+}
+
+/// Whether something failed because the disk is full.
+pub fn is_full(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let kind = match cause.downcast_ref::<Errno>() {
+            Some(errno) => Some(errno.kind()),
+            None => cause.downcast_ref::<io::Error>().map(io::Error::kind),
+        };
+        kind == Some(io::ErrorKind::StorageFull)
+    })
 }
 
 /// Opens the folder that `path` is in, and returns it with the name there. Fails if any part of the way is a link: what is
@@ -687,6 +699,17 @@ mod tests {
         huge[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         let error = unpack(&mut &huge[..], &folder.sub("huge"), 1, false, |_| {}).unwrap_err();
         assert!(error.to_string().contains("not enough space"), "{error}");
+        assert!(is_full(&error));
+    }
+
+    #[test]
+    fn a_disk_that_fills_up_meanwhile_is_full_too() {
+        let later = |error: io::Error| anyhow::Error::from(error).context("a file");
+        assert!(is_full(&later(Errno::NOSPC.into())));
+        let folder: Result<()> = Err(Errno::NOSPC).context("a folder");
+        assert!(is_full(&folder.unwrap_err()));
+        assert!(!is_full(&later(Errno::ACCESS.into())));
+        assert!(!is_full(&anyhow::anyhow!("something else")));
     }
 
     #[test]

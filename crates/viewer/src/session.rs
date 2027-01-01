@@ -875,7 +875,7 @@ impl Streams<'_> {
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
             result = incoming.take_another(connection) => result,
-            result = report(&lanes, (confirmations, arrivals), input, (clipboard, copied), (size, listener)) => result,
+            result = report((&lanes, mux::version(connection)), (confirmations, arrivals), input, (clipboard, copied), (size, listener)) => result,
             result = main.send(&mut to_host) => result,
             result = mux::send_others(connection, &mut others) => result.map(|never| match never {}),
             result = mux::send_bulk(connection, bulk) => result.map(|never| match never {}),
@@ -1031,7 +1031,8 @@ async fn tell(
             _ = progress.changed() => {
                 let now = *progress.borrow_and_update();
                 copying = now.and_then(describe);
-                forget_failure = (now == Some(Progress::Failed)).then(|| Instant::now() + TELL_FAILURE);
+                let failed = matches!(now, Some(Progress::Failed | Progress::NoSpace | Progress::NoSpaceThere));
+                forget_failure = failed.then(|| Instant::now() + TELL_FAILURE);
             }
             _ = way.changed() => {}
             () = sleep_until(forget_failure.unwrap_or_else(Instant::now).into()), if forget_failure.is_some() => {
@@ -1076,6 +1077,8 @@ fn describe(progress: Progress) -> Option<String> {
             }
         }
         Progress::Ready => "copied, now paste again".to_owned(),
+        Progress::NoSpace => "not enough space on this Mac".to_owned(),
+        Progress::NoSpaceThere => "not enough space on the other Mac".to_owned(),
         Progress::Failed => "copying failed".to_owned(),
     })
 }
@@ -1135,7 +1138,7 @@ impl Held<'_> {
 
 /// Sends what the user does and copies, and which updates are shown.
 async fn report(
-    to_host: &Lanes,
+    (to_host, version): (&Lanes, u16),
     (mut shown, arrivals): (mpsc::UnboundedReceiver<Painted>, Option<&Mutex<Arrivals>>),
     input: &mut mpsc::UnboundedReceiver<Event>,
     (clipboard, mut copied): (
@@ -1152,15 +1155,19 @@ async fn report(
     let mut spot = None;
     // Never waits, so that text does not hold up the keys.
     let send = |message| to_host.push(Packed::new(&message));
+    let tell = |message: proto::Clipboard| match message.for_version(version) {
+        Some(message) => send(FromViewer::Clipboard(message)),
+        None => Ok(()),
+    };
     loop {
         tokio::select! {
             // The host has to know about new text before the user can paste it.
             biased;
-            Some(message) = copied.recv() => send(FromViewer::Clipboard(message))?,
+            Some(message) = copied.recv() => tell(message)?,
             ready = held.ready() => {
                 // It may have come just now.
                 while let Ok(message) = copied.try_recv() {
-                    send(FromViewer::Clipboard(message))?;
+                    tell(message)?;
                 }
                 match ready {
                     Ready::Paste(input) => send(FromViewer::Input(input))?,
@@ -1585,6 +1592,20 @@ mod tests {
 
         send_way.send_replace(Some(Way::Direct));
         assert_eq!(shown.recv().await.unwrap(), "attic");
+
+        for (full, expected) in [
+            (Progress::NoSpace, "attic: not enough space on this Mac"),
+            (
+                Progress::NoSpaceThere,
+                "attic: not enough space on the other Mac",
+            ),
+        ] {
+            send_progress.send_replace(Some(full));
+            assert_eq!(shown.recv().await.unwrap(), expected);
+            // So is this.
+            let after = timeout(TELL_FAILURE * 2, shown.recv()).await;
+            assert_eq!(after.unwrap().unwrap(), "attic");
+        }
     }
 
     #[test]

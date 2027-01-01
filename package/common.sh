@@ -64,8 +64,14 @@ give_service_folders() {
         if [[ $folder == state ]]; then group="admin"; fi
         if [[ $(stat -f %u "$ROOT/$folder") != "$1" ]]; then
             # What belonged to an administrator before the service had a user of its own. The folder itself comes last, so that
-            # the next try does the rest if something goes wrong.
-            find "$ROOT/$folder" -depth ! \( -type f -links +1 \) -exec chown -h "$1:$group" {} +
+            # the next try does the rest if something goes wrong. Files with more than one link stay as they are, and are only
+            # named. The service may have chosen the names, so whatever is not plain ASCII is written as its number.
+            find "$ROOT/$folder" -depth \( -type f -links +1 -print0 -o -exec chown -h "$1:$group" {} + \) | {
+                LC_ALL=C
+                while IFS= read -r -d '' file; do
+                    printf 'Left as it is, because it has more than one link: %q\n' "$file"
+                done
+            }
         fi
         chown "$1:$group" "$ROOT/$folder"
     done

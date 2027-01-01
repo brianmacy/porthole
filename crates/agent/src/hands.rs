@@ -46,8 +46,9 @@ const DRAGS: usize = 4;
 /// Whether what the viewer's user does may reach this Mac. Nothing does once the screen has gone to another user, such as
 /// somebody who logs in at the Mac itself while the viewer's user is at the login page. While the desktop is hidden, only the
 /// lock screen gets it. Once the screen has been anything but locked, by somebody at the Mac itself or by the viewer's user,
-/// nothing more reaches it until the agent knows that it was the viewer's user, who then sees the desktop. The agent looks just
-/// before each input, so that none that waited reaches it either. See ADR 0002.
+/// nothing more reaches it until the agent knows that it was the viewer's user, who then sees the desktop. An unclear answer
+/// keeps out only what comes until the next clear one. The agent looks just before each input, so that none that waited reaches
+/// it either. See ADR 0002.
 pub struct Gate<'a> {
     /// Whose screen it is.
     seat: &'a Seat,
@@ -57,7 +58,7 @@ pub struct Gate<'a> {
     hidden: bool,
     /// The viewer's user has unlocked it themself, and sees the desktop.
     visible: &'a Cell<bool>,
-    /// The screen has been unlocked, or macOS could not say, since the session began.
+    /// The screen has shown something else than the lock screen, or looking at it has failed, since the session began.
     shut: Cell<bool>,
 }
 
@@ -99,9 +100,10 @@ impl<'a> Gate<'a> {
         }
         // Likewise.
         self.shut.set(true);
-        let open = state()? == State::Locked;
-        self.shut.set(!open);
-        Ok(open)
+        let state = state()?;
+        self.shut
+            .set(!matches!(state, State::Locked | State::Unclear));
+        Ok(state == State::Locked)
     }
 }
 
@@ -596,10 +598,24 @@ mod tests {
         assert!(gate.is_open_at(ours, unknown).is_err());
         assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
         let gate = Gate::new(&seat, true, &visible);
-        assert!(!gate.is_open_at(ours, at(State::Unclear)).unwrap());
-        assert!(!gate.is_open_at(ours, at(State::Locked)).unwrap());
-        let gate = Gate::new(&seat, true, &visible);
         assert!(!gate.is_open_at(ours, at(State::LoginPage)).unwrap());
+    }
+
+    #[test]
+    fn an_unclear_answer_shuts_the_lock_screen_only_until_a_clear_one() {
+        let (seat, visible) = (seat(), Cell::new(false));
+        let gate = Gate::new(&seat, true, &visible);
+        for _ in 0..2 {
+            assert!(!gate.is_open_at(ours, at(State::Unclear)).unwrap());
+            assert!(!gate.is_open_at(ours, at(State::Unclear)).unwrap());
+            assert!(gate.is_open_at(ours, at(State::Locked)).unwrap());
+        }
+        // Somebody has unlocked it meanwhile.
+        assert!(!gate.is_open_at(ours, at(State::Unclear)).unwrap());
+        assert!(!gate.is_open_at(ours, at(State::Unlocked)).unwrap());
+        for state in [State::Locked, State::Unclear, State::Locked] {
+            assert!(!gate.is_open_at(ours, at(state)).unwrap());
+        }
     }
 
     #[test]

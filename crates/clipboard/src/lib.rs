@@ -105,7 +105,11 @@ pub enum Progress {
     },
     /// The app that pasted has given up, but pasting again works at once.
     Ready,
-    /// Something went wrong.
+    /// This Mac's disk has no room for it.
+    NoSpace,
+    /// The other Mac's disk has no room for it.
+    NoSpaceThere,
+    /// Something else went wrong.
     Failed,
 }
 
@@ -868,24 +872,31 @@ impl Clipboard {
             return;
         }
         let (what, stopped) = (download.what, download.pieces.take().is_none());
-        let got = result
-            .map(Arc::new)
-            .map_err(|e| warn!("could not paste: {e:#}"));
-        let failed = got.is_err();
+        let got = result.map(Arc::new).map_err(|e| {
+            warn!("could not paste: {e:#}");
+            if files::is_full(&e) {
+                Progress::NoSpace
+            } else {
+                Progress::Failed
+            }
+        });
+        let failure = got.as_ref().err().copied();
         download.ended = Some((Instant::now(), got.ok()));
-        if failed {
-            state.tell(Message::Stop { transfer });
+        match failure {
+            Some(Progress::NoSpace) => state.tell(Message::Full { transfer }),
+            Some(_) => state.tell(Message::Stop { transfer }),
+            None => {}
         }
         // Whoever drops something waits for as long as it takes.
         let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
-        self.finish(gave_up, failed, stopped);
+        self.finish(gave_up, failure, stopped);
     }
 
     /// Tells the user how it went.
-    fn finish(&self, gave_up: bool, failed: bool, stopped: bool) {
+    fn finish(&self, gave_up: bool, failure: Option<Progress>, stopped: bool) {
         self.progress.send_replace(match () {
             () if stopped => None,
-            () if failed => Some(Progress::Failed),
+            () if failure.is_some() => failure,
             () if gave_up => Some(Progress::Ready),
             () => None,
         });
@@ -1061,7 +1072,12 @@ impl Clipboard {
             Err(e) => warn!("could not copy: {e:#}"),
         }
         let gave_up = what != Large::Dragged && started.elapsed() > HOLD;
-        self.finish(gave_up, result.is_err(), stopped);
+        if stopped && credit.is_full() {
+            self.finish(gave_up, Some(Progress::NoSpaceThere), false);
+        } else {
+            let failure = result.as_ref().err().map(|_| Progress::Failed);
+            self.finish(gave_up, failure, stopped);
+        }
         result.is_ok()
     }
 
@@ -1387,6 +1403,16 @@ impl Connection {
                     && *sending == transfer
                 {
                     now.raise(credit);
+                }
+            }
+            Message::Full { transfer } => {
+                let mut state = clipboard.state();
+                if let Some((_, credit)) = state.sending.take_if(|(it, _)| *it == transfer) {
+                    credit.stop_full();
+                    // Everything may have been sent already. Otherwise `send` says it again when it ends.
+                    clipboard
+                        .progress
+                        .send_replace(Some(Progress::NoSpaceThere));
                 }
             }
             Message::Stop { transfer } => {

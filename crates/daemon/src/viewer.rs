@@ -552,7 +552,7 @@ mod tests {
 
     use engine::{Frame, Picture, Receiver, Sender};
     use mux::{Code, HOST_NAME, Keys, Side, Transport};
-    use proto::{Clipboard, Contents, Cursor, HEADER, Message, Update, WITH_LANES};
+    use proto::{Clipboard, Contents, Cursor, HEADER, Message, Update, WITH_FULL, WITH_LANES};
     use tokio::net::UnixStream;
 
     use super::*;
@@ -1275,6 +1275,27 @@ mod tests {
         }
         let there = mux::read::<ToViewer>(&mut receive).await.unwrap();
         assert_eq!(there, ToViewer::Clipboard(offer(true, 0)));
+    }
+
+    #[tokio::test]
+    async fn only_new_viewers_hear_of_a_full_disk() {
+        let daemon = Daemon::start("full-disk", None);
+        let (full, stop) = (
+            Clipboard::Full { transfer: 7 },
+            Clipboard::Stop { transfer: 7 },
+        );
+        for (version, expected) in [(WITH_FULL - 1, stop), (VERSION, full.clone())] {
+            let mut agent = daemon.agent().await;
+            let (_connection, _send, mut receive) = daemon.viewer(version).await;
+            mux::read::<ToAgent>(&mut agent).await.unwrap();
+            let started = FromAgent::Started { size: size() };
+            for message in [started, FromAgent::Clipboard(full.clone())] {
+                mux::write(&mut agent, &message).await.unwrap();
+            }
+            mux::read::<ToViewer>(&mut receive).await.unwrap();
+            let next = mux::read::<ToViewer>(&mut receive).await.unwrap();
+            assert_eq!(next, ToViewer::Clipboard(expected));
+        }
     }
 
     #[tokio::test]
